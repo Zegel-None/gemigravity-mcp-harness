@@ -36,3 +36,7 @@ __pycache__/
 GEMINI_TASK.md
 .DS_Store
 Thumbs.db
+
+# Open-source code intelligence indexes
+.srclight/
+.codegraph/

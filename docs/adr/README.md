@@ -17,6 +17,7 @@
 | [ADR-0003](./0003-zero-token-deterministic-four-layer-gate-and-maker-judge-isolation.md) | `accepted` | 2026-12-20 | 零 Token 四层确定性防作弊门禁与“写码人不自审（Maker ≠ Judge）”隔离原则 | 先过 0-Token 四层门禁再审；严禁 `.skip`/删测试/同会话自审 |
 | [ADR-0004](./0004-dom-function-result-isolation-and-dropped-submit-recovery.md) | `accepted` | 2026-12-20 | 剥离 DOM 折叠 `<function_result>` 块与“提交被吞无回复（Issue #6）”自动聚焦自愈 | 提取哨兵前必剥离工具结果；`lastTurnRole=user` 严禁报 `settled_idle` |
 | [ADR-0005](./0005-aistudio-no-preview-applet-reuse-and-dual-watermark-rotation.md) | `accepted` | 2026-12-20 | AI Studio Build 关闭实时预览、固定 Applet UUID 复用与双水位主动轮转 | 强制 `?showAssistant=true&showCode=true`；严禁乱建新应用与触碰 `c076e051` |
+| [ADR-0006](./0006-positive-code-intelligence-and-extension-unboxing.md) | `accepted` | 2026-12-20 | “85% 疏 + 15% 堵”实时代码认知供给、扩展去黑盒化与 v0.4.1 唤醒体验闭环 | 扩展逻辑禁回退字符串黑盒；`repo-intel` 硬控 <4KB 且脏文件必 Lazy Sync；禁私改全局指令 |
 
 ## CLI 常用命令
 

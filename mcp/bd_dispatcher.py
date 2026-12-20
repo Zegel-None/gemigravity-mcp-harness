@@ -1251,19 +1251,29 @@ def _dispatch_to_edge_tab(
     # Anti-throttle check (ISS-001): if Edge background tab froze Angular submit, activate tab & let it fire
     time.sleep(3.0)
     post = sup._rpc("inspect", tab_id=tab_id, payload={"recentTurns": 1}, timeout_sec=15.0)
-    if (
-        int(post.get("composerDraftLen") or 0) > 0
-        and int(post.get("turnCount") or 0) == before_turns
-        and not post.get("busy")
-    ):
+    def _can_rescue_stuck_dispatch(snap_obj: dict[str, Any]) -> bool:
+        return (
+            int(snap_obj.get("composerDraftLen") or 0) > 0
+            and not snap_obj.get("stopVisible")
+            and int(snap_obj.get("runningExecCards") or 0) == 0
+        )
+
+    if _can_rescue_stuck_dispatch(post) and int(post.get("turnCount") or 0) == before_turns:
         sup._handle_tool_call("web_intervene", {"action": "focus", "tab_id": tab_id})
         time.sleep(2.5)
         post2 = sup._rpc("inspect", tab_id=tab_id, payload={"recentTurns": 1}, timeout_sec=15.0)
-        if int(post2.get("composerDraftLen") or 0) > 0 and not post2.get("busy"):
+        if _can_rescue_stuck_dispatch(post2):
             sup._handle_tool_call("web_intervene", {"action": "rescue", "tab_id": tab_id})
             time.sleep(2.0)
 
-    rc = watch_worker.run_watcher(tab_id=tab_id, poll_sec=10.0, settle_grace_sec=18.0, max_minutes=max_minutes, auto_rescue=True)
+    rc = watch_worker.run_watcher(
+        tab_id=tab_id,
+        poll_sec=10.0,
+        settle_grace_sec=18.0,
+        max_minutes=max_minutes,
+        auto_rescue=True,
+        auto_rescue_drafts=True,
+    )
     final_snap = sup._rpc("inspect", tab_id=tab_id, payload={"recentTurns": 1}, timeout_sec=15.0)
     fault, fmsg = quota_policy.classify_worker_fault(final_snap)
     if fault == "LOGIN_REQUIRED":

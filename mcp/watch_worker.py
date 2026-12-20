@@ -561,8 +561,11 @@ def _safe_to_auto_rescue(snap: dict[str, Any], *, allow_draft: bool = False) -> 
     """
     if not snap.get("ok"):
         return False
-    if not allow_draft and int(snap.get("composerDraftLen") or 0) != 0:
+    draft_len = int(snap.get("composerDraftLen") or 0)
+    if not allow_draft and draft_len != 0:
         return False
+    if allow_draft and draft_len > 0 and not snap.get("stopVisible"):
+        return True
     return bool(snap.get("composerHasResult")) or any(
         int(snap.get(key) or 0) > 0
         for key in ("pendingInsertButtons", "pendingExecCards", "runningExecCards")
@@ -606,12 +609,12 @@ def evaluate_snapshot(
         stale_for = now - last_progress_at
         last_tool_age = telem.get("lastToolCallAgeSec")
         tool_stale = (last_tool_age is None) or (float(last_tool_age) >= frozen_generating_sec)
-        if state == "generating" and stale_for >= frozen_generating_sec and tool_stale:
+        if state in ("generating", "tool_running") and stale_for >= frozen_generating_sec and tool_stale:
             return (
                 "frozen_generating_no_progress",
                 2,
                 "frozen_generating_no_progress",
-                f"Worker stayed in 'generating' with zero turn/DOM/tool progress for {int(stale_for)}s; inspect tab or stop/nudge.",
+                f"Worker stayed in '{state}' with zero turn/DOM/tool progress for {int(stale_for)}s; inspect tab or stop/nudge.",
             )
         return (None, None, diag, rec)
 

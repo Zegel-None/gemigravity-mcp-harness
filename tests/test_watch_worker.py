@@ -796,5 +796,72 @@ def test_v1411_hydrogen_downgrade_quota_brake_and_rotation():
                 os.environ["MCP_SUPERASSISTANT_DIR"] = orig_dir
 
 
+def test_issue10_to_16_deadlock_and_draft_rescue_guards():
+    # 1. Issue #16: Stale tool_running/busy with finished DOM tool output (stopVisible=False, runningExecCards=0)
+    # must immediately downgrade to unsubmitted tool output (effective_active=False -> needs_rescue >= 8s).
+    stale_tool_snap = {
+        "ok": True,
+        "responsive": True,
+        "mcpConnected": True,
+        "channelMode": "aistudio_build_app",
+        "state": "tool_running",
+        "busy": True,
+        "stopVisible": False,
+        "runningExecCards": 0,
+        "pendingInsertButtons": 1,
+        "composerHasResult": False,
+        "watchdog": {"idleMs": 9500, "lastEvent": "tool-complete"},
+    }
+    assert ww.sup._has_unsubmitted_tool_output(stale_tool_snap) is True
+    assert ww.sup._is_effective_active(stale_tool_snap, now_ts=1000.0) is False
+    diag, _ = ww.sup._classify_health(stale_tool_snap, {}, now_ts=1000.0)
+    assert diag == "needs_rescue", diag
+
+    # 2. Issue #16: Genuine tool_running hang with zero progress >= frozen_generating_sec wakes host with exit code 2
+    frozen_tool_snap = {
+        "ok": True,
+        "responsive": True,
+        "mcpConnected": True,
+        "state": "tool_running",
+        "busy": True,
+        "runningExecCards": 1,
+        "oomRisk": "low",
+    }
+    ev, code, f_diag, _ = _eval(
+        frozen_tool_snap,
+        {"lastToolCallAgeSec": 600.0},
+        now=2000.0,
+        last_progress_at=1400.0,
+        frozen_generating_sec=480.0,
+    )
+    assert ev == "frozen_generating_no_progress" and code == 2 and f_diag == "frozen_generating_no_progress", (ev, code, f_diag)
+
+    # 3. Issue #10: _safe_to_auto_rescue protects interactive drafts when allow_draft=False, but rescues stuck unattended drafts when allow_draft=True
+    plain_draft_snap = {
+        "ok": True,
+        "composerDraftLen": 128,
+        "composerHasResult": False,
+        "stopVisible": False,
+        "pendingInsertButtons": 0,
+        "pendingExecCards": 0,
+        "runningExecCards": 0,
+    }
+    assert ww._safe_to_auto_rescue(plain_draft_snap, allow_draft=False) is False
+    assert ww._safe_to_auto_rescue(plain_draft_snap, allow_draft=True) is True
+    assert ww._safe_to_auto_rescue({**plain_draft_snap, "stopVisible": True}, allow_draft=True) is False
+
+    # 4. Issue #14: Python fallback sentinel parser extracts tail-inline [[SUPERVISOR_DONE]] when DOM sentinel was null
+    inline_done_snap = {
+        "ok": True,
+        "responsive": True,
+        "mcpConnected": True,
+        "state": "idle",
+        "sentinel": None,
+        "lastAssistantReply": "全部补丁已验证通过。[[SUPERVISOR_DONE]]",
+    }
+    ev_d, code_d, diag_d, _ = _eval(inline_done_snap)
+    assert ev_d == "done_sentinel" and code_d == 0 and diag_d == "done_sentinel", (ev_d, code_d, diag_d)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

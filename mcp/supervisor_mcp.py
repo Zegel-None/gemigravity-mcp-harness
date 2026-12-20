@@ -1515,6 +1515,15 @@ def _evaluate_network_liveness(
     return net_actively_streaming, net_completed_ui_lag
 
 
+def _has_unsubmitted_tool_output(inspect_data: dict[str, Any]) -> bool:
+    """Return True when tool execution finished in DOM and results await insert/submit (Issue #16 guard)."""
+    if not isinstance(inspect_data, dict):
+        return False
+    if inspect_data.get("stopVisible") or int(inspect_data.get("runningExecCards") or 0) > 0:
+        return False
+    return int(inspect_data.get("pendingInsertButtons") or 0) > 0 or bool(inspect_data.get("composerHasResult"))
+
+
 def _is_effective_active(inspect_data: dict[str, Any], *, now_ts: float | None = None) -> bool:
     """Reconcile DOM active state with protocol-level NetworkSignal (single source of truth)."""
     if not isinstance(inspect_data, dict) or not (inspect_data.get("ok") or inspect_data.get("responsive")):
@@ -1526,6 +1535,8 @@ def _is_effective_active(inspect_data: dict[str, Any], *, now_ts: float | None =
     )
     if net_streaming:
         return True
+    if _has_unsubmitted_tool_output(inspect_data):
+        return False
     if net_ui_lag:
         return False
     return state in ACTIVE_WORKER_STATES or bool(inspect_data.get("busy"))
@@ -2147,7 +2158,8 @@ def _classify_health(
     net_actively_streaming, net_completed_ui_lag = _evaluate_network_liveness(
         net, state, cur_ts, inspect_data=inspect_data
     )
-    if (state in ("generating", "tool_running") and not net_completed_ui_lag) or net_actively_streaming:
+    unsubmitted_tool_out = _has_unsubmitted_tool_output(inspect_data)
+    if ((state in ("generating", "tool_running") and not net_completed_ui_lag and not unsubmitted_tool_out) or net_actively_streaming):
         if ctx_high and isinstance(ctx_tokens, (int, float)):
             return (
                 "working_context_200k_warning",
@@ -2156,8 +2168,8 @@ def _classify_health(
         if oom_risk == "high":
             return ("working_oom_warning", "Worker is active, but AI Studio Build turn/DOM count is high; plan a HANDOFF.md rotation after this run.")
         return ("working", "Worker is actively generating or executing a WebCodex tool.")
-    if state in ("waiting_insert", "plan_b_recovering"):
-        if idle_ms >= 20000:
+    if state in ("waiting_insert", "plan_b_recovering") or unsubmitted_tool_out:
+        if idle_ms >= 8000:
             return ("needs_rescue", f"Worker has pending cards/results for {round(idle_ms/1000,1)}s; call web_intervene(action='rescue').")
         return ("working_plan_b_pending", "Tool cards/results pending auto-execution or Plan B v3 rescue.")
     if state == "stalled" and sentinel != "DONE":

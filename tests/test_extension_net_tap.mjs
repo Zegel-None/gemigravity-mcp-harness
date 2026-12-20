@@ -5,17 +5,15 @@ import vm from 'node:vm';
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const PATCH_SRC = fs.readFileSync(path.join(REPO_ROOT, 'extension', 'patch_extension.mjs'), 'utf8').replace(/\r\n/g, '\n');
+const WATCHDOG_SRC = fs.readFileSync(path.join(REPO_ROOT, 'extension', 'runtime', 'watchdog.js'), 'utf8').replace(/\r\n/g, '\n');
+const SUP_CONTENT_SRC = fs.readFileSync(path.join(REPO_ROOT, 'extension', 'runtime', 'supervisor_content.js'), 'utf8').replace(/\r\n/g, '\n');
+const SUP_BG_SRC = fs.readFileSync(path.join(REPO_ROOT, 'extension', 'runtime', 'supervisor_background.js'), 'utf8').replace(/\r\n/g, '\n');
 
-// 1. Extract the exact TOKEN_TAP_MAIN_JS template literal from patch_extension.mjs
-const tapStartMarker = 'const TOKEN_TAP_MAIN_JS = `';
-const tapEndMarker = '\n`;\n\n  fs.writeFileSync(tapPath, TOKEN_TAP_MAIN_JS';
-const sIdx = PATCH_SRC.indexOf(tapStartMarker);
-const eIdx = PATCH_SRC.indexOf(tapEndMarker, sIdx);
-assert.ok(sIdx !== -1 && eIdx > sIdx, 'Could not locate TOKEN_TAP_MAIN_JS in patch_extension.mjs');
-
-// Evaluate the template literal safely via JS string literal decoding (no interpolation inside TOKEN_TAP_MAIN_JS)
-const rawTemplate = PATCH_SRC.slice(sIdx + tapStartMarker.length, eIdx);
-const tapCode = vm.runInNewContext('`' + rawTemplate + '`');
+// 1. Load runtime/token_tap_main.js (extracted from patch_extension.mjs for AST visibility)
+const runtimeTapPath = path.join(REPO_ROOT, 'extension', 'runtime', 'token_tap_main.js');
+assert.ok(fs.existsSync(runtimeTapPath), 'Missing extension/runtime/token_tap_main.js');
+assert.ok(PATCH_SRC.includes("readRuntimeJs('token_tap_main.js')"), 'patch_extension.mjs must load runtime/token_tap_main.js');
+const tapCode = fs.readFileSync(runtimeTapPath, 'utf8').replace(/\r\n/g, '\n');
 
 // Verify syntax via vm.Script compilation
 new vm.Script(tapCode, { filename: 'token_tap_main.js' });
@@ -325,12 +323,11 @@ async function runNetTapVmTests() {
 
 // 3. Verify Plan B-5 malformed tool call detector catches <<<function_call_start>>> and JSON array calls
 function runPlanB5DetectorTests() {
-  const start = PATCH_SRC.indexOf('const detectMalformedToolCall=(preEl)=>{');
-  const end = PATCH_SRC.indexOf('\n  // Lightweight memory slimming:', start);
-  assert.ok(start !== -1 && end > start, 'Could not locate detectMalformedToolCall');
-  const rawFn = PATCH_SRC.slice(start, end);
-  // Decode JS template escaping inside FM_INIT_REPLACEMENT (e.g., \\r?\\n -> \r?\n)
-  const fnCode = vm.runInNewContext('`' + rawFn + '`');
+  const watchdogSrc = fs.readFileSync(path.join(REPO_ROOT, 'extension', 'runtime', 'watchdog.js'), 'utf8').replace(/\r\n/g, '\n');
+  const start = watchdogSrc.indexOf('const detectMalformedToolCall=(preEl)=>{');
+  const end = watchdogSrc.indexOf('\n  // Lightweight memory slimming:', start);
+  assert.ok(start !== -1 && end > start, 'Could not locate detectMalformedToolCall in runtime/watchdog.js');
+  const fnCode = watchdogSrc.slice(start, end);
 
   const ctx = {
     isKnownToolName: (n) => /^webcodex\./.test(String(n || '')),
@@ -353,10 +350,10 @@ function runPlanB5DetectorTests() {
   assert.equal(d3, null, 'Normal code block must not false-positive');
 
   // Verify _hasStructuredToolResult does NOT false-positive on MCP instructions prose mentioning <function_result>
-  const hStart = PATCH_SRC.indexOf('const _hasStructuredToolResult=(txt)=>{');
-  const hEnd = PATCH_SRC.indexOf('};', hStart) + 2;
+  const hStart = WATCHDOG_SRC.indexOf('const _hasStructuredToolResult=(txt)=>{');
+  const hEnd = WATCHDOG_SRC.indexOf('};', hStart) + 2;
   assert.ok(hStart !== -1 && hEnd > hStart, 'Could not locate _hasStructuredToolResult');
-  const hCode = vm.runInNewContext('`' + PATCH_SRC.slice(hStart, hEnd) + '`');
+  const hCode = WATCHDOG_SRC.slice(hStart, hEnd);
   const hCtx = {};
   vm.runInNewContext(hCode + '; globalThis.__hasRes = _hasStructuredToolResult;', hCtx);
   assert.equal(
@@ -371,10 +368,10 @@ function runPlanB5DetectorTests() {
   );
 
   // Verify parseSentinel requires standalone line & strips Gemini "后续可用操作" footer
-  const pStart = PATCH_SRC.indexOf('const parseSentinel=(text)=>{');
-  const pEnd = PATCH_SRC.indexOf('const readDraft=(adapter)=>{', pStart);
+  const pStart = SUP_CONTENT_SRC.indexOf('const parseSentinel=(text)=>{');
+  const pEnd = SUP_CONTENT_SRC.indexOf('const readDraft=(adapter)=>{', pStart);
   assert.ok(pStart !== -1 && pEnd > pStart, 'Could not locate parseSentinel');
-  const pCode = vm.runInNewContext('`' + PATCH_SRC.slice(pStart, pEnd) + '`');
+  const pCode = SUP_CONTENT_SRC.slice(pStart, pEnd);
   const pCtx = {};
   vm.runInNewContext(pCode + '; globalThis.__parseSentinel = parseSentinel;', pCtx);
   assert.equal(
@@ -451,10 +448,10 @@ async function runV03V04CircuitBreakerAndIssue6Tests() {
   assert.deepEqual(trace, ['s1', 'e1', 's2', 'e2', 's3', 'e3'], '__mcpRunInsertSerial must strictly serialize insertions');
 
   // B) Issue #6: cleanNodeText strips <function_result> & collectTurns marks pure tool-result bubbles as user
-  const ctStart = PATCH_SRC.indexOf('const cleanNodeText=(node,maxLen,mode)=>{');
-  const ctEnd = PATCH_SRC.indexOf('\n  const parseSentinel=', ctStart);
+  const ctStart = SUP_CONTENT_SRC.indexOf('const cleanNodeText=(node,maxLen,mode)=>{');
+  const ctEnd = SUP_CONTENT_SRC.indexOf('\n  const parseSentinel=', ctStart);
   assert.ok(ctStart !== -1 && ctEnd > ctStart, 'Could not locate cleanNodeText/collectTurns');
-  const ctJs = vm.runInNewContext('`' + PATCH_SRC.slice(ctStart, ctEnd) + '`');
+  const ctJs = SUP_CONTENT_SRC.slice(ctStart, ctEnd);
   const ctCtx = {};
   vm.runInNewContext(ctJs + '; globalThis.__clean = cleanNodeText; globalThis.__collect = collectTurns;', ctCtx);
 
@@ -488,10 +485,10 @@ async function runV03V04CircuitBreakerAndIssue6Tests() {
   assert.equal(recTurns[0].role, 'user', 'Pure <function_result> bubble must be classified as user turn, never assistant');
 
   // C) E-02 & Protected Applet URL helpers in background bridge
-  const uStart = PATCH_SRC.indexOf('function normalizeSupBuildUrl(rawUrl) {');
-  const uEnd = PATCH_SRC.indexOf('async function handleSupervisorCmd(cmd)', uStart);
+  const uStart = SUP_BG_SRC.indexOf('function normalizeSupBuildUrl(rawUrl) {');
+  const uEnd = SUP_BG_SRC.indexOf('async function handleSupervisorCmd(cmd)', uStart);
   assert.ok(uStart !== -1 && uEnd > uStart, 'Could not locate normalizeSupBuildUrl');
-  const uJs = vm.runInNewContext('`' + PATCH_SRC.slice(uStart, uEnd) + '`');
+  const uJs = SUP_BG_SRC.slice(uStart, uEnd);
   const uCtx = { URL };
   vm.runInNewContext(uJs + '; globalThis.__norm = normalizeSupBuildUrl; globalThis.__prot = isProtectedSupAppletUrl;', uCtx);
   const normUrl = uCtx.__norm('https://aistudio.google.com/apps/11111111-2222-3333-4444-555555555555?showPreview=true');
@@ -502,8 +499,52 @@ async function runV03V04CircuitBreakerAndIssue6Tests() {
   assert.equal(uCtx.__prot(normUrl), false);
 }
 
+async function runIssue10To16RegressionTests() {
+  // 1. Issue #14: parseSentinel supports tail-anchored inline sentinels while stripping <function_result> & code blocks
+  const psStart = SUP_CONTENT_SRC.indexOf('  const parseSentinel=(text)=>{');
+  const psEnd = SUP_CONTENT_SRC.indexOf('  const readDraft=(adapter)=>{', psStart);
+  assert.ok(psStart !== -1 && psEnd > psStart, 'Could not locate parseSentinel in supervisor_content.js');
+  const psCtx = {};
+  vm.runInNewContext(SUP_CONTENT_SRC.slice(psStart, psEnd) + '; globalThis.__ps = parseSentinel;', psCtx);
+  assert.equal(psCtx.__ps('已完成所有修改并通过回归。[[SUPERVISOR_DONE]]').sentinel, 'DONE');
+  const blkInline = psCtx.__ps('当前受阻：缺少测试密钥 [[SUPERVISOR_BLOCKED: missing TEST_KEY]]');
+  assert.equal(blkInline.sentinel, 'BLOCKED');
+  assert.equal(blkInline.sentinelReason, 'missing TEST_KEY');
+  assert.equal(psCtx.__ps('<function_result call_id="9">\n[[SUPERVISOR_DONE]]\n</function_result>\n继续分析中').sentinel, null);
+  assert.equal(psCtx.__ps('请勿提前输出 `[[SUPERVISOR_DONE]]` 标记，稍后继续。').sentinel, null);
+
+  // 2. Issue #13: 40KB cumulative turn draft soft cap -> <2KB outline pointer + reset on submit
+  const cbStart = PATCH_SRC.indexOf('const __mcpClampToolResultForDom=');
+  const cbEnd = PATCH_SRC.indexOf(';let{text:A,mediaFiles:_mcpMediaFiles}=', cbStart);
+  assert.ok(cbStart !== -1 && cbEnd > cbStart, 'Could not locate __mcpApplyDraftBudget in patch_extension.mjs');
+  const rawBudgetJs = PATCH_SRC.slice(cbStart, cbEnd).replace(/\\\\n/g, '\\n').replace(/\\\\r/g, '\\r').replace(/\\\\s/g, '\\s').replace(/\\\\d/g, '\\d');
+  const bCtx = {
+    window: { __mcpTurnDraftAcc: 0 },
+    document: { visibilityState: 'hidden', querySelector: () => ({ value: '' }) },
+  };
+  bCtx.globalThis = bCtx;
+  vm.runInNewContext(rawBudgetJs, bCtx);
+  const chunk22k = '# Section Alpha\nexport function alphaCore() {}\n' + 'a'.repeat(22000);
+  const firstOut = bCtx.window.__mcpApplyDraftBudget(chunk22k);
+  assert.equal(firstOut.length, chunk22k.length, 'First 22KB chunk under 40KB soft cap passes intact');
+  const secondOut = bCtx.window.__mcpApplyDraftBudget(chunk22k);
+  assert.ok(secondOut.includes('[MCP_DRAFT_BUDGET_POINTER:'), 'Second 22KB chunk exceeding 40KB must convert to outline pointer');
+  assert.ok(secondOut.length < 2048, `Outline pointer must be <2KB, got ${secondOut.length}`);
+  assert.ok(secondOut.includes('alphaCore'), 'Outline pointer must preserve symbol anchor');
+
+  // 3. Issue #10, #13, #15, #16 static + structural invariants across watchdog, supervisor_content, and patch_extension
+  assert.ok(PATCH_SRC.includes('Patch 11a') && PATCH_SRC.includes('arrow_upward'), 'Issue #10 upward-arrow send button selector missing');
+  assert.ok(PATCH_SRC.includes('Math.min(o,750)') && PATCH_SRC.includes('Math.min(650,280+'), 'Issue #13 sub-second auto-submit / <750ms fallback missing');
+  assert.ok(PATCH_SRC.includes('claimInvocationDelivery(_dedupKey)') && PATCH_SRC.includes('turnSessionId'), 'Issue #15 (turnSessionId, callId) dedup missing');
+  assert.ok(WATCHDOG_SRC.includes('_reconcileExecCounters') && WATCHDOG_SRC.includes('aria-disabled'), 'Issue #16 watchdog counter self-heal & disabled stop filter missing');
+  assert.ok(WATCHDOG_SRC.includes('Math.max(4500,') && WATCHDOG_SRC.includes('Math.max(5500,'), 'Issue #13 tightened Plan B dwell times missing');
+  assert.ok(SUP_CONTENT_SRC.includes('else if(!stopVisible&&(pendingInsertButtons>0||composerHasResult))state="waiting_insert"'), 'Issue #16 waiting_insert priority over stale busy missing');
+  assert.ok(SUP_CONTENT_SRC.includes('submitted_stuck_draft'), 'Issue #10 plain stuck draft rescue missing');
+}
+
 await runNetTapVmTests();
 runPlanB5DetectorTests();
 runPristineBackupGuardTest();
 await runV03V04CircuitBreakerAndIssue6Tests();
-console.log('ALL EXTENSION NETWORK TAP, PLAN B-5 & PRISTINE GUARD VM TESTS PASSED (6/6)!');
+await runIssue10To16RegressionTests();
+console.log('ALL EXTENSION NETWORK TAP, PLAN B-5, ISSUE #10-#16 & PRISTINE GUARD VM TESTS PASSED (7/7)!');

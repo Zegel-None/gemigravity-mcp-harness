@@ -99,16 +99,59 @@ def _append_telemetry_record(
         pass
 
 
-def _extract_sentinel(text: str) -> tuple[str | None, str]:
+_FENCED_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_FUNC_RESULT_BLOCK_RE = re.compile(r"<function_result\b[\s\S]*?(?:</function_result>|$)", re.IGNORECASE)
+_TERMINAL_SENTINEL_RE = re.compile(
+    r"\[\[SUPERVISOR_(DONE|BLOCKED)(?:\s*:\s*([^\]]*?))?\]\]\s*[.。!！\-—]*\s*$"
+)
+_STANDALONE_LINE_SENTINEL_RE = re.compile(
+    r"^\s*\[\[SUPERVISOR_(DONE|BLOCKED)(?:\s*:\s*([^\]]*?))?\]\]\s*[.。!！\-—]*\s*$",
+    re.MULTILINE,
+)
+_TRAILING_UNQUOTED_SENTINEL_RE = re.compile(
+    r"(?<!['\"`])\[\[SUPERVISOR_(DONE|BLOCKED)(?:\s*:\s*([^\]]*?))?\]\](?!['\"`])"
+)
+
+
+def extract_terminal_sentinel(text: str) -> tuple[str | None, str]:
+    """Extract terminal [[SUPERVISOR_DONE]] / [[SUPERVISOR_BLOCKED: ...]] outside fenced code blocks.
+
+    Matches both standalone-line and inline/trailing sentinels within the final 600 chars
+    of non-code prose (tolerating brief trailing wrap-up text and stripping trailing
+    <function_result> DOM noise), while ignoring code-block or quoted mentions.
+    """
     raw = str(text or "")
-    if "[[SUPERVISOR_DONE]]" in raw:
+    if not raw.strip():
+        return None, ""
+    stripped = _FENCED_CODE_BLOCK_RE.sub("", raw)
+    stripped = _FUNC_RESULT_BLOCK_RE.sub("", stripped).rstrip()
+    if not stripped:
+        return None, ""
+    tail = stripped[-600:]
+    m = _TERMINAL_SENTINEL_RE.search(tail)
+    if not m:
+        cleaned_tail = _INLINE_CODE_RE.sub("", tail)
+        matches = list(_TRAILING_UNQUOTED_SENTINEL_RE.finditer(cleaned_tail[-360:]))
+        if matches:
+            m = matches[-1]
+    if not m:
+        cleaned_wide = _INLINE_CODE_RE.sub("", stripped)[-5000:]
+        line_matches = list(_STANDALONE_LINE_SENTINEL_RE.finditer(cleaned_wide))
+        if line_matches:
+            m = line_matches[-1]
+    if not m:
+        return None, ""
+    kind = m.group(1)
+    if kind == "DONE":
         return "DONE", ""
-    if "[[SUPERVISOR_BLOCKED" in raw:
-        idx = raw.find("[[SUPERVISOR_BLOCKED")
-        end = raw.find("]]", idx)
-        reason = raw[idx:end + 2] if end != -1 else "BLOCKED"
-        return "BLOCKED", reason
-    return None, ""
+    detail = (m.group(2) or "").strip()
+    reason = f"[[SUPERVISOR_BLOCKED: {detail}]]" if detail else "[[SUPERVISOR_BLOCKED]]"
+    return "BLOCKED", reason
+
+
+def _extract_sentinel(text: str) -> tuple[str | None, str]:
+    return extract_terminal_sentinel(text)
 
 
 class OpenAICompatApiAdapter:

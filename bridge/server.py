@@ -830,6 +830,7 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                                 tl.record_model_turn(
                                     tab_id=tab_id,
                                     site=tab_site,
+                                    applet_id=str(sig.get("appletId") or hb_ref.get("appletId") or ""),
                                     rpc_method=str(sig.get("rpcMethod") or ""),
                                     model=eff_model,
                                     usage=sig_usage,
@@ -881,6 +882,9 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                 if not action:
                     self._send_json(400, {"ok": False, "error": "missing_action"})
                     return
+                if action == "focus":
+                    action = "focus_worker"
+                    body["action"] = "focus_worker"
                 # Clear stale error signals, reply cache & read_files dedup cache on reload / session reset / cross-tab dispatch (R2-H5)
                 rpc_tid = body.get("tabId")
                 if action in ("reload_worker", "reload", "reload_extension", "new_session", "new_app", "open_worker"):

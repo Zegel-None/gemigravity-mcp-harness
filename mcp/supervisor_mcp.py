@@ -43,6 +43,7 @@ from transport import (  # noqa: E402
     classify_quota_cooldown,
     get_default_cdp_manager,
     parse_network_signal,
+    quota_policy,
 )
 
 SERVER_VERSION = "1.4.12"
@@ -367,8 +368,9 @@ TOOLS: list[dict[str, Any]] = [
                         "retry_error",
                         "dismiss_alert",
                         "focus",
+                        "download_zip",
                     ],
-                    "description": "Intervention action to perform.",
+                    "description": "Intervention action to perform (e.g. download_zip exports AI Studio Build project as .zip).", 
                 },
                 "slot_id": {
                     "type": "string",
@@ -949,12 +951,19 @@ def _parse_iso_ts(raw_ts: Any) -> float | None:
         return None
 
 
-def _read_telemetry_summary(minutes: int = 10) -> dict[str, Any]:
+def _read_telemetry_summary(
+    minutes: int = 10,
+    *,
+    tab_id: int | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
     telem_file = mode_state.get_base_dir() / "tool-telemetry.jsonl"
     if not telem_file.exists():
         return {
             "available": False,
             "windowMinutes": minutes,
+            "tabId": tab_id,
+            "sessionId": session_id,
             "totalCalls": 0,
             "okCalls": 0,
             "errorCalls": 0,
@@ -982,6 +991,19 @@ def _read_telemetry_summary(minutes: int = 10) -> dict[str, Any]:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if tab_id is not None:
+                row_tab = obj.get("tabId", obj.get("tab_id"))
+                if row_tab is None:
+                    continue
+                try:
+                    if int(row_tab) != int(tab_id):
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            if session_id is not None:
+                row_sid = str(obj.get("sessionId") or obj.get("session_id") or "").strip()
+                if row_sid != str(session_id).strip():
+                    continue
             ts_val = _parse_iso_ts(obj.get("ts"))
             if ts_val is not None and ts_val >= cutoff:
                 obj["_ts_epoch"] = ts_val
@@ -1010,8 +1032,28 @@ def _read_telemetry_summary(minutes: int = 10) -> dict[str, Any]:
             "status": r.get("status"),
             "duration_ms": r.get("duration_ms"),
         }
-        if r.get("status") != "ok":
-            item["error"] = str(r.get("error_summary") or r.get("error") or r.get("err_msg") or "")[:240]
+        if r.get("tabId", r.get("tab_id")) is not None:
+            item["tabId"] = r.get("tabId", r.get("tab_id"))
+        if r.get("sessionId") or r.get("session_id"):
+            item["sessionId"] = r.get("sessionId") or r.get("session_id")
+        is_err = (
+            r.get("status") != "ok"
+            or bool(r.get("isError"))
+            or bool(r.get("error"))
+            or bool(r.get("errorText"))
+        )
+        if is_err:
+            raw_err = (
+                r.get("error_summary")
+                or r.get("errorText")
+                or r.get("error")
+                or r.get("err_msg")
+                or r.get("resultText")
+                or ""
+            )
+            err_str = json.dumps(raw_err, ensure_ascii=False) if isinstance(raw_err, (dict, list)) else str(raw_err)
+            item["error"] = err_str[:240]
+            item["errorPreview"] = err_str[:500]
         if r.get("target_paths"):
             item["target_paths"] = r.get("target_paths")[:3]
         recent.append(item)
@@ -1019,6 +1061,8 @@ def _read_telemetry_summary(minutes: int = 10) -> dict[str, Any]:
     return {
         "available": True,
         "windowMinutes": minutes,
+        "tabId": tab_id,
+        "sessionId": session_id,
         "totalCalls": len(rows),
         "okCalls": ok_calls,
         "errorCalls": err_calls,
@@ -1026,6 +1070,38 @@ def _read_telemetry_summary(minutes: int = 10) -> dict[str, Any]:
         "lastToolCallAgeSec": last_age,
         "recentCalls": recent,
     }
+
+
+def _should_inject_director_preflight(
+    caller: str,
+    mstate: dict[str, Any] | None,
+    profile: str,
+    tab_id: int | None,
+    is_fresh_session: bool,
+    inject_mode: str,
+    prompt: str,
+) -> bool:
+    """Strict ISS-003 guard: inject Director Preflight ONLY on boundTabs.directorTabId."""
+    if caller == "browser":
+        return False
+    if not isinstance(mstate, dict) or mstate.get("mode") != "direct":
+        return False
+    if profile != "gemini_iterative":
+        return False
+    if not (is_fresh_session or inject_mode == "always"):
+        return False
+    if "[DIRECTOR_FIRST_TURN_PREFLIGHT" in str(prompt or ""):
+        return False
+    bound = mstate.get("boundTabs")
+    if not isinstance(bound, dict):
+        return False
+    director_tab_id = bound.get("directorTabId")
+    if director_tab_id is None or tab_id is None:
+        return False
+    try:
+        return int(tab_id) == int(director_tab_id)
+    except (TypeError, ValueError):
+        return False
 
 
 QUOTA_LIMIT_PHRASES = (
@@ -1054,12 +1130,16 @@ def _looks_like_quota_exhausted(inspect_data: dict[str, Any]) -> bool:
     if sentinel == "DONE":
         return False
     reason = str(inspect_data.get("sentinelReason") or "").lower()
+    if quota_policy.is_aistudio_new_app_limit_text(reason):
+        return False
     if sentinel == "BLOCKED" and any(p in reason for p in QUOTA_LIMIT_PHRASES):
         return True
     tail = str(inspect_data.get("lastReplyTail") or "").strip()
     total_len = int(inspect_data.get("lastReplyLen") or len(tail))
     # Only classify reply text as quota exhaustion when the reply is a short error notice (avoids false positives on code/docs discussing rate limits)
     if not tail or total_len > 360:
+        return False
+    if quota_policy.is_aistudio_new_app_limit_text(tail):
         return False
     low = tail.lower()
     return any(p in low for p in QUOTA_LIMIT_PHRASES)
@@ -1498,13 +1578,13 @@ def has_server_compaction_drift(inspect_data: dict[str, Any]) -> bool:
 
 _STRONG_GEMINI_MODEL_RE = re.compile(r"(?:carbon|neon|pro|thinking|代码和复杂工作|更深入的分析)", re.IGNORECASE)
 _AUTO_OR_WEAK_GEMINI_MODEL_RE = re.compile(
-    r"(?:^|[^a-z])(?:auto|fast|flash|hydrogen|lite)(?:[^a-z]|$)|自动|日常帮助|快速|轻量",
+    r"(?:^|[^a-z])(?:auto|fast|flash|hydrogen|helium|lite)(?:[^a-z]|$)|自动|日常帮助|快速|轻量|基础",
     re.IGNORECASE,
 )
 
 GEMINI_QUOTA_SOFT_BRAKE_PCT = 80
 GEMINI_QUOTA_HARD_BRAKE_PCT = 90
-GEMINI_QUOTA_CACHE_TTL_SEC = 1200.0
+GEMINI_QUOTA_CACHE_TTL_SEC = 300.0
 GEMINI_CARBON_ROTATE_TOKENS = 120_000
 GEMINI_CARBON_ROTATE_PRUNED_PANELS = 20
 
@@ -1587,6 +1667,29 @@ def save_gemini_quota_state(quota_obj: dict[str, Any], path: Path | None = None)
     except Exception:
         pass
     return load_gemini_quota_state(target, now_ts=float(rec["capturedAt"]))
+
+
+def refresh_gemini_quota_if_stale(
+    *,
+    max_age_sec: float = 120.0,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Actively refresh cached Gemini /usage quota if older than max_age_sec by probing any open /usage tab."""
+    q_state = load_gemini_quota_state(now_ts=now_ts, ttl_sec=max_age_sec)
+    if q_state.get("fresh"):
+        return load_gemini_quota_state(now_ts=now_ts)
+    try:
+        health = _http_json("GET", "/supervisor/health", None, timeout=3.0)
+        if isinstance(health, dict):
+            for t_row in health.get("tabs") or []:
+                t_url = str((t_row or {}).get("url") or "").lower()
+                t_id = (t_row or {}).get("tabId")
+                if isinstance(t_id, int) and "gemini.google.com/usage" in t_url:
+                    _rpc("inspect", tab_id=t_id, payload={"summaryOnly": True}, timeout_sec=6.0)
+                    break
+    except Exception:
+        pass
+    return load_gemini_quota_state(now_ts=now_ts)
 
 
 def evaluate_gemini_session_weight(snap: dict[str, Any]) -> dict[str, Any]:
@@ -1884,6 +1987,36 @@ def maybe_resident_auto_heal_and_relay(
     return actions
 
 
+
+
+def reclaim_heavy_idle_worker(
+    tab_id: int,
+    inspect_data: dict[str, Any],
+    *,
+    agent_managed: bool = False,
+) -> dict[str, Any]:
+    """E-07 + Issue #9 ('护航不越权'): Reclaim heavy idle tabs ONLY when explicitly agent-managed."""
+    import bd_dispatcher as _bd
+
+    eff_managed = bool(agent_managed) or bool((inspect_data or {}).get("agentManaged"))
+    should_rec, reason = _bd.should_reclaim_idle_heavy_worker(inspect_data or {}, agent_managed=eff_managed)
+    if not should_rec:
+        return {
+            "ok": False,
+            "reclaimed": False,
+            "reason": reason or ("human_unmanaged_tab_protected" if not eff_managed else "below_reclaim_threshold"),
+        }
+    raw_url = str((inspect_data or {}).get("url") or "")
+    preserved_url = quota_policy.normalize_aistudio_build_url(raw_url) if "aistudio.google.com" in raw_url else raw_url
+    res = _rpc("close_worker", tab_id=tab_id, timeout_sec=10.0)
+    return {
+        "ok": bool(res.get("ok")),
+        "reclaimed": bool(res.get("ok")),
+        "reason": reason,
+        "preservedAppletUrl": preserved_url,
+    }
+
+
 def _classify_health(
     inspect_data: dict[str, Any],
     telemetry: dict[str, Any],
@@ -1897,6 +2030,11 @@ def _classify_health(
         return ("offline_or_crashed", "CDP reported Inspector.targetCrashed; reload tab or open a fresh worker.")
     if not inspect_data.get("ok"):
         return ("offline_or_crashed", "Tab unresponsive or crashed; consider web_intervene(action='reload') or web_open_worker.")
+    if quota_policy.is_login_required_snapshot(inspect_data):
+        return (
+            "login_required",
+            f"Google login/session re-auth required ({inspect_data.get('url') or 'accounts.google.com'}); stop immediately and notify human user.",
+        )
     if inspect_data.get("mcpConnected") is False:
         return ("mcp_proxy_disconnected", "Extension lost connection to localhost:3006 MCP proxy; check McpSuperAssistantProxy.")
 
@@ -1907,6 +2045,9 @@ def _classify_health(
     consec_fmt = int(wd.get("consecutiveFormatNudges") or 0)
     consec_err = int(telemetry.get("consecutiveTailErrors") or 0)
     oom_risk = str(inspect_data.get("oomRisk") or "low")
+    renderer_ram_mb = inspect_data.get("rendererRamMb")
+    if isinstance(renderer_ram_mb, (int, float)) and float(renderer_ram_mb) >= 1536.0:
+        oom_risk = "high"
     ctx_tokens = inspect_data.get("contextTokens")
     ctx_limit = int(inspect_data.get("contextLimitTokens") or CONTEXT_TOKEN_LIMIT)
     ctx_src = str(inspect_data.get("contextTokenSource") or "")
@@ -1914,6 +2055,30 @@ def _classify_health(
         isinstance(ctx_tokens, (int, float)) and int(ctx_tokens) >= ctx_limit
     )
     sentinel = inspect_data.get("sentinel")
+    raw_reply_candidate = str(
+        inspect_data.get("lastAssistantReply") or inspect_data.get("lastReplyTail") or ""
+    )
+    clean_reply_candidate = quota_policy.strip_function_result_blocks(raw_reply_candidate)
+    if not sentinel and state not in ("generating", "tool_running"):
+        if clean_reply_candidate.strip():
+            from transport.openai_compat_adapter import extract_terminal_sentinel
+
+            parsed_sent, parsed_reason = extract_terminal_sentinel(clean_reply_candidate)
+            if parsed_sent:
+                sentinel = parsed_sent
+                inspect_data["sentinel"] = parsed_sent
+                if parsed_reason and not inspect_data.get("sentinelReason"):
+                    inspect_data["sentinelReason"] = parsed_reason
+    # Never let a renderer RAM spike swallow an already-emitted [[SUPERVISOR_DONE]] sentinel.
+    if (
+        sentinel != "DONE"
+        and isinstance(renderer_ram_mb, (int, float))
+        and float(renderer_ram_mb) >= 2048.0
+    ):
+        return (
+            "oom_high_risk",
+            f"Browser renderer RAM reached {float(renderer_ram_mb):.0f} MB (>= 2048 MB hard kill threshold); checkpoint immediately and recycle tab.",
+        )
     last_turn_role = str(inspect_data.get("lastTurnRole") or "")
     if not last_turn_role:
         turns = inspect_data.get("recentTurns")
@@ -1950,6 +2115,12 @@ def _classify_health(
     if inspect_data.get("quotaExhausted") or state == "quota_exhausted" or protocol_quota:
         mode = str(inspect_data.get("channelMode") or "")
         qmsg = str(inspect_data.get("quotaMessage") or net.quota_detail or net.error_message or "").strip()
+        if quota_policy.is_aistudio_new_app_limit_text(qmsg, net.rpc_method):
+            return (
+                "new_app_limit",
+                f"AI Studio daily 10-app creation limit hit ({qmsg or net.rpc_method}) — NOT chat quota exhaustion. "
+                "Reuse an existing registered App UUID and click '+ New chat' (new_session).",
+            )
         src_tag = f" [via {net.source} HTTP {net.http_status}]" if protocol_quota and net.http_status else ""
         suffix = f" ({qmsg}){src_tag}" if qmsg else src_tag
         if mode == "gemini":
@@ -1999,7 +2170,16 @@ def _classify_health(
         if turn_count == 0 and last_event in ("new-chat", "init", ""):
             return ("healthy_idle", "Fresh 0-turn worker is idle and ready for its first task (ignoring empty-session stall banner).")
         return ("stalled", "Plan B-4 5-minute idle alert triggered; inspect lastAssistantReply and nudge or stop.")
-    if state == "idle" and last_turn_role == "user" and idle_ms >= 35000 and not sentinel:
+    only_folded_tool_result = ("<function_result" in raw_reply_candidate.lower()) and (not clean_reply_candidate.strip())
+    awaiting_reply_flag = bool(inspect_data.get("awaitingReplyAfterSubmit"))
+    if (
+        state == "idle"
+        and not sentinel
+        and (
+            (last_turn_role == "user" and idle_ms >= 35000)
+            or ((awaiting_reply_flag or only_folded_tool_result) and idle_ms >= 20000)
+        )
+    ):
         return (
             "stalled_after_submit",
             f"Last turn is an unanswered user/tool-result message and worker has been idle for {round(idle_ms/1000,1)}s "
@@ -2493,9 +2673,17 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "web_open_worker":
         channel = str(args.get("channel") or "aistudio_build")
+        raw_open_url = str(args.get("url") or "").strip()
+        if raw_open_url and any(m in raw_open_url.lower() for m in ("c076e051", "96f9ea4b")):
+            return {"ok": False, "error": "protected_applet_url_blocked", "url": raw_open_url}
+        norm_open_url = (
+            quota_policy.normalize_aistudio_build_url(raw_open_url)
+            if (raw_open_url and channel.startswith("aistudio"))
+            else raw_open_url
+        )
         payload = {
             "channel": channel,
-            "url": str(args.get("url") or "").strip(),
+            "url": norm_open_url,
             "background": args.get("background", True) is not False,
         }
         res = _rpc("open_worker", payload=payload, timeout_sec=20.0)
@@ -2771,13 +2959,9 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             except Exception:
                 pass
         # Auto-inject compact First-Turn Director Preflight (skill self-check + channel/model/workspace/governance check)
-        # on fresh Gemini Director sessions in direct mode (host-dispatched only; once only, never on turns > 0 or Build tabs).
-        if (
-            caller != "browser"
-            and mstate.get("mode") == "direct"
-            and profile == "gemini_iterative"
-            and (is_fresh_session or inject_mode == "always")
-            and "[DIRECTOR_FIRST_TURN_PREFLIGHT" not in final_prompt
+        # on fresh Gemini Director sessions in direct mode (host-dispatched only; strictly bound directorTabId only).
+        if _should_inject_director_preflight(
+            caller, mstate, profile, tab_id, is_fresh_session, inject_mode, final_prompt
         ):
             final_prompt = final_prompt + DIRECTOR_FIRST_TURN_PREFLIGHT
         if append_sentinel and "[[SUPERVISOR_DONE]]" not in final_prompt:
@@ -3043,17 +3227,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             tid_v = int(raw_tid) if isinstance(raw_tid, int) and not isinstance(raw_tid, bool) and raw_tid > 0 else None
             return token_ledger.summarize_ledger(since_min=since_min_v, tab_id=tid_v, recent=20)
         if action == "quota_status":
+            q_state = refresh_gemini_quota_if_stale(max_age_sec=120.0)
             health = _http_json("GET", "/supervisor/health", None, timeout=3.0)
-            q_state = load_gemini_quota_state()
-            if not q_state.get("fresh") and isinstance(health, dict):
-                for t_row in health.get("tabs") or []:
-                    t_url = str((t_row or {}).get("url") or "").lower()
-                    t_id = (t_row or {}).get("tabId")
-                    if isinstance(t_id, int) and "gemini.google.com/usage" in t_url:
-                        _rpc("inspect", tab_id=t_id, payload={"summaryOnly": True}, timeout_sec=6.0)
-                        health = _http_json("GET", "/supervisor/health", None, timeout=3.0)
-                        q_state = load_gemini_quota_state()
-                        break
             return {
                 "ok": True,
                 "geminiQuota": q_state,
@@ -3203,7 +3378,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if auto_upgraded and isinstance(nres, dict):
                 nres["instructionsAutoUpgraded"] = "compaction_or_tool_loss"
             return nres
-        if action in ("rescue", "retry_error", "stop", "dismiss_alert", "start_research"):
+        if action in ("rescue", "retry_error", "stop", "dismiss_alert", "start_research", "download_zip"):
             return _rpc("intervene", tab_id=tab_id, payload={"interveneAction": action}, timeout_sec=26.0)
         return {"ok": False, "error": f"unsupported_action:{action}"}
 

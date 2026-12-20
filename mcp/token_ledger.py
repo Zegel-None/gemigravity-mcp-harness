@@ -290,6 +290,8 @@ def record_model_turn(
                 t_chars = _to_nonneg_int(prev.get("thought_chars"))
             if replaces_est and r_chars == 0:
                 r_chars = _to_nonneg_int(prev.get("reply_chars"))
+            if replaces_est and stream_id == 0:
+                stream_id = _to_nonneg_int(prev.get("stream_id"))
         else:
             replaces_est = False
             replaces_seq = ""

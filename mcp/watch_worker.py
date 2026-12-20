@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -45,6 +46,8 @@ import mode_state  # noqa: E402
 import supervisor_mcp as sup  # noqa: E402
 
 IMMEDIATE_ANOMALIES = {
+    "login_required",
+    "new_app_limit",
     "region_blocked",
     "stalled_after_submit",
     "needs_rescue",
@@ -87,7 +90,137 @@ def _is_wakeworthy_tool_error(call: dict[str, Any]) -> bool:
 
 
 def _error_fingerprint(call: dict[str, Any]) -> str:
-    return "|".join(str(call.get(k) or "") for k in ("ts", "tool", "status", "error"))
+    return "|".join(
+        str(call.get(k) or "") for k in ("tabId", "sessionId", "ts", "tool", "status", "error")
+    )
+
+
+def sample_edge_max_renderer_ram_mb() -> float | None:
+    """Return max Working Set (MB) across local msedge.exe processes (best-effort, zero-token)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.POINTER(wintypes.ULONG)),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if snap == ctypes.c_void_p(-1).value:
+            return None
+        max_ws = 0
+        try:
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+            while ok:
+                if pe.szExeFile.lower() == "msedge.exe":
+                    h = k32.OpenProcess(0x0400 | 0x0010, False, pe.th32ProcessID)
+                    if h:
+                        try:
+                            pmc = PROCESS_MEMORY_COUNTERS()
+                            pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+                            if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                                if pmc.WorkingSetSize > max_ws:
+                                    max_ws = int(pmc.WorkingSetSize)
+                        finally:
+                            k32.CloseHandle(h)
+                ok = k32.Process32NextW(snap, ctypes.byref(pe))
+        finally:
+            k32.CloseHandle(snap)
+        return round(max_ws / (1024.0 * 1024.0), 1) if max_ws > 0 else None
+    except Exception:
+        return None
+
+
+def evaluate_role_tabs(
+    tabs_by_role: dict[str, dict[str, Any]],
+    *,
+    now: float,
+    telemetry_by_role: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str | None, int | None, dict[str, str], str]:
+    """Unified multi-role deterministic state evaluator (supports maker, judge, director).
+
+    Never silently swallows a worker/maker DONE or BLOCKED sentinel even when director is idle/braked.
+    Returns (wake_event, exit_code, diag_by_role, recommended_action).
+    """
+    telem_map = telemetry_by_role or {}
+    empty_telem = {"available": False, "consecutiveTailErrors": 0, "recentCalls": []}
+    diags: dict[str, str] = {}
+    recs: dict[str, str] = {}
+    actives: dict[str, bool] = {}
+
+    for role, snap in tabs_by_role.items():
+        if not isinstance(snap, dict) or not snap.get("ok"):
+            diags[role] = "offline_or_crashed"
+            recs[role] = f"[{role}] tab offline or unresponsive."
+            actives[role] = False
+            continue
+        actives[role] = sup._is_effective_active(snap, now_ts=now)
+
+    any_other_active = lambda r: any(v for k, v in actives.items() if k != r)
+
+    for role, snap in tabs_by_role.items():
+        if role in diags:
+            continue
+        d, r_txt = sup._classify_health(
+            snap,
+            telem_map.get(role, empty_telem),
+            peer_active_in_direct=any_other_active(role),
+            now_ts=now,
+        )
+        diags[role] = d
+        recs[role] = r_txt
+
+    # 1. Immediate faults (LOGIN_REQUIRED, NEW_APP_LIMIT, quota_exhausted, blocked_sentinel, OOM kill)
+    for role in ("maker", "worker", "judge", "director"):
+        if role not in diags:
+            continue
+        d = diags[role]
+        if d in IMMEDIATE_ANOMALIES or d == "offline_or_crashed":
+            return (f"{role}_{d}", 2, diags, f"[{role}] {recs.get(role, '')}")
+
+    # 2. Completion sentinels on ANY role (maker/worker/judge/director) are routed explicitly
+    for role in ("judge", "maker", "worker", "director"):
+        if role not in diags:
+            continue
+        if diags[role] in DONE_DIAGNOSES and not actives.get(role, False):
+            return (f"{role}_done", 0, diags, f"[{role}] {recs.get(role, '')}")
+
+    # 3. High-RAM / OOM rotation warnings when idle
+    for role in ("maker", "worker", "judge", "director"):
+        if role in diags and diags[role] in ("oom_high_risk", "context_limit_200k") and not actives.get(role, False):
+            return (f"{role}_{diags[role]}", 2, diags, f"[{role}] {recs.get(role, '')}")
+
+    return (None, None, diags, "All role tabs progressing normally.")
 
 
 def _parse_call_ts_epoch(ts_val: Any) -> float | None:
@@ -494,6 +627,41 @@ def evaluate_snapshot(
     if idle_since is not None:
         idle_dur = now - idle_since
         if elapsed_sec >= min(20.0, settle_grace_sec) and idle_dur >= settle_grace_sec:
+            wd_event = str((snap.get("watchdog") or {}).get("lastEvent") or "")
+            draft_len = int(snap.get("composerDraftLen") or 0)
+            turn_count = int(snap.get("turnCount") or 0)
+            last_reply_len = int(snap.get("lastReplyLen") or 0)
+            if wd_event == "supervisor-dispatch" and draft_len > 0 and (turn_count == 0 or last_reply_len == 0):
+                return (
+                    "dispatch_stuck_in_composer",
+                    2,
+                    "dispatch_stuck_in_composer",
+                    f"Dispatched prompt ({draft_len} chars) remained unsent in composer (likely background tab throttling); focus tab and retry submit.",
+                )
+            raw_reply = str(snap.get("lastAssistantReply") or snap.get("lastReplyTail") or "")
+            clean_reply = sup.quota_policy.strip_function_result_blocks(raw_reply).strip()
+            only_folded_result = ("<function_result" in raw_reply.lower()) and (not clean_reply)
+            last_turn_role = str(snap.get("lastTurnRole") or "")
+            if not last_turn_role:
+                r_turns = snap.get("recentTurns")
+                if isinstance(r_turns, list) and r_turns and isinstance(r_turns[-1], dict):
+                    last_turn_role = str(r_turns[-1].get("role") or "")
+            awaiting_reply = bool(snap.get("awaitingReplyAfterSubmit"))
+            post_submit_empty = wd_event in ("auto-send", "rescue-send", "plan-b-send") and turn_count > 0 and not clean_reply
+            if (not snap.get("sentinel")) and (
+                awaiting_reply
+                or (last_turn_role == "user" and turn_count > 0)
+                or only_folded_result
+                or post_submit_empty
+            ):
+                if idle_dur < 20.0:
+                    return (None, None, diag, rec)
+                return (
+                    "submit_dropped_no_reply",
+                    2,
+                    "submit_dropped_no_reply",
+                    "Submitted user/tool-result message received zero assistant reply (Issue #6); focus tab and nudge continuation.",
+                )
             return ("settled_idle", 0, diag, rec)
 
     return (None, None, diag, rec)
@@ -517,6 +685,8 @@ def evaluate_direct_pair(
     director_idle_since: float | None = None,
     oom_debounce_sec: float = 15.0,
     soft_context_guard: bool = False,
+    director_telem: dict[str, Any] | None = None,
+    worker_telem: dict[str, Any] | None = None,
 ) -> tuple[str | None, int | None, str, str, str, str]:
     """Pure dual-tab direct-mode decision helper (unit-testable).
 
@@ -551,10 +721,12 @@ def evaluate_direct_pair(
     w_active = sup._is_effective_active(worker_snap, now_ts=now)
     d_active = sup._is_effective_active(director_snap, now_ts=now)
 
+    w_telem = worker_telem if worker_telem is not None else telem
+    d_telem = director_telem if director_telem is not None else telem
     w_peer_active = d_active and int(worker_snap.get("turnCount") or 0) == 0
-    w_diag, w_rec = sup._classify_health(worker_snap, telem, peer_active_in_direct=w_peer_active, now_ts=now)
+    w_diag, w_rec = sup._classify_health(worker_snap, w_telem, peer_active_in_direct=w_peer_active, now_ts=now)
     # Director waiting calmly while Build worker is active is normal (not 'stalled').
-    d_diag, d_rec = sup._classify_health(director_snap, telem, peer_active_in_direct=w_active, now_ts=now)
+    d_diag, d_rec = sup._classify_health(director_snap, d_telem, peer_active_in_direct=w_active, now_ts=now)
 
     # 0. Daily quota reset failback (only wake if Build hasn't already resumed working/done on its own)
     if (
@@ -1045,6 +1217,97 @@ def _compact_payload(
     return out
 
 
+def is_stale_stop_completed(
+    *,
+    sentinel: str | None,
+    stop_visible: bool,
+    unchanged_sec: float,
+    running_cards: int = 0,
+    pending_cards: int = 0,
+    grace_sec: float = 15.0,
+) -> bool:
+    """Return True when sentinel is present and reply has been static long enough despite stuck stopVisible."""
+    return (
+        sentinel in ("DONE", "BLOCKED")
+        and bool(stop_visible)
+        and float(unchanged_sec) >= float(grace_sec)
+        and int(running_cards) == 0
+        and int(pending_cards) == 0
+    )
+
+
+_PLACEHOLDER_GENERATING_RE = re.compile(
+    r"^(?:putting together your final details|just a sec|thinking|searching|working on it|analyzing|"
+    r"正在深入思考|正在思考|正在整理|正在搜索|正在处理|思考中|稍等)[.。…\s]*$",
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_generating_hung(
+    *,
+    state: str,
+    stop_visible: bool,
+    last_reply_tail: str,
+    reply_static_sec: float,
+    running_cards: int = 0,
+    pending_cards: int = 0,
+    threshold_sec: float = 180.0,
+) -> bool:
+    """ISS-017: Detect pseudo-generating hang stuck on short thinking placeholder text despite heartbeat noise."""
+    if not (bool(stop_visible) or str(state or "").lower() == "generating"):
+        return False
+    if int(running_cards) > 0 or int(pending_cards) > 0:
+        return False
+    if float(reply_static_sec) < float(threshold_sec):
+        return False
+    tail = str(last_reply_tail or "").strip()
+    return (not tail) or bool(_PLACEHOLDER_GENERATING_RE.match(tail)) or len(tail) <= 45
+
+
+def evaluate_inflight_safety_abort(
+    snap: dict[str, Any],
+    quota_state: dict[str, Any] | None = None,
+    *,
+    stop_on_100_pct: bool = True,
+    min_confirm_frames: int = 1,
+    downgrade_streak: int = 1,
+) -> tuple[str, int, str, str, bool] | None:
+    """ISS-015/016/018 + E-06: In-flight kill switch for confirmed weak-model downgrade or 100% Gemini quota exhaustion.
+
+    Returns (event, exit_code, diag, rec, should_click_stop) or None.
+    """
+    if not isinstance(snap, dict) or not snap.get("ok"):
+        return None
+    ch = str(snap.get("channelMode") or "").lower()
+    site = str(snap.get("site") or "").lower()
+    if ch != "gemini" and site != "gemini":
+        return None
+    if (bool(snap.get("modelDowngraded")) or sup.is_auto_or_weak_gemini_model(snap)) and int(downgrade_streak) >= max(1, int(min_confirm_frames)):
+        lbl = str(snap.get("liveDomModelLabel") or snap.get("contextModel") or "weak").strip()
+        return (
+            "model_downgraded_abort",
+            2,
+            "model_downgraded_abort",
+            f"CRITICAL: Gemini silently downgraded to weak model '{lbl}'; emergency stop triggered to block low-intelligence edits.",
+            True,
+        )
+    if stop_on_100_pct and isinstance(quota_state, dict) and quota_state.get("fresh"):
+        p5 = quota_state.get("fiveHourPct")
+        pw = quota_state.get("weeklyPct")
+        p5_hit = isinstance(p5, (int, float)) and not isinstance(p5, bool) and p5 >= 100
+        pw_hit = isinstance(pw, (int, float)) and not isinstance(pw, bool) and pw >= 100
+        if p5_hit or pw_hit:
+            reset_txt = str(quota_state.get("fiveHourResetText") or quota_state.get("weeklyResetText") or "").strip()
+            return (
+                "quota_exhausted_abort",
+                2,
+                "quota_exhausted_abort",
+                f"Gemini quota reached 100% (5h={p5}%, weekly={pw}%, reset={reset_txt or 'unknown'}); aborting to prevent silent Helium downgrade or infinite hang.",
+                False,
+            )
+    return None
+
+
 def run_watcher(
     tab_id: int,
     poll_sec: float = 15.0,
@@ -1067,6 +1330,9 @@ def run_watcher(
     last_progress_at = t0
     last_sig: tuple[Any, ...] | None = None
     idle_since: float | None = None
+    static_since: float | None = None
+    last_reply_fp: tuple[Any, ...] | None = None
+    stale_stop_recovered = False
     unresponsive_streak = 0
     polls = 0
     seen_error_keys: set[str] | None = None
@@ -1075,6 +1341,16 @@ def run_watcher(
     auto_rescue_attempts = 0
     region_failover_state: dict[str, Any] = {"timestamps": []}
     compaction_reinject_state: dict[str, Any] = {}
+    last_quota_probe_at = 0.0
+    warned_quota_level = ""
+    latest_gemini_quota: dict[str, Any] | None = None
+    emergency_stopped = False
+    downgrade_streak = 0
+    last_known_applet_url = ""
+    unresponsive_reload_attempted = False
+    submit_drop_heals = 0
+    last_submit_drop_heal_at = 0.0
+    http_404_recoveries = 0
     # Single-worker mode runs tamper/drift probes only; sub-task DONE does NOT trigger full mission gate
     gov_mon = GovernanceMonitor(
         mission_id=mission_id,
@@ -1091,17 +1367,52 @@ def run_watcher(
         snap = sup._rpc("inspect", tab_id=tab_id, payload={"recentTurns": 3}, timeout_sec=15.0)
         snap = sup._enrich_network_signals(tab_id, snap)
         snap = sup._enrich_context_tokens(tab_id, snap, fetch_if_missing=True)
-        telem = sup._read_telemetry_summary(10)
+        ram_mb = sample_edge_max_renderer_ram_mb()
+        if ram_mb is not None and snap.get("ok"):
+            snap["rendererRamMb"] = ram_mb
+        telem = sup._read_telemetry_summary(10, tab_id=tab_id)
         seen_error_keys, new_error_calls = _collect_new_wake_errors(telem, seen_error_keys, t0)
 
         if not snap.get("ok"):
             unresponsive_streak += 1
+            if auto_rescue and unresponsive_streak >= 2 and not unresponsive_reload_attempted:
+                unresponsive_reload_attempted = True
+                try:
+                    sup._rpc("reload_worker", tab_id=tab_id, timeout_sec=12.0)
+                    unresponsive_streak = 0
+                    time.sleep(2.0)
+                    continue
+                except Exception:
+                    pass
         else:
             unresponsive_streak = 0
+            cur_url = str(snap.get("url") or "")
+            if "aistudio.google.com" in cur_url and "/apps/" in cur_url and not any(m in cur_url.lower() for m in ("c076e051", "96f9ea4b")):
+                last_known_applet_url = sup.quota_policy.normalize_aistudio_build_url(cur_url)
+            net_sig = snap.get("network") if isinstance(snap.get("network"), dict) else {}
+            is_404 = int(net_sig.get("lastHttpStatus") or 0) == 404 or ("404" in str(snap.get("title") or "") and "not found" in str(snap.get("title") or "").lower())
+            if auto_rescue and is_404 and last_known_applet_url and http_404_recoveries < 2:
+                http_404_recoveries += 1
+                try:
+                    sup._rpc("intervene", tab_id=tab_id, payload={"interveneAction": "navigate", "url": last_known_applet_url}, timeout_sec=15.0)
+                    time.sleep(2.0)
+                    continue
+                except Exception:
+                    pass
             sig = _progress_sig(snap, include_pending=True)
             if last_sig is None or sig != last_sig:
                 last_sig = sig
                 last_progress_at = now
+
+            reply_fp = (
+                snap.get("turnCount"),
+                snap.get("lastReplyLen"),
+                snap.get("lastReplyHash"),
+                str(snap.get("lastReplyTail") or "")[-300:],
+            )
+            if last_reply_fp is None or reply_fp != last_reply_fp:
+                last_reply_fp = reply_fp
+                static_since = now
 
             if sup._is_effective_active(snap, now_ts=now):
                 idle_since = None
@@ -1119,6 +1430,78 @@ def run_watcher(
             frozen_generating_sec=frozen_generating_sec,
             unresponsive_streak=unresponsive_streak,
         )
+
+        if event is None and snap.get("ok") and str(snap.get("channelMode") or "").lower() == "gemini":
+            if polls == 1 or (now - last_quota_probe_at) >= 120.0:
+                latest_gemini_quota = sup.refresh_gemini_quota_if_stale(max_age_sec=120.0, now_ts=now)
+                last_quota_probe_at = now
+                bstate = str((latest_gemini_quota or {}).get("brakeState") or "")
+                if bstate in ("soft_80", "hard_90") and bstate != warned_quota_level:
+                    warned_quota_level = bstate
+                    print(
+                        f"[quota-warning] tab={tab_id} brake={bstate} "
+                        f"5h={latest_gemini_quota.get('fiveHourPct')}% "
+                        f"weekly={latest_gemini_quota.get('weeklyPct')}% "
+                        f"reset={latest_gemini_quota.get('fiveHourResetText') or ''}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            else:
+                latest_gemini_quota = sup.load_gemini_quota_state(now_ts=now)
+
+            if bool(snap.get("modelDowngraded")) or sup.is_auto_or_weak_gemini_model(snap):
+                downgrade_streak += 1
+            else:
+                downgrade_streak = 0
+            abort_hit = evaluate_inflight_safety_abort(
+                snap,
+                latest_gemini_quota,
+                min_confirm_frames=2,
+                downgrade_streak=downgrade_streak,
+            )
+            if abort_hit is not None:
+                event, code, diag, rec, should_stop = abort_hit
+                if should_stop:
+                    try:
+                        sup._rpc("intervene", tab_id=tab_id, payload={"interveneAction": "stop"}, timeout_sec=10.0)
+                        emergency_stopped = True
+                    except Exception:
+                        pass
+
+        if event is None and snap.get("ok") and static_since is not None:
+            unchanged_sec = max(0.0, now - static_since)
+            if is_stale_stop_completed(
+                sentinel=snap.get("sentinel"),
+                stop_visible=bool(snap.get("stopVisible")),
+                unchanged_sec=unchanged_sec,
+                running_cards=int(snap.get("runningExecCards") or 0),
+                pending_cards=int(snap.get("pendingExecCards") or 0),
+                grace_sec=15.0,
+            ):
+                stale_stop_recovered = True
+                if snap.get("sentinel") == "DONE":
+                    event, code, diag = "done_sentinel", 0, "done_sentinel"
+                    rec = f"Recovered from stale stopVisible after {unchanged_sec:.1f}s static with DONE sentinel."
+                else:
+                    event, code, diag = "blocked_sentinel", 2, "blocked_sentinel"
+                    rec = f"Recovered from stale stopVisible after {unchanged_sec:.1f}s static with BLOCKED sentinel."
+            elif (
+                str(snap.get("channelMode") or "").lower() == "gemini"
+                and is_placeholder_generating_hung(
+                    state=str(snap.get("state") or ""),
+                    stop_visible=bool(snap.get("stopVisible")),
+                    last_reply_tail=str(snap.get("lastReplyTail") or ""),
+                    reply_static_sec=unchanged_sec,
+                    running_cards=int(snap.get("runningExecCards") or 0),
+                    pending_cards=int(snap.get("pendingExecCards") or 0),
+                    threshold_sec=180.0,
+                )
+            ):
+                event, code, diag = "generating_hung_placeholder", 2, "generating_hung_placeholder"
+                rec = (
+                    f"Reply remained stuck on placeholder '{str(snap.get('lastReplyTail') or '').strip()[:60]}' "
+                    f"for {unchanged_sec:.1f}s (likely quota exhaustion or backend stall)."
+                )
 
         if snap.get("ok") and diag in ("quota_exhausted", "working", "done_sentinel", "done_oom_warning", "done_context_200k_warning"):
             try:
@@ -1160,12 +1543,45 @@ def run_watcher(
             auto_rescue_attempts = 0
 
         if (
+            event in ("submit_dropped_no_reply", "stalled_after_submit", "dispatch_stuck_in_composer")
+            and auto_rescue
+            and submit_drop_heals < 2
+            and (time.time() - last_submit_drop_heal_at) >= 30.0
+        ):
+            last_submit_drop_heal_at = time.time()
+            submit_drop_heals += 1
+            try:
+                sup._rpc("focus_worker", tab_id=tab_id, timeout_sec=8.0)
+                time.sleep(1.2)
+                if event == "dispatch_stuck_in_composer" or int(snap.get("composerDraftLen") or 0) > 0:
+                    sup._rpc("intervene", tab_id=tab_id, payload={"interveneAction": "rescue"}, timeout_sec=20.0)
+                else:
+                    sup._rpc(
+                        "intervene",
+                        tab_id=tab_id,
+                        payload={
+                            "interveneAction": "nudge",
+                            "message": "上一个工具结果已提交，请基于上述结果继续推进，完成后以 [[SUPERVISOR_DONE]] 收尾。",
+                        },
+                        timeout_sec=20.0,
+                    )
+                event, code = None, None
+                idle_since = None
+                last_progress_at = time.time()
+            except Exception:
+                pass
+
+        if (
             event == "needs_rescue"
             and auto_rescue
             and _safe_to_auto_rescue(snap, allow_draft=auto_rescue_drafts)
         ):
             if time.time() - last_auto_rescue_at >= 15.0:
                 try:
+                    try:
+                        sup._rpc("focus_worker", tab_id=tab_id, timeout_sec=8.0)
+                    except Exception:
+                        pass
                     rr = sup._rpc(
                         "intervene",
                         tab_id=tab_id,
@@ -1213,6 +1629,12 @@ def run_watcher(
             out = _compact_payload(
                 event, code, tab_id, elapsed, polls, diag, rec, snap, telem, new_errors=new_error_calls
             )
+            if stale_stop_recovered:
+                out["staleStopRecovered"] = True
+            if emergency_stopped:
+                out["emergencyStopped"] = True
+            if isinstance(latest_gemini_quota, dict) and latest_gemini_quota.get("available"):
+                out["geminiQuota"] = latest_gemini_quota
             gsym = gov_mon.current_summary()
             if gsym is not None:
                 out["governanceSummary"] = gsym
@@ -1318,8 +1740,18 @@ def run_direct_pair_watcher(
         w_snap = sup._rpc("inspect", tab_id=worker_tab_id, payload={"recentTurns": 3}, timeout_sec=15.0)
         w_snap = sup._enrich_network_signals(worker_tab_id, w_snap)
         w_snap = sup._enrich_context_tokens(worker_tab_id, w_snap, fetch_if_missing=True)
-        telem = sup._read_telemetry_summary(10)
-        seen_error_keys, new_error_calls = _collect_new_wake_errors(telem, seen_error_keys, t0)
+        ram_mb = sample_edge_max_renderer_ram_mb()
+        if ram_mb is not None:
+            if d_snap.get("ok"):
+                d_snap["rendererRamMb"] = ram_mb
+            if w_snap.get("ok"):
+                w_snap["rendererRamMb"] = ram_mb
+        d_telem = sup._read_telemetry_summary(10, tab_id=director_tab_id)
+        w_telem = sup._read_telemetry_summary(10, tab_id=worker_tab_id)
+        telem = w_telem
+        seen_error_keys, w_err_calls = _collect_new_wake_errors(w_telem, seen_error_keys, t0)
+        seen_error_keys, d_err_calls = _collect_new_wake_errors(d_telem, seen_error_keys, t0)
+        new_error_calls = w_err_calls + d_err_calls
 
         if not d_snap.get("ok"):
             d_unresponsive += 1
@@ -1365,6 +1797,8 @@ def run_direct_pair_watcher(
             worker_idle_since=w_idle_since,
             director_idle_since=d_idle_since,
             soft_context_guard=not strict_context_exit,
+            director_telem=d_telem,
+            worker_telem=w_telem,
         )
 
         # DBG-15: Auto-restore Gemini Director from '自动/Auto' back to desired model (Carbon) when idle & quota open
@@ -1422,6 +1856,10 @@ def run_direct_pair_watcher(
                 both_idle_since = None
                 d_idle_since = None
                 d_last_progress_at = time.time()
+            elif w_diag in DONE_DIAGNOSES and not sup._is_effective_active(w_snap, now_ts=now):
+                # Never swallow Worker DONE into a silent 180s both_idle stall when Director relay was braked/skipped.
+                event, code, primary_diag = "worker_done_relay_skipped", 0, w_diag
+                rec = f"Build worker reported [[SUPERVISOR_DONE]] but director relay skipped ({rel_msg or 'braked'}); ready for local gate_run / clean judge."
             elif rel_msg and event is not None:
                 rec = f"{rec} {rel_msg}"
 

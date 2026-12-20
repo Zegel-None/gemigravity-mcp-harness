@@ -15,7 +15,8 @@ from __future__ import annotations
 import datetime
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .base import _opt_int
 
@@ -233,6 +234,107 @@ class CooldownState:
         )
 
 
+_NEW_APP_LIMIT_PATTERNS = (
+    "daily limit of 10 new apps",
+    "limit of 10 new apps",
+    "continue editing existing apps",
+    "app creation limit",
+    "maximum number of apps",
+    "too many new apps",
+    "新建应用已达上限",
+    "每日新建应用上限",
+)
+
+_LOGIN_REQUIRED_URL_MARKERS = (
+    "accounts.google.com",
+    "/servicelogin",
+    "/v3/signin",
+    "/signin/v2",
+    "/accountchooser",
+)
+
+
+def is_aistudio_new_app_limit_text(text: str, rpc_method: str = "") -> bool:
+    """Return True when the error is AI Studio's daily new-app creation cap (NOT chat RPD exhaustion)."""
+    low = str(text or "").lower()
+    rpc = str(rpc_method or "").strip().lower()
+    if any(p in low for p in _NEW_APP_LIMIT_PATTERNS):
+        return True
+    if rpc == "createapplet" and any(k in low for k in ("limit", "quota", "429", "resource_exhausted", "上限")):
+        return True
+    return False
+
+
+def is_login_required_snapshot(inspect_data: dict[str, Any]) -> bool:
+    """Return True when the tab redirected to Google sign-in / session-expired auth page."""
+    if not isinstance(inspect_data, dict):
+        return False
+    if inspect_data.get("loginRequired") is True or str(inspect_data.get("state") or "") == "login_required":
+        return True
+    url = str(inspect_data.get("url") or "").lower()
+    if any(m in url for m in _LOGIN_REQUIRED_URL_MARKERS):
+        return True
+    title = str(inspect_data.get("title") or "").lower()
+    if "sign in - google accounts" in title or "登录 - google 账号" in title:
+        return True
+    return False
+
+
+def classify_worker_fault(
+    inspect_data: dict[str, Any],
+    *,
+    renderer_ram_mb: float | None = None,
+    warn_ram_mb: float = 1536.0,
+    kill_ram_mb: float = 2048.0,
+    rotate_turns: int = 60,
+    rotate_tokens: int = 150_000,
+) -> tuple[str | None, str]:
+    """Deterministically separate the 4 orthogonal worker fault classes.
+
+    Returns one of: 'LOGIN_REQUIRED', 'NEW_APP_LIMIT', 'CHAT_QUOTA_EXHAUSTED', 'OOM_OR_STALL', or None.
+    """
+    if not isinstance(inspect_data, dict):
+        return None, ""
+    if is_login_required_snapshot(inspect_data):
+        return "LOGIN_REQUIRED", f"Auth redirect detected ({inspect_data.get('url') or 'accounts.google.com'})"
+
+    net = inspect_data.get("network") if isinstance(inspect_data.get("network"), dict) else {}
+    rpc_method = str(net.get("rpcMethod") or "")
+    qmsg = " ".join(
+        str(x or "")
+        for x in (
+            inspect_data.get("quotaMessage"),
+            net.get("quotaDetail"),
+            net.get("errorMessage"),
+            inspect_data.get("lastReplyTail"),
+        )
+    ).strip()
+
+    if is_aistudio_new_app_limit_text(qmsg, rpc_method):
+        return "NEW_APP_LIMIT", "AI Studio daily 10-app creation limit hit (existing apps + New chat still usable)"
+
+    if (
+        inspect_data.get("quotaExhausted")
+        or str(inspect_data.get("state") or "") == "quota_exhausted"
+        or inspect_data.get("modelDowngraded")
+        or net.get("httpStatus") == 429
+        or bool(net.get("quotaKind"))
+    ):
+        return "CHAT_QUOTA_EXHAUSTED", qmsg[:220] or "Quota/rate limit or silent model downgrade detected"
+
+    ram = renderer_ram_mb if renderer_ram_mb is not None else inspect_data.get("rendererRamMb")
+    if isinstance(ram, (int, float)) and float(ram) >= kill_ram_mb:
+        return "OOM_OR_STALL", f"Renderer RAM {float(ram):.0f} MB >= {kill_ram_mb:.0f} MB hard kill limit"
+    if isinstance(ram, (int, float)) and float(ram) >= warn_ram_mb:
+        return "OOM_OR_STALL", f"Renderer RAM {float(ram):.0f} MB >= {warn_ram_mb:.0f} MB rotate threshold"
+
+    turns = int(inspect_data.get("turnCount") or 0)
+    ctx_tok = int(inspect_data.get("contextTokens") or 0)
+    if turns >= rotate_turns or ctx_tok >= rotate_tokens or str(inspect_data.get("oomRisk") or "") == "high":
+        return "OOM_OR_STALL", f"Context/turn threshold reached (turns={turns}, tokens={ctx_tok})"
+    return None, ""
+
+
 def classify_quota_cooldown(
     *,
     http_status: int | None = None,
@@ -250,6 +352,10 @@ def classify_quota_cooldown(
     msg = str(message or "").strip()
     low_msg = msg.lower()
     hint = str(quota_kind_hint or "").strip().lower()
+
+    # Daily 10 new-app creation cap is NOT chat quota exhaustion; never put chat pool on cooldown.
+    if is_aistudio_new_app_limit_text(msg, str(meta.get("rpc_method") or hint)):
+        return None
 
     is_quota = (
         http_status == 429
@@ -408,3 +514,273 @@ def apply_rejected_size(
         cooldown.rejected_size_bytes = request_size_bytes
         cooldown.rejected_until = _utc_iso(cur + datetime.timedelta(seconds=REJECTED_SIZE_BACKOFF_SEC[next_level - 1]))
     return cooldown
+
+
+# --- E-01 / E-02 / E-06: Pacific 00:10 PT (16:10 CST) Reset Countdown, No-Preview URL & 85/15 Router ---
+
+AISTUDIO_RESET_MINUTE_PT = 10
+PRE_RESET_DRAIN_WINDOW_MINUTES = 240
+LOCKED_ROUTER_POOLS = frozenset({"antigravity", "pool1-agy", "pool3-credits", "credits"})
+_AISTUDIO_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+BATCH_85_15_MATRIX: dict[str, tuple[str, ...]] = {
+    "new-module": ("aistudio_build", "gemini_web", "cli_pi"),
+    "code": ("aistudio_build", "gemini_web", "cli_pi"),
+    "local-debug": ("aistudio_build", "gemini_web", "cli_pi"),
+    "heavy-cli": ("aistudio_build", "cli_pi", "gemini_web"),
+    "test-fix": ("aistudio_build", "gemini_web", "cli_pi"),
+    "docs-adr": ("aistudio_build", "gemini_web", "cli_pi"),
+    "repo-map": ("aistudio_build", "gemini_web", "cli_pi"),
+    "architect-spec": ("gemini_web", "aistudio_build"),
+    "judge-review": ("gemini_web", "aistudio_build", "cli_pi"),
+}
+
+INTERACTIVE_70_30_FAST_TASKS = frozenset({"quick-triage", "interactive-debug", "local-debug"})
+HEAVY_SOLO_DEFER_TASKS = frozenset({"new-module", "heavy-cli", "repo-map"})
+
+
+def next_aistudio_reset_0010_pt_utc(now_utc: datetime.datetime | None = None) -> datetime.datetime:
+    """Return the next 00:10 America/Los_Angeles (16:10 CST in PST / 15:10 CST in PDT) daily Build reset in UTC."""
+    cur = (now_utc or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    la_tz: datetime.tzinfo | None = None
+    if ZoneInfo is not None:
+        try:
+            la_tz = ZoneInfo("America/Los_Angeles")
+        except ZoneInfoNotFoundError:
+            la_tz = None
+    if la_tz is None:
+        la_tz = _us_pacific_offset(cur)
+    local = cur.astimezone(la_tz)
+    same_day_reset = datetime.datetime(
+        local.year, local.month, local.day, 0, AISTUDIO_RESET_MINUTE_PT, 0, tzinfo=la_tz
+    )
+    if local < same_day_reset:
+        return same_day_reset.astimezone(datetime.timezone.utc)
+    next_day = local.date() + datetime.timedelta(days=1)
+    if ZoneInfo is None or not isinstance(la_tz, ZoneInfo):
+        approx_utc = datetime.datetime(next_day.year, next_day.month, next_day.day, 8, 10, 0, tzinfo=datetime.timezone.utc)
+        la_tz = _us_pacific_offset(approx_utc)
+    next_reset = datetime.datetime(
+        next_day.year, next_day.month, next_day.day, 0, AISTUDIO_RESET_MINUTE_PT, 0, tzinfo=la_tz
+    )
+    return next_reset.astimezone(datetime.timezone.utc)
+
+
+def get_aistudio_reset_countdown_minutes(now_utc: datetime.datetime | None = None) -> float:
+    """Minutes remaining until the next 00:10 PT (16:10 CST) AI Studio Build daily reset."""
+    cur = (now_utc or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    nxt = next_aistudio_reset_0010_pt_utc(cur)
+    return max(0.0, round((nxt - cur).total_seconds() / 60.0, 2))
+
+
+def is_pre_reset_drain_window(
+    now_utc: datetime.datetime | None = None,
+    *,
+    window_minutes: float = PRE_RESET_DRAIN_WINDOW_MINUTES,
+) -> bool:
+    """Return True when <=240m remain before 00:10 PT Build reset so unused daily quota can be drained."""
+    rem = get_aistudio_reset_countdown_minutes(now_utc)
+    return 0.0 < rem <= float(window_minutes)
+
+
+def is_exhausted_in_current_aistudio_cycle(
+    exhausted_iso: str | None,
+    now_utc: datetime.datetime | None = None,
+) -> bool:
+    """Return True if `exhausted_iso` occurred inside the current 00:10 PT -> 00:10 PT AI Studio cycle."""
+    dt = _parse_iso(exhausted_iso)
+    if dt is None:
+        return False
+    cur = (now_utc or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    if dt > cur:
+        return True
+    reset_after_exhaustion = next_aistudio_reset_0010_pt_utc(dt)
+    return cur < reset_after_exhaustion
+
+_FUNC_RESULT_CLOSED_RE = re.compile(r"<function_result\b[\s\S]*?</function_result>", re.I)
+_FUNC_RESULT_OPEN_TAIL_RE = re.compile(r"<function_result\b[\s\S]*$", re.I)
+
+
+def strip_function_result_blocks(text: str | None) -> str:
+    """Strip MCP SuperAssistant `<function_result>...</function_result>` blocks from DOM text (Issue #6)."""
+    raw = str(text or "")
+    if "<function_result" not in raw.lower():
+        return raw
+    cleaned = _FUNC_RESULT_CLOSED_RE.sub("", raw)
+    cleaned = _FUNC_RESULT_OPEN_TAIL_RE.sub("", cleaned)
+    return cleaned
+
+
+def normalize_aistudio_build_url(url_or_uuid: str) -> str:
+    """Normalize AI Studio Build applet URLs to disable resource-heavy Preview iframe (E-02).
+
+    Target canonical form:
+      https://aistudio.google.com/apps/<uuid>?showAssistant=true&showCode=true
+    """
+    raw = str(url_or_uuid or "").strip()
+    if not raw:
+        return "https://aistudio.google.com/apps"
+    if _AISTUDIO_UUID_RE.match(raw):
+        return f"https://aistudio.google.com/apps/{raw}?showAssistant=true&showCode=true"
+
+    parts = urlsplit(raw)
+    host = (parts.netloc or "").lower()
+    if host != "aistudio.google.com":
+        return raw
+
+    path = re.sub(r"^/app/apps/", "/apps/", parts.path or "/")
+    m = re.match(r"^/apps/([^/?#]+)", path)
+    if not m or m.group(1).lower() in ("", "bundled"):
+        return urlunsplit((parts.scheme or "https", parts.netloc, path, parts.query, parts.fragment))
+
+    app_id = m.group(1)
+    kept_pairs = [
+        (k, v)
+        for (k, v) in parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() not in ("showpreview", "showassistant", "showcode")
+    ]
+    kept_pairs.append(("showAssistant", "true"))
+    kept_pairs.append(("showCode", "true"))
+    norm_query = urlencode(kept_pairs)
+    return urlunsplit((parts.scheme or "https", parts.netloc, f"/apps/{app_id}", norm_query, parts.fragment))
+
+
+@dataclass(frozen=True)
+class Route8515Decision:
+    action: str  # "dispatch" | "defer_until_build_reset" | "pause_quota" | "emergency_stop_downgrade" | "no_healthy_pool"
+    pool: str | None
+    mode: str  # "batch" | "interactive"
+    solo_ultra_mode: bool
+    pre_reset_drain_sprint: bool
+    minutes_to_build_reset: float
+    target_weight_split: str
+    reason: str
+
+
+def select_85_15_route(
+    task_type: str,
+    *,
+    build_available: bool,
+    build_exhausted_today: bool = False,
+    build_exhausted_at: str | None = None,
+    gemini_available: bool = False,
+    gemini_5h_pct: float = 0.0,
+    gemini_weekly_pct: float = 0.0,
+    cli_pi_available: bool = False,
+    cli_monthly_remaining_pct: float = 0.0,
+    mode: Literal["batch", "interactive"] | str = "batch",
+    exclude_pools: set[str] | frozenset[str] | None = None,
+    hydrogen_downgrade_streak: int = 0,
+    now_utc: datetime.datetime | None = None,
+) -> Route8515Decision:
+    """Two-tier Build-First 85/15 (batch) & 70/30 (interactive) Dynamic Quota Router (E-01/E-06)."""
+    eff_mode = "interactive" if str(mode or "").strip().lower() == "interactive" else "batch"
+    excluded = set(exclude_pools or set()) | set(LOCKED_ROUTER_POOLS)
+    mins_to_reset = get_aistudio_reset_countdown_minutes(now_utc)
+    drain_sprint = is_pre_reset_drain_window(now_utc)
+
+    eff_build_exhausted = bool(build_exhausted_today)
+    if build_exhausted_at is not None:
+        eff_build_exhausted = is_exhausted_in_current_aistudio_cycle(build_exhausted_at, now_utc)
+
+    build_ok = bool(build_available) and (not eff_build_exhausted) and ("aistudio_build" not in excluded)
+    cli_ok = bool(cli_pi_available) and float(cli_monthly_remaining_pct) > 15.0 and ("cli_pi" not in excluded)
+    gemini_downgraded = int(hydrogen_downgrade_streak) >= 2
+    solo = (not build_ok) and (not cli_ok) and bool(gemini_available) and ("gemini_web" not in excluded)
+
+    if gemini_downgraded and (not build_ok) and (not cli_ok):
+        return Route8515Decision(
+            action="emergency_stop_downgrade",
+            pool=None,
+            mode=eff_mode,
+            solo_ultra_mode=solo,
+            pre_reset_drain_sprint=drain_sprint,
+            minutes_to_build_reset=mins_to_reset,
+            target_weight_split="0/0_emergency_stop",
+            reason=f"Gemini Web confirmed Hydrogen/weak downgrade ({hydrogen_downgrade_streak} frames >= 2) and Build/CLI unavailable.",
+        )
+
+    if solo:
+        if float(gemini_5h_pct) >= 75.0 or float(gemini_weekly_pct) >= 90.0:
+            return Route8515Decision(
+                action="pause_quota",
+                pool=None,
+                mode=eff_mode,
+                solo_ultra_mode=True,
+                pre_reset_drain_sprint=drain_sprint,
+                minutes_to_build_reset=mins_to_reset,
+                target_weight_split="0/100_solo_ultra",
+                reason=f"SOLO_ULTRA_MODE hard brake: 5h={gemini_5h_pct:.0f}% (>=75%) or weekly={gemini_weekly_pct:.0f}% (>=90%).",
+            )
+        if task_type in HEAVY_SOLO_DEFER_TASKS and float(gemini_5h_pct) >= 60.0:
+            return Route8515Decision(
+                action="defer_until_build_reset",
+                pool=None,
+                mode=eff_mode,
+                solo_ultra_mode=True,
+                pre_reset_drain_sprint=drain_sprint,
+                minutes_to_build_reset=mins_to_reset,
+                target_weight_split="0/100_solo_ultra",
+                reason=f"SOLO_ULTRA_MODE defers heavy {task_type} at 5h={gemini_5h_pct:.0f}% (>=60%); {mins_to_reset:.0f}m until 00:10 PT Build reset.",
+            )
+
+    gemini_cap = 75.0 if solo else 80.0
+    gemini_ok = (
+        (not gemini_downgraded)
+        and bool(gemini_available)
+        and ("gemini_web" not in excluded)
+        and float(gemini_5h_pct) < gemini_cap
+        and float(gemini_weekly_pct) < 90.0
+    )
+
+    def _healthy(p: str) -> bool:
+        if p == "aistudio_build":
+            return build_ok
+        if p == "gemini_web":
+            return gemini_ok
+        if p == "cli_pi":
+            return cli_ok
+        return False
+
+    if drain_sprint and build_ok:
+        order: tuple[str, ...] = ("aistudio_build", "gemini_web", "cli_pi")
+        split_label = "95/5_drain_sprint"
+    elif eff_mode == "interactive":
+        split_label = "70/30_interactive"
+        if (
+            task_type in INTERACTIVE_70_30_FAST_TASKS
+            or task_type in ("architect-spec", "judge-review")
+        ) and float(gemini_5h_pct) < 60.0:
+            order = ("gemini_web", "aistudio_build", "cli_pi")
+        else:
+            order = ("aistudio_build", "gemini_web", "cli_pi")
+    else:
+        split_label = "0/100_solo_ultra" if solo else "85/15"
+        order = BATCH_85_15_MATRIX.get(task_type, BATCH_85_15_MATRIX["local-debug"])
+
+    for pool in order:
+        if _healthy(pool):
+            return Route8515Decision(
+                action="dispatch",
+                pool=pool,
+                mode=eff_mode,
+                solo_ultra_mode=solo,
+                pre_reset_drain_sprint=drain_sprint,
+                minutes_to_build_reset=mins_to_reset,
+                target_weight_split=split_label,
+                reason=(
+                    f"Selected {pool} for {task_type} (mode={eff_mode}, split={split_label}, "
+                    f"drain_sprint={drain_sprint}, reset_in={mins_to_reset:.0f}m)."
+                ),
+            )
+
+    return Route8515Decision(
+        action="no_healthy_pool",
+        pool=None,
+        mode=eff_mode,
+        solo_ultra_mode=solo,
+        pre_reset_drain_sprint=drain_sprint,
+        minutes_to_build_reset=mins_to_reset,
+        target_weight_split=split_label,
+        reason=f"No healthy non-locked pool for {task_type} (mode={eff_mode}, excluded={sorted(exclude_pools or set())}).",
+    )

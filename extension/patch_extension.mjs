@@ -140,14 +140,14 @@ const LI_EXTRACT_TARGET = `if(e){let A="";const k=Et("div",{className:"function-
 \`):JSON.stringify(n,null,2)}else A=JSON.stringify(n,null,2);else A=String(n);`;
 
 const LI_EXTRACT_REPLACEMENT = `if(e){const __mcpExtractToolResult=_res=>{if(typeof _res!="object"||_res===null)return{text:String(_res),mediaFiles:[]};if(_res.content&&Array.isArray(_res.content)){const _txt=_res.content.filter(_c=>_c&&_c.type==="text"&&typeof _c.text=="string").map(_c=>_c.text),_imgs=_res.content.filter(_c=>_c&&_c.type==="image"&&typeof _c.data=="string"&&_c.data.length>0);let _metaList=null;if(_txt.length>0)try{const _p=JSON.parse(_txt[0]);_metaList=Array.isArray(_p==null?void 0:_p.pages)?_p.pages:Array.isArray(_p==null?void 0:_p.items)?_p.items:null}catch{}const _files=[],_lines=[];return _imgs.forEach((_im,_idx)=>{const _mime=(_im.mimeType||"image/webp").trim()||"image/webp",_ext=_mime.includes("png")?"png":_mime.includes("jpeg")||_mime.includes("jpg")?"jpg":_mime.includes("gif")?"gif":"webp",_iMeta=(_im._meta&&typeof _im._meta=="object"?_im._meta:null)||{},_tMeta=(_metaList&&_metaList[_idx])||{},_fname=_im.filename||_iMeta.filename||_tMeta.filename||\`mcp_image_\${_idx+1}.\${_ext}\`;try{const _bin=atob(_im.data.replace(/\\s+/g,"")),_bytes=new Uint8Array(_bin.length);for(let _k=0;_k<_bin.length;_k++)_bytes[_k]=_bin.charCodeAt(_k);const _file=new File([_bytes],_fname,{type:_mime,lastModified:Date.now()});_files.push(_file);const _dims=_iMeta.width&&_iMeta.height?\`\${_iMeta.width}x\${_iMeta.height}\`:Array.isArray(_tMeta.pixel_size)&&_tMeta.pixel_size.length===2?\`\${_tMeta.pixel_size[0]}x\${_tMeta.pixel_size[1]}\`:"",_kb=Math.max(1,Math.round(_bytes.length/1024));_lines.push(\`[Attached media: \${_fname} (\${_mime}\${_dims?\`, \${_dims}\`:""}, \${_kb}KB)]\`);}catch(_err){_lines.push(\`[Failed to decode media: \${_fname} (\${_mime})]\`);ze.warn("Failed to decode MCP ImageContent:",_err)}}),{text:[..._txt,..._lines].join(\`
-\`),mediaFiles:_files}}return{text:JSON.stringify(_res,null,2),mediaFiles:[]}};let{text:A,mediaFiles:_mcpMediaFiles}=__mcpExtractToolResult(n);const k=Et("div",{className:"function-result-success"});`;
+\`),mediaFiles:_files}}return{text:JSON.stringify(_res,null,2),mediaFiles:[]}};const __mcpClampToolResultForDom=_s=>{const _str=typeof _s=="string"?_s:String(_s??"");if(_str.length<=28672)return _str;return _str.slice(0,5000)+"\\n\\n[MCP_DOM_CIRCUIT_BREAKER: clamped "+_str.length+" chars > 28672 limit to prevent renderer freeze; use read_lines / tool_spill file for slices]\\n\\n"+_str.slice(-2500)};if(typeof window<"u"&&!window.__mcpClampToolResultForDom)window.__mcpClampToolResultForDom=__mcpClampToolResultForDom;if(typeof window<"u"&&!window.__mcpRunInsertSerial)window.__mcpRunInsertSerial=_fn=>{const _p=(window.__mcpInsChain||Promise.resolve()).then(_fn,_fn);return window.__mcpInsChain=_p.catch(()=>{}),_p};let{text:A,mediaFiles:_mcpMediaFiles}=__mcpExtractToolResult(n);A=__mcpClampToolResultForDom(A);const k=Et("div",{className:"function-result-success"});`;
 
 replaceExact('Patch 3a (li() extract ImageContent & strip base64)', LI_EXTRACT_TARGET, LI_EXTRACT_REPLACEMENT);
 
 // Patch 3b: Manual Insert button (M.onclick) also attaches mediaFiles
 const MANUAL_INSERT_TARGET = `else if(typeof ie.insertText=="function")try{if(await ie.insertText(fe))ra(M),M.textContent=Ve("card.inserted"),M.classList.add("insert-success"),M.disabled=!0,$("insert-success"),Un(()=>{document.dispatchEvent(new CustomEvent("mcp:tool-execution-complete",{detail:{result:fe,isFileAttachment:!1,fileName:"",skipAutoInsertCheck:!0}}))});else throw new Error("Adapter insertText method returned false")}`;
 
-const MANUAL_INSERT_REPLACEMENT = `else if(typeof ie.insertText=="function")try{const _batchIns=M.getAttribute("data-mcp-wd-batch-insert")==="1";_batchIns&&M.removeAttribute("data-mcp-wd-batch-insert");if(await ie.insertText(fe,_batchIns?{source:"tool-result"}:void 0)){if(_mcpMediaFiles.length>0){if(typeof ie.attachMediaFiles=="function")await ie.attachMediaFiles(_mcpMediaFiles);else if(typeof ie.attachFile=="function")for(const _mf of _mcpMediaFiles)await ie.attachFile(_mf)}ra(M),M.textContent=Ve("card.inserted"),M.classList.add("insert-success"),M.disabled=!0,$("insert-success"),_batchIns||Un(()=>{document.dispatchEvent(new CustomEvent("mcp:tool-execution-complete",{detail:{result:fe,isFileAttachment:!1,fileName:"",skipAutoInsertCheck:!0}}))})}else throw new Error("Adapter insertText method returned false")}`;
+const MANUAL_INSERT_REPLACEMENT = `else if(typeof ie.insertText=="function")try{const _batchIns=M.getAttribute("data-mcp-wd-batch-insert")==="1";_batchIns&&M.removeAttribute("data-mcp-wd-batch-insert");const _clampedFe=(typeof window<"u"&&window.__mcpClampToolResultForDom)?window.__mcpClampToolResultForDom(fe):fe,_runSer=(typeof window<"u"&&window.__mcpRunInsertSerial)||(_f=>_f());if(await _runSer(()=>ie.insertText(_clampedFe,_batchIns?{source:"tool-result"}:void 0))){if(_mcpMediaFiles.length>0){if(typeof ie.attachMediaFiles=="function")await ie.attachMediaFiles(_mcpMediaFiles);else if(typeof ie.attachFile=="function")for(const _mf of _mcpMediaFiles)await ie.attachFile(_mf)}ra(M),M.textContent=Ve("card.inserted"),M.classList.add("insert-success"),M.disabled=!0,$("insert-success"),_batchIns||Un(()=>{document.dispatchEvent(new CustomEvent("mcp:tool-execution-complete",{detail:{result:fe,isFileAttachment:!1,fileName:"",skipAutoInsertCheck:!0}}))})}else throw new Error("Adapter insertText method returned false")}`;
 
 replaceExact('Patch 3b (M.onclick manual insert attaches mediaFiles)', MANUAL_INSERT_TARGET, MANUAL_INSERT_REPLACEMENT);
 
@@ -161,7 +161,7 @@ replaceExact('Patch 3c (mcp:tool-execution-complete detail includes mediaFiles)'
 // Patch 4: AutomationService.handleAutoInsert attaches r.mediaFiles after text insertion
 const AUTO_INSERT_TARGET = `if(await S(r.result,{source:"tool-result"})){const _=typeof x.captureComposerSnapshot=="function"?x.captureComposerSnapshot():null;return m.autoSubmit&&!this.submitBatchComposerSnapshot&&!this.isComposerHeldByUserEdit()?this.submitBatchComposerSnapshot=_:m.autoSubmit&&N&&k&&_&&_.input===k.input&&_.href===k.href&&_.draft!==k.draft&&(this.submitBatchComposerSnapshot=_),ce.debug("[AutomationService] Text inserted successfully via auto insert"),!0}`;
 
-const AUTO_INSERT_REPLACEMENT = `if(await S(r.result,{source:"tool-result"})){if(Array.isArray(r.mediaFiles)&&r.mediaFiles.length>0){if(typeof x.attachMediaFiles=="function")await x.attachMediaFiles(r.mediaFiles);else if(E)for(const _mf of r.mediaFiles)await E(_mf),await new Promise(_r=>setTimeout(_r,150))}const _=typeof x.captureComposerSnapshot=="function"?x.captureComposerSnapshot():null;return m.autoSubmit&&!this.submitBatchComposerSnapshot&&!this.isComposerHeldByUserEdit()?this.submitBatchComposerSnapshot=_:m.autoSubmit&&N&&k&&_&&_.input===k.input&&_.href===k.href&&_.draft!==k.draft&&(this.submitBatchComposerSnapshot=_),ce.debug("[AutomationService] Text inserted successfully via auto insert"),!0}`;
+const AUTO_INSERT_REPLACEMENT = `const _clampedAuto=(typeof window<"u"&&window.__mcpClampToolResultForDom)?window.__mcpClampToolResultForDom(r.result):r.result,_runAutoSer=(typeof window<"u"&&window.__mcpRunInsertSerial)||(_f=>_f());if(await _runAutoSer(()=>S(_clampedAuto,{source:"tool-result"}))){if(Array.isArray(r.mediaFiles)&&r.mediaFiles.length>0){if(typeof x.attachMediaFiles=="function")await x.attachMediaFiles(r.mediaFiles);else if(E)for(const _mf of r.mediaFiles)await E(_mf),await new Promise(_r=>setTimeout(_r,150))}const _=typeof x.captureComposerSnapshot=="function"?x.captureComposerSnapshot():null;return m.autoSubmit&&!this.submitBatchComposerSnapshot&&!this.isComposerHeldByUserEdit()?this.submitBatchComposerSnapshot=_:m.autoSubmit&&N&&k&&_&&_.input===k.input&&_.href===k.href&&_.draft!==k.draft&&(this.submitBatchComposerSnapshot=_),ce.debug("[AutomationService] Text inserted successfully via auto insert"),!0}`;
 
 replaceExact('Patch 4 (AutomationService.handleAutoInsert mediaFiles injection)', AUTO_INSERT_TARGET, AUTO_INSERT_REPLACEMENT);
 
@@ -324,9 +324,13 @@ const WATCHDOG_HELPER = `const __mcpInitWatchdog=()=>{
   };
 
   const markActivity=(reason="activity")=>{
-    lastActivityAt=Date.now();
+    const _ts=Date.now();
+    lastActivityAt=_ts;
     lastEvent=reason;
     hasSessionActivity=!0;
+    if(reason==="user-send"||reason==="supervisor-dispatch"||reason==="auto-send"){
+      window.__mcpLastSubmitAt=_ts;
+    }
     if(reason==="tool-exec"||reason==="watchdog-exec"||reason==="tool-complete"||reason==="user-send"){
       consecutiveFormatNudges=0;
     }
@@ -420,6 +424,10 @@ const WATCHDOG_HELPER = `const __mcpInitWatchdog=()=>{
     if(raw.includes('"function_call_start"')||raw.includes("<<<function_call_start>>>")||raw.includes("<<<call:")){
       return {kind:"broken_jsonl",toolName:"(jsonl)",snippet:raw.slice(0,120)};
     }
+    // Signature A2 (v0.3 W6): orphan JSONL tool-call fragment without opening function_call_start
+    if(raw.includes('"function_call_end"')||/"type"\s*:\s*"parameter"/.test(raw)){
+      return {kind:"orphan_jsonl_block",toolName:"(jsonl)",snippet:raw.slice(0,120)};
+    }
 
     // Signature B: wrong JSON wrapper like {"tool":"webcodex.read_files","args":{...}},
     // {"name":"...","arguments":{...}}, or fenced JSON array [{"name":"...","arguments":{...}}]
@@ -466,6 +474,58 @@ const WATCHDOG_HELPER = `const __mcpInitWatchdog=()=>{
           prunedPanels++;
         }
       }
+    }catch{}
+  };
+
+  let lastHudCheckAt=0,dismissedHudSig="";
+  const updatePassiveHealthHud=(now)=>{
+    if(now-lastHudCheckAt<15e3)return;
+    lastHudCheckAt=now;
+    try{
+      const warns=[];
+      const mem=typeof performance<"u"&&performance&&performance.memory?performance.memory:null;
+      const heapMB=mem&&typeof mem.usedJSHeapSize==="number"?Math.round(mem.usedJSHeapSize/1048576):0;
+      const domCnt=document.getElementsByTagName("*").length;
+      if(heapMB>=1100||domCnt>=30000){
+        warns.push("内存/DOM 偏高 ("+heapMB+"MB / "+domCnt+" 节点)，建议适时新开会话防卡死");
+      }
+      if(location.hostname==="aistudio.google.com"&&/\\/(?:app\\/)?apps\\/[^/?#]+/i.test(location.pathname)&&/[?&]showPreview=true\\b/i.test(location.search||"")){
+        warns.push("实时 Preview 已开启，重度编码建议改用 ?showAssistant=true&showCode=true");
+      }
+      const netRaw=document.documentElement&&document.documentElement.dataset?document.documentElement.dataset.mcpNetSignal:"";
+      if(netRaw&&/hydrogen/i.test(netRaw)){
+        warns.push("检测到网络模型信号含 Hydrogen (轻量降级档)，请留意模型档位");
+      }
+      const existing=document.getElementById("mcp-passive-health-hud");
+      if(warns.length===0){
+        if(existing)existing.remove();
+        return;
+      }
+      const sig=warns.join(" | ");
+      if(sig===dismissedHudSig)return;
+      let hud=existing;
+      if(!hud){
+        hud=document.createElement("div");
+        hud.id="mcp-passive-health-hud";
+        hud.tabIndex=-1;
+        hud.style.cssText="position:fixed;right:14px;bottom:14px;max-width:360px;padding:8px 12px;border-radius:8px;background:rgba(28,25,23,0.92);color:#fef3c7;border:1px solid rgba(245,158,11,0.55);font:12px/1.45 system-ui,-apple-system,sans-serif;z-index:2147483646;box-shadow:0 6px 18px rgba(0,0,0,0.28);pointer-events:auto;display:flex;align-items:flex-start;gap:8px;";
+        const body=document.createElement("div");
+        body.className="mcp-hud-body";
+        body.style.cssText="flex:1;word-break:break-word;";
+        const closeBtn=document.createElement("button");
+        closeBtn.type="button";
+        closeBtn.tabIndex=-1;
+        closeBtn.textContent="×";
+        closeBtn.title="忽略此提示";
+        closeBtn.style.cssText="background:transparent;border:0;color:#fcd34d;font-size:15px;line-height:1;cursor:pointer;padding:0 2px;";
+        closeBtn.onclick=(ev)=>{ev.preventDefault();ev.stopPropagation();dismissedHudSig=hud.getAttribute("data-hud-sig")||"";hud.remove();};
+        hud.appendChild(body);
+        hud.appendChild(closeBtn);
+        (document.body||document.documentElement).appendChild(hud);
+      }
+      hud.setAttribute("data-hud-sig",sig);
+      const bEl=hud.querySelector(".mcp-hud-body");
+      if(bEl)bEl.textContent="[护航提示] "+sig;
     }catch{}
   };
 
@@ -530,6 +590,7 @@ const WATCHDOG_HELPER = `const __mcpInitWatchdog=()=>{
         if(!firstSeen.has(b))firstSeen.set(b,now);
       }
       pruneOldResultPanels(chatRoot,results);
+      updatePassiveHealthHud(now);
 
       const autoState=getAutoState();
       if(!autoState)return;
@@ -684,6 +745,8 @@ const WATCHDOG_HELPER = `const __mcpInitWatchdog=()=>{
           if(now-seenAt<dwellMs)continue;
           const fp=location.pathname+"::fmt::r"+resultCount+"::"+bad.toolName+"::"+bad.snippet;
           if(persistedKeys.has(fp))continue;
+          const preComp=readComposerInfo();
+          if(!window.__mcpAgentManagedTab&&preComp.text.trim().length>0&&!preComp.hasToolResultChip)continue;
           const st=Ye&&typeof Ye.getCurrentAdapterState==="function"?await Ye.getCurrentAdapterState():null;
           const adapter=st&&st.plugin;
           if(adapter&&typeof adapter.insertText==="function"&&typeof adapter.submitForm==="function"){
@@ -896,7 +959,7 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
     try{
       const clone=node.cloneNode(!0);
       clone.querySelectorAll('.cdk-visually-hidden, .visually-hidden, .sr-only, [aria-hidden="true"], model-thoughts, .model-thoughts, .thought-container, .thoughts-container, .thinking-container, .response-footer, .follow-up-suggestions, .suggested-prompts, .suggestions-container, [data-test-id*="follow-up"], [data-test-id*="suggestion"], [class*="suggestion-"], [class*="follow-up"], [class*="next-step"], .function-block, .function-results-panel, .function-result-container, #mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, script, style, mat-icon, svg, button').forEach(n=>n.remove());
-      let raw=String((clone.textContent||"").replace(/\\r\\n/g,"\\n").replace(/[ \\t]+\\n/g,"\\n").replace(/\\n{3,}/g,"\\n\\n")).trim();
+      let raw=String((clone.textContent||"").replace(/<function_result\\b[\\s\\S]*?<\\/function_result>/gi,"").replace(/<function_result\\b[\\s\\S]*$/gi,"").replace(/\\r\\n/g,"\\n").replace(/[ \\t]+\\n/g,"\\n").replace(/\\n{3,}/g,"\\n\\n")).trim();
       if(mode==="gemini"){
         raw=raw.replace(/^(?:Gemini\\s*(?:说|said)\\s*)+/i,"").replace(/(?:\\s*[^\\n。！？.!?]{0,24}(?:您可以继续|您还可以|接下来您可以)[：:]\\s*|\\s*[^\\n.!?]{0,30}You can continue[：:]\\s*)$/i,"").trim();
       }
@@ -935,12 +998,15 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
       const roleAttr=(n.getAttribute("data-turn-role")||"").toLowerCase();
       const cls=String(n.className||"").toLowerCase();
       const isBubble=n.classList&&n.classList.contains("bubble");
-      const isUser=isBubble
+      const rawTurnTxt=String(n.textContent||"").trim();
+      const probeClean=cleanNodeText(n,1800,mode);
+      const isPureToolResultTurn=probeClean.length===0&&(!!(n.querySelector&&n.querySelector(".function-result-container, .function-result-success"))||/^<function_result\\b/i.test(rawTurnTxt));
+      const isUser=(isBubble
         ? n.classList.contains("user")
-        : (tag==="user-query"||roleAttr==="user"||cls.includes("user-turn")||cls.includes("user-prompt")||n.classList.contains("function-result-container"));
+        : (tag==="user-query"||roleAttr==="user"||cls.includes("user-turn")||cls.includes("user-prompt")||n.classList.contains("function-result-container")))||isPureToolResultTurn;
       const role=isUser?"user":"assistant";
       const isLast=i===slice.length-1;
-      const text=cleanNodeText(n,isLast&&role==="assistant"?12000:1800,mode);
+      const text=role==="assistant"&&isLast?cleanNodeText(n,12000,mode):probeClean;
       const blocks=Array.from(n.querySelectorAll(".function-block")).filter(b=>!b.closest(".function-results-panel")).map(b=>{
         const fn=(b.querySelector(".function-name, .function-block-title")?.textContent||"").trim().slice(0,80);
         const st=b.classList.contains("exec-running")?"running":b.classList.contains("exec-success")?"success":b.classList.contains("exec-error")?"error":"pending";
@@ -1285,7 +1351,8 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
     const contextTokens=serverTok?serverTok.contextTokens:null;
     const contextHighRisk=typeof contextTokens==="number"&&contextTokens>=CONTEXT_LIMIT_TOKENS;
     const domNodes=document.getElementsByTagName("*").length;
-    const oomRisk=(mode.startsWith("aistudio_build")&&(turnCount>=85||domNodes>=45000))?"high":(mode.startsWith("aistudio_build")&&(turnCount>=60||domNodes>=25000))?"medium":"low";
+    const jsHeapUsedMB=(typeof performance!=="undefined"&&performance&&performance.memory&&typeof performance.memory.usedJSHeapSize==="number")?Math.round(performance.memory.usedJSHeapSize/1048576):null;
+    const oomRisk=((jsHeapUsedMB!==null&&jsHeapUsedMB>=1500)||(mode.startsWith("aistudio_build")&&(turnCount>=85||domNodes>=45000)))?"high":((jsHeapUsedMB!==null&&jsHeapUsedMB>=900)||(mode.startsWith("aistudio_build")&&(turnCount>=60||domNodes>=25000)))?"medium":"low";
     const lastTurn=recentTurns.length?recentTurns[recentTurns.length-1]:null;
     const lastTurnRole=lastTurn?lastTurn.role:null;
     const lastAsst=[...recentTurns].reverse().find(t=>t.role==="assistant")||null;
@@ -1296,7 +1363,15 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
     const effStopVisible=(mode==="gemini"&&turnCount===0&&!(wd&&wd.hasSessionActivity))?!1:stopVisible;
     const effBusy=!!(effStopVisible||(wd&&wd.busy&&!(mode==="gemini"&&turnCount===0&&!wd.hasSessionActivity))||runningExecCards>0||loadingPanels>0||(window.__mcpExecPending||0)>0);
     const effState=(mode==="gemini"&&turnCount===0&&!(wd&&wd.hasSessionActivity)&&state==="generating")?"idle":state;
+    if(lastTurnRole==="assistant"&&lastAssistantReply.trim().length>0){
+      window.__mcpLastSubmitAt=0;
+    }
+    const lastSubAt=typeof window.__mcpLastSubmitAt==="number"?window.__mcpLastSubmitAt:0;
+    const awaitingReplyAfterSubmit=!effBusy&&!quotaExhausted&&((turnCount>0&&lastTurnRole==="user")||(lastSubAt>0&&Date.now()-lastSubAt>=3000&&!lastAssistantReply.trim()));
     const out={
+      agentManaged:!!window.__mcpAgentManagedTab,
+      awaitingReplyAfterSubmit,
+      lastSubmitAt:lastSubAt,
       ok:!0,
       site:mode==="gemini"?"Gemini":(mode.startsWith("aistudio")?"AI Studio":mode),
       adapterName:(adapter&&adapter.name)||mode,
@@ -1319,6 +1394,7 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
       turnCount,
       toolResultCount:resultCount,
       domNodes,
+      jsHeapUsedMB,
       oomRisk,
       contextTokens,
       contextUncachedTokens:serverTok?serverTok.contextUncachedTokens:null,
@@ -1386,6 +1462,7 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
     if(pre.composerDraftLen>0&&!pl.forceOverwriteDraft){
       return {ok:!1,error:"composer_has_user_draft",draftLen:pre.composerDraftLen,draftPreview:readDraft(adapter).trim().slice(0,120)};
     }
+    window.__mcpAgentManagedTab=!0;
     const injMode=String(pl.injectInstructions||"auto").toLowerCase();
     const toolLossBlocked=!pre.hasInstructionsChip&&pre.sentinel==="BLOCKED"&&/(?:webcodex|web-supervisor|mcp|superassistant|tool|工具)[\\s\\S]{0,140}(?:compaction|stripped|not\\s+available|unavailable|missing|lost|re-?inject|未挂载|未提供|没有注入|缺失|丢失|剥离|不可用)/i.test(String(pre.sentinelReason||"")+" "+String(pre.lastReplyTail||""));
     const shouldInject=injMode==="always"||(injMode==="auto"&&((pre.turnCount===0&&!pre.hasInstructionsChip)||toolLossBlocked));
@@ -1745,8 +1822,11 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
           landingSubmitFailed=!0;
         }
       }
-      if(submitted&&window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function"){
-        window.__mcpWatchdog.markActivity("supervisor-dispatch");
+      if(submitted){
+        window.__mcpLastSubmitAt=Date.now();
+        if(window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function"){
+          window.__mcpWatchdog.markActivity("supervisor-dispatch");
+        }
       }
     }
     if(landingSubmitFailed){
@@ -1788,6 +1868,7 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
     };
   }
   if(action==="intervene"){
+    window.__mcpAgentManagedTab=!0;
     const sub=String(pl.interveneAction||pl.action||"").toLowerCase();
     const adapter=await getAdapter();
     if(sub==="select_model"){
@@ -2184,6 +2265,7 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
           try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
           try{subOk=await adapter.submitForm({submissionKind:"auto",canProceed:()=>!0})!==!1;}catch{}
         }
+        if(subOk)window.__mcpLastSubmitAt=Date.now();
         return {ok:!0,rescueAction:"batch_inserted_results",count:insBtns.length,submitted:subOk};
       }
       const retryBtns=Array.from(root.querySelectorAll("button, [role=button]")).filter(b=>{
@@ -2225,6 +2307,7 @@ const SUPERVISOR_HELPER = `const __mcpSupervisorHandleCmd=async(action,payload)=
       return {ok:!1,error:"only_supported_on_aistudio_build",channelMode:getChannelMode()};
     }
     const mode=String(pl.mode||"get").toLowerCase();
+    if(mode==="set")window.__mcpAgentManagedTab=!0;
     const waitFor=async(fn,ms=3000)=>{
       const end=Date.now()+ms;
       while(Date.now()<end){
@@ -2755,9 +2838,29 @@ if (bgCode) {
     return !!(t && (t.site === "Gemini" || t.site === "AI Studio"));
   }
 
+  function normalizeSupBuildUrl(rawUrl) {
+    const u = String(rawUrl || "").trim();
+    if (!u) return u;
+    try {
+      const parsed = new URL(u);
+      if (parsed.hostname.toLowerCase() === "aistudio.google.com" && /^\\/(?:app\\/)?apps\\/[^/?#]+/i.test(parsed.pathname)) {
+        parsed.searchParams.delete("showPreview");
+        parsed.searchParams.set("showAssistant", "true");
+        parsed.searchParams.set("showCode", "true");
+        return parsed.toString();
+      }
+    } catch {}
+    return u;
+  }
+
+  function isProtectedSupAppletUrl(rawUrl) {
+    return /(?:c076e051|96f9ea4b)/i.test(String(rawUrl || ""));
+  }
+
   async function handleSupervisorCmd(cmd) {
     const reqId = String(cmd && cmd.requestId || "");
-    const action = String(cmd && cmd.action || "");
+    const rawAction = String(cmd && cmd.action || "");
+    const action = rawAction === "focus" ? "focus_worker" : rawAction;
     const payload = (cmd && cmd.payload && typeof cmd.payload === "object") ? cmd.payload : {};
     try {
       if (action === "list_workers") {
@@ -2786,11 +2889,16 @@ if (bgCode) {
 
       if (action === "open_worker") {
         const ch = String(payload.channel || "").toLowerCase();
-        const url = String(payload.url || "").trim() || (
+        const rawTargetUrl = String(payload.url || "").trim() || (
           ch === "aistudio_build" ? "https://aistudio.google.com/apps" :
           ch === "gemini" ? "https://gemini.google.com/app" :
           "https://aistudio.google.com/apps"
         );
+        if (isProtectedSupAppletUrl(rawTargetUrl)) {
+          await postSupAck({ requestId: reqId, ok: false, error: "protected_applet_url_blocked" });
+          return;
+        }
+        const url = normalizeSupBuildUrl(rawTargetUrl);
         if (!/^https:\\/\\/(?:gemini\\.google\\.com|aistudio\\.google\\.com)(?:\\/|$)/i.test(url)) {
           await postSupAck({ requestId: reqId, ok: false, error: "disallowed_worker_url" });
           return;
@@ -2831,6 +2939,10 @@ if (bgCode) {
           await postSupAck({ requestId: reqId, ok: false, error: "tab_not_allowed_ai_worker", tabId });
           return;
         }
+        if ((action === "close_worker" || action === "new_session" || action === "reload_worker") && isProtectedSupAppletUrl(tabInfo.url)) {
+          await postSupAck({ requestId: reqId, ok: false, error: "protected_applet_tab_blocked", tabId });
+          return;
+        }
         if (action === "new_session") {
           const isBuildApp = /^AI\\s*Studio$/i.test(String(tabInfo.site || "")) && /\\/(?:app\\/)?apps\\/[^/?#]+/i.test(String(tabInfo.url || ""));
           if (isBuildApp && !payload.forceNewApp && !payload.url) {
@@ -2861,9 +2973,14 @@ if (bgCode) {
             });
             return;
           }
-          const nextUrl = String(payload.url || "").trim() || (
+          const rawNextUrl = String(payload.url || "").trim() || (
             tabInfo.site === "Gemini" ? "https://gemini.google.com/app" : "https://aistudio.google.com/apps"
           );
+          if (isProtectedSupAppletUrl(rawNextUrl)) {
+            await postSupAck({ requestId: reqId, ok: false, error: "protected_applet_url_blocked", tabId });
+            return;
+          }
+          const nextUrl = normalizeSupBuildUrl(rawNextUrl);
           if (!/^https:\\/\\/(?:gemini\\.google\\.com|aistudio\\.google\\.com)(?:\\/|$)/i.test(nextUrl)) {
             await postSupAck({ requestId: reqId, ok: false, error: "disallowed_worker_url" });
             return;
@@ -2906,9 +3023,14 @@ if (bgCode) {
           return;
         }
         if (action === "new_app") {
-          const nextUrl = String(payload.url || "").trim() || (
+          const rawNextUrl = String(payload.url || "").trim() || (
             tabInfo.site === "Gemini" ? "https://gemini.google.com/app" : "https://aistudio.google.com/apps"
           );
+          if (isProtectedSupAppletUrl(rawNextUrl)) {
+            await postSupAck({ requestId: reqId, ok: false, error: "protected_applet_url_blocked", tabId });
+            return;
+          }
+          const nextUrl = normalizeSupBuildUrl(rawNextUrl);
           if (!/^https:\\/\\/(?:gemini\\.google\\.com|aistudio\\.google\\.com)(?:\\/|$)/i.test(nextUrl)) {
             await postSupAck({ requestId: reqId, ok: false, error: "disallowed_worker_url" });
             return;

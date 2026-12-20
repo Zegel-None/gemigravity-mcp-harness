@@ -189,7 +189,7 @@ def main() -> None:
         assert r_epf.get("decision") == "deny", f"edit_project_files must be denied in orchestrator mode, got {r_epf}"
 
         # 19. Windows CP936 / PYTHONUTF8=0 raw UTF-8 stdin bytes resilience
-        env_cp = dict(**__import__("os").environ, PYTHONUTF8="0")
+        env_cp = {**__import__("os").environ, "PYTHONUTF8": "0"}
         art_cp = str(Path(tmp) / "conv-cp936")
         raw_in = json.dumps({
             "hookEventName": "PreInvocation",

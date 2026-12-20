@@ -421,7 +421,89 @@ function runPristineBackupGuardTest() {
   }
 }
 
+
+async function runV03V04CircuitBreakerAndIssue6Tests() {
+  // A) Extract __mcpClampToolResultForDom & __mcpRunInsertSerial from Patch 3a
+  const cStart = PATCH_SRC.indexOf('const __mcpClampToolResultForDom=');
+  const cEnd = PATCH_SRC.indexOf('let{text:A,mediaFiles:_mcpMediaFiles}', cStart);
+  assert.ok(cStart !== -1 && cEnd > cStart, 'Could not locate __mcpClampToolResultForDom in Patch 3a');
+  const clampJs = vm.runInNewContext('`' + PATCH_SRC.slice(cStart, cEnd) + '`');
+  const win = {};
+  vm.runInNewContext(clampJs, { window: win, Promise });
+  assert.equal(typeof win.__mcpClampToolResultForDom, 'function');
+  assert.equal(typeof win.__mcpRunInsertSerial, 'function');
+
+  const small = 'ok-line\n'.repeat(100);
+  assert.equal(win.__mcpClampToolResultForDom(small), small, 'Outputs <= 28672 chars must pass untouched');
+  const huge = 'H'.repeat(5000) + 'M'.repeat(35000) + 'T'.repeat(2500);
+  const clamped = win.__mcpClampToolResultForDom(huge);
+  assert.ok(clamped.length < 10000, '42.5KB output must be clamped well under 28KB');
+  assert.ok(clamped.includes('[MCP_DOM_CIRCUIT_BREAKER: clamped 42500 chars > 28672 limit'));
+  assert.ok(clamped.startsWith('H'.repeat(5000)) && clamped.endsWith('T'.repeat(2500)));
+
+  // Serial insertion mutex must prevent overlapping concurrent insertText calls
+  const trace = [];
+  await Promise.all([
+    win.__mcpRunInsertSerial(async () => { trace.push('s1'); await new Promise((r) => setTimeout(r, 25)); trace.push('e1'); }),
+    win.__mcpRunInsertSerial(async () => { trace.push('s2'); await new Promise((r) => setTimeout(r, 5)); trace.push('e2'); }),
+    win.__mcpRunInsertSerial(async () => { trace.push('s3'); trace.push('e3'); }),
+  ]);
+  assert.deepEqual(trace, ['s1', 'e1', 's2', 'e2', 's3', 'e3'], '__mcpRunInsertSerial must strictly serialize insertions');
+
+  // B) Issue #6: cleanNodeText strips <function_result> & collectTurns marks pure tool-result bubbles as user
+  const ctStart = PATCH_SRC.indexOf('const cleanNodeText=(node,maxLen,mode)=>{');
+  const ctEnd = PATCH_SRC.indexOf('\n  const parseSentinel=', ctStart);
+  assert.ok(ctStart !== -1 && ctEnd > ctStart, 'Could not locate cleanNodeText/collectTurns');
+  const ctJs = vm.runInNewContext('`' + PATCH_SRC.slice(ctStart, ctEnd) + '`');
+  const ctCtx = {};
+  vm.runInNewContext(ctJs + '; globalThis.__clean = cleanNodeText; globalThis.__collect = collectTurns;', ctCtx);
+
+  const makeBubble = (rawText, classes = ['bubble'], hasFnResultChild = false) => {
+    const node = {
+      isConnected: true,
+      tagName: 'DIV',
+      className: classes.join(' '),
+      classList: { contains: (c) => classes.includes(c) },
+      getAttribute: () => '',
+      closest: () => null,
+      contains: () => false,
+      textContent: rawText,
+      querySelector: (sel) => (hasFnResultChild && sel.includes('function-result') ? {} : null),
+      querySelectorAll: () => [],
+      cloneNode: () => ({
+        textContent: rawText,
+        querySelectorAll: () => [],
+      }),
+    };
+    return node;
+  };
+  const foldedBubble = makeBubble('<function_result call_id="1">\n[[SUPERVISOR_DONE]]\n</function_result>', ['bubble'], false);
+  assert.equal(ctCtx.__clean(foldedBubble, 1800, 'aistudio_build'), '', 'cleanNodeText must strip raw <function_result> block');
+  const mockRoot = {
+    querySelectorAll: (sel) => (sel === '.bubble' ? [foldedBubble] : []),
+  };
+  const collected = ctCtx.__collect(mockRoot, 'aistudio_build', 3);
+  const recTurns = collected.recentTurns || collected.turns;
+  assert.equal(recTurns.length, 1);
+  assert.equal(recTurns[0].role, 'user', 'Pure <function_result> bubble must be classified as user turn, never assistant');
+
+  // C) E-02 & Protected Applet URL helpers in background bridge
+  const uStart = PATCH_SRC.indexOf('function normalizeSupBuildUrl(rawUrl) {');
+  const uEnd = PATCH_SRC.indexOf('async function handleSupervisorCmd(cmd)', uStart);
+  assert.ok(uStart !== -1 && uEnd > uStart, 'Could not locate normalizeSupBuildUrl');
+  const uJs = vm.runInNewContext('`' + PATCH_SRC.slice(uStart, uEnd) + '`');
+  const uCtx = { URL };
+  vm.runInNewContext(uJs + '; globalThis.__norm = normalizeSupBuildUrl; globalThis.__prot = isProtectedSupAppletUrl;', uCtx);
+  const normUrl = uCtx.__norm('https://aistudio.google.com/apps/11111111-2222-3333-4444-555555555555?showPreview=true');
+  assert.equal(normUrl.includes('showPreview'), false);
+  assert.ok(normUrl.includes('showAssistant=true') && normUrl.includes('showCode=true'));
+  assert.equal(uCtx.__prot('https://aistudio.google.com/apps/c076e051-0000-0000-0000-000000000000'), true);
+  assert.equal(uCtx.__prot('https://aistudio.google.com/apps/96f9ea4b-0000-0000-0000-000000000000'), true);
+  assert.equal(uCtx.__prot(normUrl), false);
+}
+
 await runNetTapVmTests();
 runPlanB5DetectorTests();
 runPristineBackupGuardTest();
+await runV03V04CircuitBreakerAndIssue6Tests();
 console.log('ALL EXTENSION NETWORK TAP, PLAN B-5 & PRISTINE GUARD VM TESTS PASSED (6/6)!');

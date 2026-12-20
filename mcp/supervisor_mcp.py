@@ -2081,14 +2081,15 @@ def _classify_health(
                 if parsed_reason and not inspect_data.get("sentinelReason"):
                     inspect_data["sentinelReason"] = parsed_reason
     # Never let a renderer RAM spike swallow an already-emitted [[SUPERVISOR_DONE]] sentinel.
+    _ram_hard_mb = float(os.environ.get("HARNESS_MAX_RENDERER_RAM_MB", "2048") or "2048")
     if (
         sentinel != "DONE"
         and isinstance(renderer_ram_mb, (int, float))
-        and float(renderer_ram_mb) >= 2048.0
+        and float(renderer_ram_mb) >= _ram_hard_mb
     ):
         return (
             "oom_high_risk",
-            f"Browser renderer RAM reached {float(renderer_ram_mb):.0f} MB (>= 2048 MB hard kill threshold); checkpoint immediately and recycle tab.",
+            f"Browser renderer RAM reached {float(renderer_ram_mb):.0f} MB (>= {_ram_hard_mb:.0f} MB hard kill threshold); checkpoint immediately and recycle tab.",
         )
     last_turn_role = str(inspect_data.get("lastTurnRole") or "")
     if not last_turn_role:

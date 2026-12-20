@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "harness-dispatch",
+  "displayName": "Harness Auto-Dispatcher",
+  "runtime": "node",
+  "entry": "adapter.mjs",
+  "defaultModel": "auto",
+  "description": {
+    "zh-CN": "将 Harness 零 Token 多池自动派活器 (bd_dispatcher.py) 接入 Powertools 子智能体面板与 MCP。",
+    "en": "Bridge Harness zero-token multi-pool Auto-Dispatcher (bd_dispatcher.py) into Powertools Subagents and MCP."
+  },
+  "capabilities": {
+    "streaming": true,
+    "resume": false,
+    "images": false,
+    "efforts": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "permissions": [
+      "read-only",
+      "workspace-write",
+      "workspace-exec"
+    ]
+  }
+}

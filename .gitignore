@@ -1,0 +1,38 @@
+# Dependencies & builds
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+
+# Local runtime state & databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+stealth-state.json
+edge-worker-profile/
+.harness/
+.beads/
+.beads.gate.lock
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*secret*.json
+*token*.json
+
+# Logs & task scratch
+*.log
+GEMINI_TASK.md
+.DS_Store
+Thumbs.db

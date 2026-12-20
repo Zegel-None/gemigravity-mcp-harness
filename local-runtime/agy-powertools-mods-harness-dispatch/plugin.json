@@ -1,0 +1,7 @@
+{
+  "name": "agy-powertools-mods-harness-dispatch",
+  "displayName": "Harness Auto-Dispatcher",
+  "version": "0.1.0",
+  "author": "Zegel",
+  "description": "Companion subagent adapter bridging Harness zero-token Beads multi-pool Auto-Dispatcher (bd_dispatcher.py) into Agy Powertools."
+}

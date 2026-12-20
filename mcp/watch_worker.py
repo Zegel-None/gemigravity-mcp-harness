@@ -630,6 +630,11 @@ def evaluate_snapshot(
             return (None, None, diag, rec)
         return (diag, 2, diag, rec)
 
+    if diag == "working_plan_b_pending":
+        wd_idle_ms = float((snap.get("watchdog") or {}).get("idleMs") or 0)
+        if wd_idle_ms < max(60000.0, settle_grace_sec * 1000.0):
+            return (None, None, diag, rec)
+
     if idle_since is not None:
         idle_dur = now - idle_since
         if elapsed_sec >= min(20.0, settle_grace_sec) and idle_dur >= settle_grace_sec:

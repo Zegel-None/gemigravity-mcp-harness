@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"],
+    "paths": {
+      "@/*": ["./*"],
+      "@harness/shared-contracts": ["./packages/shared-contracts/src/index.ts"],
+      "@harness/oauth-non-rotating": ["./packages/oauth-non-rotating/src/index.ts"],
+      "@harness/google-core-bridge": ["./packages/google-core-bridge/src/index.ts"],
+      "@harness/ultra-ecosystem-kit": ["./packages/ultra-ecosystem-kit/src/index.ts"],
+      "@harness/ab-benchmark": ["./packages/ab-benchmark/src/index.ts"],
+      "@harness/setup-cli": ["./packages/setup-cli/src/index.ts"]
+    }
+  },
+  "include": [
+    "src",
+    "packages",
+    "apps",
+    "vite.config.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": ["dist", "node_modules"]
+}

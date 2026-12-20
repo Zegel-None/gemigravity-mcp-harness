@@ -60,51 +60,78 @@
 gemigravity-mcp-harness/
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── README.md
+├── skills/
+│   └── gemigravity-harness/        # 跨宿主统一 Skill (Antigravity / DSH / Codex，0 error 校验)
 ├── local-runtime/                  # 已通过全量单测与实盘 E2E 验收的本机运行时底座
 │   ├── lean-fs-mcp.mjs             # 精简无状态文件编辑/小文件写入 MCP (防整文件重写 + 零 structuredContent)
 │   ├── harness-stdio-shim.mjs      # 5s 幂等去重 (修复 ISS-019) + tool-telemetry.jsonl 遥测垫片
+│   ├── sync-build-zip.mjs          # 0-Token AI Studio Build ZIP 自动下载、安全合并与 4 关门禁校验
 │   ├── start-worker-edge.ps1       # 独立 Profile 防遮挡冷启 + 默认开启 -WatchMinimize
 │   ├── stealth/                    # Win32 SetWinEventHook 假最小化保活守卫 (9 passed)
-│   ├── ecosystem/                  # Google 全家桶 L0/L1/L2 路由表与 13 项体检 doctor (9 passed)
+│   ├── ecosystem/                  # Google 全家桶 L0/L1/L2 路由表与 15 项体检 doctor
 │   └── agy-powertools-mods-harness-dispatch/ # Antigravity Powertools 平级伴生调度插件
-├── packages/                       # [正在由 AI Studio Build · Gemini 4 Neon 自主构建 M1–M5]
-│   ├── oauth-non-rotating/         # M1: 非轮换 refresh_token OAuth 2.1 + Google 7 段 CIDR 白名单
-│   ├── google-core-bridge/         # M2: Tasks 双向队列 / Gmail Nonce 审批 / Sheets 看板 / GAS 死人开关
-│   ├── ultra-ecosystem-kit/        # M3: 20TB/30TB Drive / NotebookLM / Stitch / Colab / RouterEngine
-│   ├── ab-benchmark/               # M4: CREU (1:20:100 & 1:25:100) 反自嗨 A/B 验收器
-│   └── setup-cli/                  # M5: harness-init 开源单屏一键初始化生成器
+├── packages/                       # 已完成真机联调与 29/29 单测验收的 M1–M5 生产模块
+│   ├── shared-contracts/           # L0/L1/L2 强类型契约与护栏校验器
+│   ├── oauth-non-rotating/         # M1: 非轮换 refresh_token OAuth 2.1 + Google 7 段 CIDR + SSE 反代 CLI
+│   ├── google-core-bridge/         # M2: Tasks 隔离沙盒 / Gmail Nonce 审批 / Sheets 看板 / GAS 死人开关 / OAuth 提供器
+│   ├── ultra-ecosystem-kit/        # M3: 20TB/30TB Drive / NotebookLM / Stitch / Colab / NodeCliRunner / RouterEngine
+│   ├── ab-benchmark/               # M4: CREU (1:20:100 & 1:25:100) 反自嗨 A/B 验收器 + 真实 snake_case 日志归一化 CLI
+│   └── setup-cli/                  # M5: harness-init 开源单屏一键初始化生成器 (对齐 supergateway v4.5.0)
 ├── apps/
-│   └── control-dashboard/          # [M6] React + Vite 四池监控与 270s TTL 盈亏平衡模拟器
+│   └── control-dashboard/          # M6: React 19 + Vite 四池监控、270s TTL 模拟器与 /api/local-snapshot 实时只读桥
 └── docs/                           # 完整工程蓝图、冷启动盈亏调研、实盘遥测与 ISS-001~019 排雷账本
 ```
 
 ---
 
-## 快速上手（Local Runtime 现已可独立运行与单测）
+## 快速上手（M1–M6 + Local Runtime 全套已可本地运行）
 
 ### 1. 环境要求
 - **Node.js `>=22`**（推荐 `v24+` 原生支持 `node:sqlite`）
 - **Python `3.12+`**（推荐 `3.14`，用于 Win32 假最小化守卫与 `antigravity-web-supervisor`）
 - **`ripgrep` (`rg`)**：`winget install BurntSushi.ripgrep.MSVC`
 
-### 2. 运行本机运行时单测
+### 2. 安装依赖并跑全套校验（M1–M6 + Local Runtime）
 ```powershell
-# 1. 验证 lean-fs-mcp 与 5s 去重遥测垫片
-node --test local-runtime/test-lean-fs-mcp.mjs local-runtime/test-harness-stdio-shim.mjs
+npm install --legacy-peer-deps
+npm run typecheck
+npm test
+npm run build
 
-# 2. 验证 Google 全家桶路由与健康体检
-node --test local-runtime/ecosystem/test-ecosystem.mjs
-
-# 3. 验证 Windows 单屏假最小化保活守卫（裸 GBK 终端兼容）
+# 本机运行时 Node / Python 单测
+node --test local-runtime/test-lean-fs-mcp.mjs local-runtime/test-harness-stdio-shim.mjs local-runtime/test-sync-build-zip.mjs local-runtime/ecosystem/test-ecosystem.mjs
 py -3.14 -m pytest local-runtime/stealth/test_stealth_worker.py -q
 ```
 
-### 3. 启动单屏可最小化 Worker 浏览器（Windows）
+### 3. 启动实时控制面板（M6）与常用 CLI
+```powershell
+# 启动 M6 控制台（自动经 /api/local-snapshot 实时探测 :17881/:17755、ecosystem-doctor 与本地 JSONL）
+npm run dev
+
+# M1: 启动非轮换 OAuth 2.1 Streamable HTTP 反代 (:17900 -> :17881/mcp)
+npx tsx packages/oauth-non-rotating/src/cli.ts --port 17900 --upstream http://127.0.0.1:17881/mcp --allow-localhost
+
+# M4: 直接用本机真实日志跑 CREU 成本与 5s 去重评估
+npx tsx packages/ab-benchmark/src/cli.ts --ledger "$env:USERPROFILE\mcp-superassistant\token-ledger.jsonl" --telemetry "$env:USERPROFILE\mcp-superassistant\tool-telemetry.jsonl" --tail 50 --json
+
+# M5: 一键生成双槽位 supergateway v4.5.0 + Edge 假最小化 + Cloudflare Named Tunnel 配置
+npx tsx packages/setup-cli/src/cli.ts --target-dir .harness-init --dry-run
+
+# 0-Token 自动拉取 AI Studio Build ZIP 并安全合并 + 跑全套构建与测试门禁
+node local-runtime/sync-build-zip.mjs --tab-id <BUILD_TAB_ID> --target . --json
+```
+
+### 4. 启动单屏可最小化 Worker 浏览器（Windows）
 ```powershell
 pwsh -NoProfile -File local-runtime/start-worker-edge.ps1 -WatchMinimize
 ```
 - 正常点击右上角最小化（`—`）即可后台无打扰运行且 **不冻结 Chromium**；
 - 随时点击任务栏图标或 `Alt+Tab` 即可恢复窗口原位。
+
+### 5. 跨宿主 Skill 安装（Antigravity / DSH）
+将 [skills/gemigravity-harness/SKILL.md](skills/gemigravity-harness/SKILL.md) 复制到对应宿主目录即可在任意新会话直接调用全套工作流：
+- **Antigravity**：`~/.gemini/config/skills/gemigravity-harness/SKILL.md`
+- **DeepSeek Harness (DSH)**：`~/.dsh/skills/gemigravity-harness/SKILL.md`
 
 ---
 

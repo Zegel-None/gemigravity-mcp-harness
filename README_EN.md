@@ -92,4 +92,4 @@ node tests/test_supervisor_bridge.mjs --ext-dir "C:\Path\To\patched-mcp-superass
 
 ## License
 
-[MIT](./LICENSE)
+[MITNC-1.0](./LICENSE)

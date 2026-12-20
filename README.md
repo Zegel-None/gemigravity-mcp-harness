@@ -327,4 +327,4 @@ web_intervene({ "action": "clear_cooldown", "slot_id": "slot-worker-tab-202" })
 ## 致谢与 License
 
 - 上游扩展：[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)（本补丁面向 `v0.3.0` 构建，本仓库不重新分发上游二进制产物）
-- License：[MIT](./LICENSE)
+- License：[MITNC-1.0](./LICENSE)

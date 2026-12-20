@@ -597,7 +597,10 @@ def evaluate_snapshot(
         return (None, None, diag, rec)
 
     if diag in DONE_DIAGNOSES:
-        return (diag, 0, diag, rec)
+        _last_role = str(snap.get("lastTurnRole") or "")
+        _awaiting = bool(snap.get("awaitingReplyAfterSubmit"))
+        if _last_role != "user" and not _awaiting:
+            return (diag, 0, diag, rec)
 
     if diag in IMMEDIATE_ANOMALIES:
         return (diag, 2, diag, rec)

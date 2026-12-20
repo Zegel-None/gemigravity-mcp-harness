@@ -231,7 +231,7 @@ const __mcpInitWatchdog=()=>{
       return {kind:"broken_jsonl",toolName:"(jsonl)",snippet:raw.slice(0,120)};
     }
     // Signature A2 (v0.3 W6): orphan JSONL tool-call fragment without opening function_call_start
-    if(raw.includes('"function_call_end"')||/"type"s*:s*"parameter"/.test(raw)){
+    if(raw.includes('"function_call_end"')||/"type"\s*:\s*"parameter"/.test(raw)){
       return {kind:"orphan_jsonl_block",toolName:"(jsonl)",snippet:raw.slice(0,120)};
     }
 
@@ -240,7 +240,8 @@ const __mcpInitWatchdog=()=>{
     const candidates=[];
     if((raw.startsWith("{")&&raw.endsWith("}"))||(raw.startsWith("[")&&raw.endsWith("]"))){
       candidates.push(raw);
-    }else if(raw.includes("{")){
+    }
+    if(raw.includes("{")&&(candidates.length===0||raw.includes("\n"))){
       for(const line of raw.split(/\r?\n/)){
         const t=line.trim();
         if((t.startsWith("{")&&t.endsWith("}"))||(t.startsWith("[")&&t.endsWith("]")))candidates.push(t);

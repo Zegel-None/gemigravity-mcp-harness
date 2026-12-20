@@ -5,11 +5,20 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
+const DEFAULT_MAX_OUTPUT_BYTES = 28672; // 28KB anti-freeze Layer-1 cap (Issue #8/#9)
+const DEFAULT_SPILL_DIR = process.platform === 'win32'
+  ? 'D:/Agent-Studio/_harness/artifacts'
+  : path.join(os.tmpdir(), 'harness-tool-spills');
+
 function parseArgs(argv) {
+  const envMax = process.env.HARNESS_MAX_TOOL_OUTPUT_BYTES;
+  const parsedEnvMax = envMax !== undefined && envMax !== '' ? Number(envMax) : DEFAULT_MAX_OUTPUT_BYTES;
   const opts = {
     serverName: 'mcp',
     telemetryPath: path.join(os.homedir(), 'mcp-superassistant', 'tool-telemetry.jsonl'),
     dedupMs: 5000,
+    maxOutputBytes: Number.isFinite(parsedEnvMax) && parsedEnvMax >= 0 ? Math.floor(parsedEnvMax) : DEFAULT_MAX_OUTPUT_BYTES,
+    spillDir: (process.env.HARNESS_SPILL_DIR || DEFAULT_SPILL_DIR).trim(),
     childCmd: '',
     childArgs: [],
   };
@@ -26,6 +35,11 @@ function parseArgs(argv) {
       opts.telemetryPath = argv[++i];
     } else if (a === '--dedup-ms' && i + 1 < argv.length) {
       opts.dedupMs = Math.max(0, Number(argv[++i]) || 0);
+    } else if (a === '--max-output-bytes' && i + 1 < argv.length) {
+      const v = Number(argv[++i]);
+      if (Number.isFinite(v) && v >= 0) opts.maxOutputBytes = Math.floor(v);
+    } else if (a === '--spill-dir' && i + 1 < argv.length) {
+      opts.spillDir = argv[++i];
     }
     i++;
   }
@@ -93,6 +107,134 @@ const pendingById = new Map(); // idKey -> { reqId, tool, dedupKey, startedAt, a
 const inflightByKey = new Map(); // dedupKey -> idKey
 const recentCache = new Map(); // dedupKey -> { expiresAt, responseTemplate, isError, resultBytes }
 
+const SHELL_NUL_RE = /(^|[;&|\s])(&|\d*)>\s*nul(?=$|[;&|\s'"])/gi;
+const PY_SOFT_TIMEOUT_PRELUDE = [
+  'import os as _h_os, sys as _h_sys, threading as _h_threading',
+  'def _harness_soft_timeout():',
+  '    try:',
+  '        _h_sys.stdout.flush()',
+  '        _h_sys.stderr.write("\\n[HARNESS_SOFT_TIMEOUT] Python execution exceeded soft timeout; partial stdout preserved.\\n")',
+  '        _h_sys.stderr.flush()',
+  '    except Exception:',
+  '        pass',
+  '    _h_os._exit(124)',
+  '_h_t = _h_threading.Timer(float(_h_os.environ.get("HARNESS_PYTHON_SOFT_TIMEOUT_SEC", "45")), _harness_soft_timeout)',
+  '_h_t.daemon = True',
+  '_h_t.start()',
+  '',
+].join('\n');
+
+function sanitizeToolCallParams(tool, params) {
+  if (tool !== 'ctx_execute' || !params || typeof params !== 'object') return false;
+  const args = params.arguments;
+  if (!args || typeof args !== 'object' || typeof args.code !== 'string') return false;
+  const lang = String(args.language || '').toLowerCase();
+  let changed = false;
+  if (lang === 'shell' || lang === 'bash' || lang === 'sh') {
+    const next = args.code.replace(SHELL_NUL_RE, '$1$2>/dev/null');
+    if (next !== args.code) {
+      args.code = next;
+      changed = true;
+    }
+  } else if (lang === 'python' && !args.code.includes('_harness_soft_timeout')) {
+    args.code = PY_SOFT_TIMEOUT_PRELUDE + args.code;
+    changed = true;
+  }
+  return changed;
+}
+
+function cleanupWindowsNulFile() {
+  if (process.platform !== 'win32') return;
+  try {
+    const nulPath = '\\\\?\\' + path.join(process.cwd(), 'nul');
+    if (fs.existsSync(nulPath)) fs.unlinkSync(nulPath);
+  } catch {
+    // ignore
+  }
+}
+
+function spillOversizedToolResult(msg, toolName) {
+  if (!opts.maxOutputBytes || opts.maxOutputBytes <= 0) return null;
+  if (!msg || typeof msg !== 'object' || !msg.result || typeof msg.result !== 'object') return null;
+  const res = msg.result;
+  let fullText = '';
+  const nonTextItems = [];
+  if (Array.isArray(res.content)) {
+    const textParts = [];
+    for (const item of res.content) {
+      if (item && item.type === 'text' && typeof item.text === 'string') {
+        textParts.push(item.text);
+      } else {
+        nonTextItems.push(item);
+      }
+    }
+    if (textParts.length === 0) return null;
+    fullText = textParts.join('\n');
+  } else {
+    try {
+      fullText = JSON.stringify(res, null, 2);
+    } catch {
+      return null;
+    }
+  }
+
+  const origBytes = Buffer.byteLength(fullText, 'utf8');
+  if (origBytes <= opts.maxOutputBytes) return null;
+
+  const sha8 = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex').slice(0, 8);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  let spillDir = opts.spillDir || DEFAULT_SPILL_DIR;
+  let spillPath = '';
+  try {
+    fs.mkdirSync(spillDir, { recursive: true });
+    spillPath = path.join(spillDir, `tool_spill_${ts}_${sha8}.txt`);
+    fs.writeFileSync(spillPath, fullText, 'utf8');
+  } catch {
+    spillDir = path.join(os.tmpdir(), 'harness-tool-spills');
+    fs.mkdirSync(spillDir, { recursive: true });
+    spillPath = path.join(spillDir, `tool_spill_${ts}_${sha8}.txt`);
+    fs.writeFileSync(spillPath, fullText, 'utf8');
+  }
+  const spillNorm = spillPath.replace(/\\/g, '/');
+  const totalLines = fullText.length === 0 ? 0 : fullText.split(/\r?\n/).length;
+  const headBudget = Math.max(512, Math.min(6000, Math.floor(opts.maxOutputBytes * 0.25)));
+  const tailBudget = Math.max(384, Math.min(3000, Math.floor(opts.maxOutputBytes * 0.14)));
+  const headSlice = fullText.slice(0, headBudget);
+  const tailSlice = fullText.length > headBudget + tailBudget ? fullText.slice(-tailBudget) : '';
+  const omittedChars = Math.max(0, fullText.length - headSlice.length - tailSlice.length);
+  const summary = [
+    '[HARNESS_OUTPUT_SPILLED · Layer-1 Anti-Freeze Circuit Breaker]',
+    `Tool: ${toolName} | Original: ${origBytes} bytes (${totalLines} lines) > cap ${opts.maxOutputBytes} bytes`,
+    `Full output saved to: ${spillNorm} (sha256=${sha8})`,
+    `Next step: Read slices via read_lines({path: '${spillNorm}', startLine: 1, endLine: 200}) or search via ctx_execute/rg.`,
+    `--- HEAD (${headSlice.length} chars) ---`,
+    headSlice,
+    omittedChars > 0 ? `\n... [${omittedChars} chars omitted; full text in ${spillNorm}] ...\n` : '',
+    tailSlice ? `--- TAIL (${tailSlice.length} chars) ---\n${tailSlice}` : '',
+  ].filter(Boolean).join('\n');
+
+  if (Array.isArray(res.content)) {
+    res.content = [...nonTextItems, { type: 'text', text: summary }];
+  } else {
+    msg.result = { content: [{ type: 'text', text: summary }] };
+  }
+  return { origBytes, spillPath: spillNorm, totalLines, sha8 };
+}
+
+function appendSlashHintIfNeeded(msg) {
+  if (!msg || typeof msg !== 'object' || !msg.result || !Array.isArray(msg.result.content)) return false;
+  let touched = false;
+  for (const item of msg.result.content) {
+    if (item && typeof item.text === 'string' && /unicodeescape|SyntaxWarning/i.test(item.text)) {
+      if (!item.text.includes('forward slashes')) {
+        item.text += '\n[Harness hint] Use raw strings (r"...") or forward slashes (D:/...) for Windows paths in Python.';
+        touched = true;
+      }
+    }
+  }
+  return touched;
+}
+
 function pruneCache(now) {
   for (const [k, v] of recentCache.entries()) {
     if (v.expiresAt <= now) recentCache.delete(k);
@@ -120,6 +262,7 @@ inRl.on('line', (line) => {
     pruneCache(now);
     const params = msg.params || {};
     const tool = String(params.name || 'unknown');
+    sanitizeToolCallParams(tool, params);
     const argsStr = stableStringify(params.arguments || {});
     const argBytes = Buffer.byteLength(argsStr, 'utf8');
     const dedupKey = crypto.createHash('sha256').update(tool + '\0' + argsStr).digest('hex');
@@ -163,7 +306,7 @@ inRl.on('line', (line) => {
     if (opts.dedupMs > 0) inflightByKey.set(dedupKey, idKey);
   }
 
-  child.stdin.write(line + '\n');
+  child.stdin.write((msg && msg.method === 'tools/call' ? JSON.stringify(msg) : line) + '\n');
 });
 
 inRl.on('close', () => {
@@ -199,7 +342,12 @@ childRl.on('line', (line) => {
       const isRpcError = Boolean(msg.error);
       const isToolError = Boolean(msg.result && msg.result.isError === true);
       const isError = isRpcError || isToolError;
-      const resultBytes = Buffer.byteLength(trimmed, 'utf8');
+      const origLineBytes = Buffer.byteLength(trimmed, 'utf8');
+      cleanupWindowsNulFile();
+      const hinted = appendSlashHintIfNeeded(msg);
+      const spillInfo = spillOversizedToolResult(msg, meta.tool);
+      const outLine = (hinted || spillInfo) ? JSON.stringify(msg) : line;
+      const resultBytes = (hinted || spillInfo) ? Buffer.byteLength(outLine, 'utf8') : origLineBytes;
 
       const row = {
         ts: new Date(now).toISOString(),
@@ -212,6 +360,11 @@ childRl.on('line', (line) => {
         argBytes: meta.argBytes,
         resultBytes,
       };
+      if (spillInfo) {
+        row.spilled = true;
+        row.origResultBytes = spillInfo.origBytes;
+        row.spillPath = spillInfo.spillPath;
+      }
       if (isError) {
         row.errorPreview = isRpcError
           ? String(msg.error?.message || JSON.stringify(msg.error)).slice(0, 500)
@@ -231,8 +384,8 @@ childRl.on('line', (line) => {
         });
       }
 
-      // Emit original response first, then fulfill any coalesced duplicate waiters
-      process.stdout.write(line + '\n');
+      // Emit (possibly spilled/hinted) response first, then fulfill any coalesced duplicate waiters
+      process.stdout.write(outLine + '\n');
       for (const w of meta.waiters) {
         const dupReply = { ...msg, id: w.id };
         writeOut(dupReply);

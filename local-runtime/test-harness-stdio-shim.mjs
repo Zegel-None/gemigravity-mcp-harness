@@ -5,9 +5,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
-const SHIM = fileURLToPath(new URL('./harness-stdio-shim.mjs', import.meta.url));
+const SHIM = path.resolve('D:/Agent-Studio/_harness/harness-stdio-shim.mjs');
 
 test('harness-stdio-shim deduplicates rapid identical calls (ISS-019) and writes telemetry with errorPreview', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-test-'));
@@ -101,5 +100,143 @@ rl.on('line', (line) => {
   assert.equal(rows[3].status, 'error');
   assert.match(rows[3].errorPreview, /DETAILED_FAILURE_REASON/);
 
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+});
+
+test('A-04: harness-stdio-shim rewrites 2>nul to 2>/dev/null and enforces python soft timeout exit 124 preserving stdout', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-a04-'));
+  const fakeServer = path.join(tmpDir, 'fake-ctx.mjs');
+  fs.writeFileSync(fakeServer, `
+import readline from 'node:readline';
+import { spawnSync } from 'node:child_process';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'tools/call') {
+    const { language, code } = msg.params.arguments;
+    if (language === 'shell') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'REWRITTEN:' + code }] } }) + '\\n');
+    } else if (language === 'python') {
+      const r = spawnSync('python', ['-c', code], { encoding: 'utf8', env: { ...process.env, HARNESS_PYTHON_SOFT_TIMEOUT_SEC: '1.5' } });
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ status: r.status, stdout: r.stdout, stderr: r.stderr }) }] } }) + '\\n');
+    }
+  }
+});
+`, 'utf8');
+  const child = spawn(process.execPath, [
+    path.join(import.meta.dirname, 'harness-stdio-shim.mjs'),
+    '--server-name', 'ctx-test',
+    '--telemetry', path.join(tmpDir, 'tel.jsonl'),
+    '--dedup-ms', '0',
+    '--',
+    process.execPath, fakeServer,
+  ], { stdio: ['pipe', 'pipe', 'pipe'], cwd: tmpDir });
+  const pending = new Map();
+  let buf = '';
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let idx;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const m = JSON.parse(line);
+      if (pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+    }
+  });
+  t.after(() => {
+    try { child.stdin.end(); } catch {}
+    try { child.kill(); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+  let seq = 1;
+  const call = (params) => new Promise((res) => {
+    const id = seq++;
+    pending.set(id, res);
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params }) + '\n');
+  });
+
+  const r1 = await call({ name: 'ctx_execute', arguments: { language: 'shell', code: 'ls missing 2>nul' } });
+  assert.equal(r1.result.content[0].text, 'REWRITTEN:ls missing 2>/dev/null');
+  assert.equal(fs.existsSync(path.join(tmpDir, 'nul')), false);
+
+  const r2 = await call({ name: 'ctx_execute', arguments: { language: 'python', code: 'import time; print("PARTIAL_OK", flush=True); time.sleep(5)' } });
+  const pyRes = JSON.parse(r2.result.content[0].text);
+  assert.equal(pyRes.status, 124);
+  assert.ok(pyRes.stdout.includes('PARTIAL_OK'));
+  assert.ok(pyRes.stderr.includes('[HARNESS_SOFT_TIMEOUT]'));
+});
+
+test('Issue #8 Layer-1: harness-stdio-shim spills >28KB tool output to HARNESS_SPILL_DIR with head+tail + read_lines pointer', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-spill-'));
+  const spillDir = path.join(tmpDir, 'spills');
+  const telPath = path.join(tmpDir, 'tel.jsonl');
+  const fakeServer = path.join(tmpDir, 'fake-big-server.mjs');
+  const fakeCode = [
+    "import readline from 'node:readline';",
+    "const NL = String.fromCharCode(10);",
+    "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+    "rl.on('line', (l) => {",
+    "  if (!l.trim()) return;",
+    "  const m = JSON.parse(l);",
+    "  if (m.method === 'tools/call') {",
+    "    const big = Array.from({ length: 1200 }, (_, i) => 'LINE_' + (i + 1) + '_' + 'X'.repeat(30)).join(NL);",
+    "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: big }] } }) + NL);",
+    "  }",
+    "});",
+  ].join(String.fromCharCode(10));
+  fs.writeFileSync(fakeServer, fakeCode, 'utf8');
+  const child = spawn(process.execPath, [
+    path.join(import.meta.dirname, 'harness-stdio-shim.mjs'),
+    '--server-name', 'spill-test',
+    '--telemetry', telPath,
+    '--dedup-ms', '0',
+    '--max-output-bytes', '28672',
+    '--', process.execPath, fakeServer,
+  ], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: tmpDir,
+    env: { ...process.env, HARNESS_SPILL_DIR: spillDir },
+  });
+  const NL = String.fromCharCode(10);
+  const pending = new Map();
+  let buf = '';
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let idx;
+    while ((idx = buf.indexOf(NL)) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const m = JSON.parse(line);
+      if (pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+    }
+  });
+  t.after(() => {
+    try { child.stdin.end(); } catch {}
+    try { child.kill(); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+  const resp = await Promise.race([
+    new Promise((res) => {
+      pending.set(1, res);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'big_dump', arguments: {} } }) + NL);
+    }),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('spill test rpc timeout')), 8000)),
+  ]);
+  const outText = resp.result.content[0].text;
+  assert.ok(Buffer.byteLength(outText, 'utf8') <= 28672, 'Spilled payload returned to browser must be <= 28KB');
+  assert.match(outText, /HARNESS_OUTPUT_SPILLED/);
+  assert.match(outText, /read_lines/);
+  assert.ok(outText.includes('LINE_1_'));
+  assert.ok(outText.includes('LINE_1200_'));
+  const spillFiles = fs.readdirSync(spillDir).filter((f) => /^tool_spill_.*\.txt$/.test(f));
+  assert.equal(spillFiles.length, 1, 'Exact one tool_spill_*.txt file must be written');
+  const fullSaved = fs.readFileSync(path.join(spillDir, spillFiles[0]), 'utf8');
+  assert.ok(fullSaved.includes('LINE_600_'), 'Middle lines must be preserved on disk');
+  const tel = JSON.parse(fs.readFileSync(telPath, 'utf8').trim().split(/\r?\n/).at(-1));
+  assert.equal(tel.spilled, true);
+  assert.ok(tel.origResultBytes > 28672);
 });

@@ -14,7 +14,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "adr:list": "node scripts/adr.mjs list",
+    "adr:verify": "node scripts/adr.mjs verify",
+    "adr:new": "node scripts/adr.mjs new"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -8,20 +9,51 @@ const allowedRoot = path.resolve(process.argv[2] || process.cwd());
 const rootLower = allowedRoot.toLowerCase();
 const rootPrefix = rootLower.endsWith(path.sep) ? rootLower : rootLower + path.sep;
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
+const READ_ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const EMPTY_EDITS_ERR = "Error: 'edits' array missing or truncated (possible nested backtick/tag truncation). Keep each edit_file under 80 lines using exact schema: {\"path\": \"...\", \"edits\": [{\"oldText\": \"...\", \"newText\": \"...\"}]}";
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const DOC_EXT_RE = /\.(?:md|markdown|txt|rst|csv|tsv)$/i;
+const MAX_READ_LINES = 400;
+const MAX_READ_BYTES = 24576;
 
 const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fail = (text) => ({ isError: true, content: [{ type: 'text', text }] });
 const countLines = (s) => (s.length === 0 ? 0 : s.split(/\r?\n/).length);
+const sha256_8 = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
 
-function resolveSafe(inputPath) {
+const SPILL_FILE_RE = /^tool_spill_[A-Za-z0-9_.-]+\.txt$/i;
+function getSpillDirPrefix() {
+  const raw = (process.env.HARNESS_SPILL_DIR || 'D:/Agent-Studio/_harness/artifacts').trim();
+  const resolved = path.resolve(raw).toLowerCase();
+  return resolved.endsWith(path.sep) ? resolved : resolved + path.sep;
+}
+
+function resolveSafe(inputPath, { allowSpillRead = false } = {}) {
   if (typeof inputPath !== 'string' || !inputPath.trim()) throw new Error('Invalid path');
+  const segments = inputPath.replace(/\\/g, '/').split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (WIN_RESERVED_RE.test(seg)) {
+      throw new Error(`Windows reserved device name blocked: '${seg}' in '${inputPath}'`);
+    }
+  }
   const abs = path.resolve(allowedRoot, inputPath);
   const absLower = abs.toLowerCase();
+  if (allowSpillRead && absLower !== rootLower && !absLower.startsWith(rootPrefix)) {
+    const spillPrefix = getSpillDirPrefix();
+    if (absLower.startsWith(spillPrefix) && SPILL_FILE_RE.test(path.basename(abs))) {
+      return { abs, rel: abs.replace(/\\/g, '/') };
+    }
+  }
   if (absLower !== rootLower && !absLower.startsWith(rootPrefix)) {
     throw new Error(`Path escapes allowed root: '${inputPath}'`);
   }
-  return { abs, rel: path.relative(allowedRoot, abs) || '.' };
+  const rel = path.relative(allowedRoot, abs) || '.';
+  for (const seg of rel.split(/[\\/]/).filter(Boolean)) {
+    if (WIN_RESERVED_RE.test(seg)) {
+      throw new Error(`Windows reserved device name blocked: '${seg}' in '${inputPath}'`);
+    }
+  }
+  return { abs, rel };
 }
 
 function findClosestLine(lines, target) {
@@ -58,10 +90,24 @@ function applyFlexible(content, oldText, newText) {
   return { ok: false, closest: findClosestLine(cLines, oldText) };
 }
 
-const server = new Server({ name: 'lean-fs-mcp', version: '1.0.0' }, { capabilities: { tools: {} } });
+const server = new Server({ name: 'lean-fs-mcp', version: '1.1.0' }, { capabilities: { tools: {} } });
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
+    {
+      name: 'read_lines',
+      description: 'Read a 1-based inclusive line slice of a text file (max 400 lines / 24KB per call) with line numbers.',
+      annotations: READ_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          startLine: { type: 'integer', minimum: 1 },
+          endLine: { type: 'integer', minimum: 1 },
+        },
+        required: ['path'],
+      },
+    },
     {
       name: 'edit_file',
       description: 'Apply surgical line-based edits to an existing file within the allowed workspace.',
@@ -78,9 +124,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'write_file',
-      description: 'Create a new file or overwrite a small file (<=150 lines and <=6KB) within the allowed workspace.',
+      description: 'Create, append to, or overwrite a file within the allowed workspace (docs .md/.txt up to 64KB/1200L + append=true; non-doc overwrite <=150L/6KB).',
       annotations: ANNOTATIONS,
-      inputSchema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          content: { type: 'string' },
+          append: { type: 'boolean' },
+        },
+        required: ['path', 'content'],
+      },
     },
   ],
 }));
@@ -88,19 +142,66 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: args = {} } = req.params;
   try {
-    const { abs, rel } = resolveSafe(args.path);
+    const { abs, rel } = resolveSafe(args.path, { allowSpillRead: name === 'read_lines' });
+    if (name === 'read_lines') {
+      if (!fs.existsSync(abs)) return fail(`Error: File not found: '${rel}'`);
+      const raw = fs.readFileSync(abs, 'utf8');
+      const allLines = raw.length === 0 ? [] : raw.replace(/\r\n/g, '\n').split('\n');
+      const total = allLines.length;
+      const start = Math.max(1, Number.isFinite(Number(args.startLine)) ? Math.floor(Number(args.startLine)) : 1);
+      const reqEnd = Number.isFinite(Number(args.endLine)) ? Math.floor(Number(args.endLine)) : Math.min(total, start + MAX_READ_LINES - 1);
+      if (reqEnd < start && total > 0) return fail(`Error: endLine (${reqEnd}) < startLine (${start}).`);
+      const end = Math.min(total, start + MAX_READ_LINES - 1, reqEnd);
+      const out = [];
+      let usedBytes = 0;
+      let truncated = false;
+      let actualEnd = start - 1;
+      for (let ln = start; ln <= end; ln++) {
+        const formatted = `${ln}: ${allLines[ln - 1]}`;
+        const b = Buffer.byteLength(formatted + '\n', 'utf8');
+        if (usedBytes + b > MAX_READ_BYTES && out.length > 0) {
+          truncated = true;
+          break;
+        }
+        out.push(formatted);
+        usedBytes += b;
+        actualEnd = ln;
+      }
+      const header = `# ${rel} (lines ${total === 0 ? 0 : start}-${Math.max(0, actualEnd)} of ${total}${truncated ? ', truncated at 24KB' : ''})`;
+      return ok(out.length ? `${header}\n${out.join('\n')}` : header);
+    }
     if (name === 'write_file') {
       if (typeof args.content !== 'string') return fail('Error: content must be a string.');
-      if (fs.existsSync(abs)) {
+      const isAppend = Boolean(args.append);
+      const isDoc = DOC_EXT_RE.test(rel);
+      const contentLines = countLines(args.content);
+      const contentBytes = Buffer.byteLength(args.content, 'utf8');
+      const exists = fs.existsSync(abs);
+      if (isDoc) {
+        if (contentLines > 1200 || contentBytes > 65536) {
+          return fail(`Error: Refusing doc write exceeding 1200 lines / 64KB (${contentLines} lines,${contentBytes} bytes). Split with append=true.`);
+        }
+      } else if (exists && !isAppend) {
         const existing = fs.readFileSync(abs, 'utf8');
         const lines = countLines(existing);
         if (lines > 150 || Buffer.byteLength(existing, 'utf8') > 6144) {
           return fail(`Error: Refusing full overwrite of existing ${lines}-line file '${rel}'. Use edit_file for surgical changes.`);
         }
+      } else if (!exists && !isAppend) {
+        if (contentLines > 400 || contentBytes > 24576) {
+          return fail(`Error: Refusing new non-doc file exceeding 400 lines / 24KB (${contentLines} lines, ${contentBytes} bytes).`);
+        }
       }
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, args.content, 'utf8');
-      return ok(`OK: wrote ${rel} (${countLines(args.content)} lines, ${Buffer.byteLength(args.content, 'utf8')} bytes)`);
+      if (isAppend && exists) {
+        fs.appendFileSync(abs, args.content, 'utf8');
+      } else {
+        fs.writeFileSync(abs, args.content, 'utf8');
+      }
+      const finalBuf = fs.readFileSync(abs);
+      const finalText = finalBuf.toString('utf8');
+      const digest = sha256_8(finalBuf);
+      return ok(`OK: ${isAppend ? 'appended' : 'wrote'} ${rel} (${countLines(finalText)} lines, ${finalBuf.length} bytes, sha256=${digest})`);
     }
     if (name === 'edit_file') {
       let edits = args.edits;
@@ -124,9 +225,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         del += normOld.split('\n').length;
       }
       const total = countLines(current);
-      if (args.dryRun) return ok(`DRY-RUN: ${edits.length} edit(s) for ${rel} (+${add}/-${del} lines, total ${total} lines)`);
+      if (args.dryRun) return ok(`DRY-RUN: ${edits.length} edit(s) for${rel} (+${add}/-${del} lines, total ${total} lines)`);
       fs.writeFileSync(abs, eol === '\r\n' ? current.replace(/\n/g, '\r\n') : current, 'utf8');
-      return ok(`OK: applied ${edits.length} edit(s) to ${rel} (+${add}/-${del} lines, total ${total} lines)`);
+      return ok(`OK: applied ${edits.length} edit(s) to ${rel} (+${add}/-${del} lines, total${total} lines)`);
     }
     return fail(`Error: Unknown tool '${name}'`);
   } catch (err) {

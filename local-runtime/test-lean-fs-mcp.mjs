@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const serverScript = path.resolve('D:/Agent-Studio/_harness/lean-fs-mcp.mjs');
+const serverScript = fileURLToPath(new URL('./lean-fs-mcp.mjs', import.meta.url));
 
 function createClient(tmpDir, extraEnv = {}) {
   const proc = spawn(process.execPath, [serverScript, tmpDir], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...extraEnv } });
@@ -155,3 +156,26 @@ test('Issue #8 Layer-1: lean-fs-mcp allows read-only read_lines on tool_spill_*.
   const rdBad = await client.request('tools/call', { name: 'read_lines', arguments: { path: secretFile, startLine: 1, endLine: 5 } });
   assert.equal(rdBad.isError, true);
 });
+
+test('v0.5 P0: lean-fs-mcp caps read_lines to <=200 lines / <=10.5KB and emits symbol search hint on >32KB code files', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-fs-v05-'));
+  const client = createClient(tmpDir);
+  t.after(() => { client.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  client.notify('notifications/initialized');
+
+  const hugePy = Array.from({ length: 1200 }, (_, i) => `def func_${i + 1}(): return "${'x'.repeat(28)}_${i + 1}"`).join('\n');
+  assert.ok(Buffer.byteLength(hugePy, 'utf8') > 32768);
+  fs.writeFileSync(path.join(tmpDir, 'huge_module.py'), hugePy, 'utf8');
+
+  // Requesting 500 lines must clamp to <=200 lines and <=10.5KB, with total line count + symbol search hint
+  const r = await client.request('tools/call', { name: 'read_lines', arguments: { path: 'huge_module.py', startLine: 1, endLine: 500 } });
+  assert.equal(Boolean(r.isError), false);
+  const txt = r.content[0].text;
+  assert.ok(Buffer.byteLength(txt, 'utf8') <= 10752, `Expected <= 10752 B, got ${Buffer.byteLength(txt, 'utf8')}`);
+  assert.match(txt, /\bof 1200\b/);
+  assert.ok(!txt.includes('201: def func_201'), 'Must clamp at 200 lines');
+  assert.match(txt, /ctx_search|locate_symbol/);
+});
+

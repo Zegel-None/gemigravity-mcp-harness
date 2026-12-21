@@ -1,3 +1,4 @@
+import { extractAstSymbols, formatAstSkeleton, isSkeletonCodeFile } from './ast-skeleton.mjs';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -256,8 +257,20 @@ function openSqliteReadOnly(dbPath) {
   }
 }
 
-// Lightweight live parser for dirty/uncommitted JS/TS/Python files so edits 1ms ago have exact closed spans
+// Lexical-state-machine AST parser (immune to braces/defs inside strings, template literals, regexes, and docstrings)
 export function parseLiveSymbolsFromText(content, relPath) {
+  if (isSkeletonCodeFile(relPath)) {
+    return extractAstSymbols(content, relPath).symbols.map((s) => ({
+      name: s.name,
+      qualified_name: s.qualified_name,
+      kind: s.kind,
+      file_path: s.file_path,
+      start_line: s.start_line,
+      end_line: s.end_line,
+      signature: s.signature,
+      exported: Boolean(s.exported),
+    }));
+  }
   const ext = path.extname(relPath).toLowerCase();
   const lines = String(content || '').split(/\r?\n/);
   const symbols = [];
@@ -812,6 +825,88 @@ export function handleInspectSymbolAndCallers(roots, args = {}) {
   return enforce4Kb(prefixText + outlineBlock);
 }
 
+
+export function handleFileSkeleton(roots, args = {}) {
+  const rawPath = String(args.path || args.file || '').trim();
+  if (!rawPath) return 'Error: `path` is required for file_skeleton.';
+  const repoFilter = String(args.repo || '').trim().toLowerCase();
+  const maxBytes = Math.max(
+    480,
+    Math.min(
+      SAFE_TARGET_BYTES,
+      Number(args.max_bytes) || (Number(args.max_tokens) ? Math.floor(Number(args.max_tokens) * 4) : 2400),
+    ),
+  );
+
+  const repoInfos = roots.map((r) => ensureFreshIndex(r));
+  const searchInfos = repoFilter
+    ? repoInfos.filter((i) => i.name.toLowerCase().includes(repoFilter))
+    : repoInfos;
+  const activeInfos = searchInfos.length > 0 ? searchInfos : repoInfos;
+
+  let matchedInfo = null;
+  let resolvedFull = '';
+  let resolvedRel = normRel(rawPath);
+
+  if (path.isAbsolute(rawPath)) {
+    const absCand = path.resolve(rawPath);
+    const absLower = absCand.toLowerCase();
+    for (const info of activeInfos) {
+      const rLower = path.resolve(info.root).toLowerCase();
+      const rPrefix = rLower.endsWith(path.sep) ? rLower : rLower + path.sep;
+      if ((absLower === rLower || absLower.startsWith(rPrefix)) && fs.existsSync(absCand) && fs.statSync(absCand).isFile()) {
+        matchedInfo = info;
+        resolvedFull = absCand;
+        resolvedRel = normRel(path.relative(info.root, absCand));
+        break;
+      }
+    }
+  }
+  if (!resolvedFull) {
+    for (const info of activeInfos) {
+      const cand = path.resolve(info.root, rawPath);
+      const rLower = path.resolve(info.root).toLowerCase();
+      const rPrefix = rLower.endsWith(path.sep) ? rLower : rLower + path.sep;
+      if (cand.toLowerCase().startsWith(rPrefix) && fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        matchedInfo = info;
+        resolvedFull = cand;
+        resolvedRel = normRel(path.relative(info.root, cand));
+        break;
+      }
+    }
+  }
+  if (!resolvedFull) {
+    return `Error: File "${rawPath}" not found inside configured roots (${activeInfos.map((i) => i.name).join(', ')}).`;
+  }
+
+  const content = fs.readFileSync(resolvedFull, 'utf8');
+  const centrality = new Map();
+  if (matchedInfo && matchedInfo.dbPath) {
+    const db = openSqliteReadOnly(matchedInfo.dbPath);
+    if (db) {
+      try {
+        const rows = db.prepare(
+          'SELECT s.name AS name, COUNT(e.source_id) AS deg FROM symbols s LEFT JOIN edges e ON e.target_id = s.id WHERE s.file_path = ? GROUP BY s.name'
+        ).all(resolvedRel);
+        for (const r of rows) {
+          if (r && r.name) centrality.set(String(r.name), Number(r.deg) || 0);
+        }
+      } catch {
+      } finally {
+        try { db.close(); } catch {}
+      }
+    }
+  }
+
+  const tagPrefix = matchedInfo ? `[FRESH @ ${matchedInfo.name}:${matchedInfo.freshTag}]
+` : '';
+  const skel = formatAstSkeleton(content, resolvedRel, {
+    maxBytes: Math.max(420, maxBytes - Buffer.byteLength(tagPrefix, 'utf8')),
+    centralityBySymbol: centrality,
+  });
+  return enforce4Kb(tagPrefix + skel);
+}
+
 export function getToolDefinitions() {
   return [
     {
@@ -857,6 +952,22 @@ export function getToolDefinitions() {
         additionalProperties: false,
       },
     },
+    {
+      name: 'file_skeleton',
+      description: 'Extract a compact lexical-AST structural skeleton (symbols, closed Lstart-Lend spans, signatures, knapsack-packed within <2.4KB/<4KB budget) for large (>32KB) source files.',
+      annotations: READ_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative or in-root file path to slice into an AST skeleton.' },
+          repo: { type: 'string', description: 'Optional repo name filter.' },
+          max_tokens: { type: 'integer', minimum: 120, maximum: 980, description: 'Optional token budget target (default ~600 tokens / 2400B).' },
+          max_bytes: { type: 'integer', minimum: 480, maximum: 3920, description: 'Optional byte budget ceiling (default 2400B, max 3920B).' },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+    },
   ];
 }
 
@@ -866,6 +977,7 @@ export function dispatchRepoIntelTool(roots, name, rawArgs = {}) {
   if (name === 'codebase_map') text = handleCodebaseMap(roots, args);
   else if (name === 'locate_symbol') text = handleLocateSymbol(roots, args);
   else if (name === 'inspect_symbol_and_callers') text = handleInspectSymbolAndCallers(roots, args);
+  else if (name === 'file_skeleton') text = handleFileSkeleton(roots, args);
   else throw new Error(`Unknown tool: ${name}`);
   return enforce4Kb(text);
 }

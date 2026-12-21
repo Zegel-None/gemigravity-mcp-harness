@@ -128,7 +128,21 @@ pwsh -NoProfile -File local-runtime/start-worker-edge.ps1 -WatchMinimize
 - 正常点击右上角最小化（`—`）即可后台无打扰运行且 **不冻结 Chromium**；
 - 随时点击任务栏图标或 `Alt+Tab` 即可恢复窗口原位。
 
-### 5. 跨宿主 Skill 安装（Antigravity / DSH）
+### 5. v0.5.0 新能力：Streamable HTTP 原生远程 MCP（`:3008/mcp`）与油猴零信任自动确认（`v6.1.0`）
+```powershell
+# 查看/重启本地 5 个常驻服务（bridge17755 / slot1-17881 / edge-3006 / streamable-3008 / dashboard-3000）
+powershell -ExecutionPolicy Bypass -File local-runtime/harness-services.ps1 -Action status
+
+# 启动 Streamable HTTP MCP 隧道（local-only / tailscale-funnel / cloudflare）
+powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Provider local-only
+# 如已登录 Tailscale 并需在 gemini.google.com 挂载原生远程 MCP：
+# powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Provider tailscale-funnel
+```
+- **8KB/4KB Head+Tail Spill + 防盲读 + 防死循环 + AST 骨架切片**：由 [local-runtime/harness-stdio-shim.mjs](local-runtime/harness-stdio-shim.mjs)、[local-runtime/lean-fs-mcp.mjs](local-runtime/lean-fs-mcp.mjs) 与 [local-runtime/ast-skeleton.mjs](local-runtime/ast-skeleton.mjs) 本地 0-Token 强约束执行。
+- **零信任油猴自动确认（`v6.1.0`）**：安装 [local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js](local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js)（仅放行 Harness 白名单工具，一票否决 Gmail/Drive/Calendar/支付/发信/删除，支持 Shadow DOM 穿透与后台防冻结保活，`Alt+Shift+A` 一键暂停/恢复）。
+- **配套核心调度仓**：[antigravity-web-supervisor (v1.5.0+)](https://github.com/Zegel-None/antigravity-web-supervisor)。
+
+### 6. 跨宿主 Skill 安装（Antigravity / DSH）
 将 [skills/gemigravity-harness/SKILL.md](skills/gemigravity-harness/SKILL.md) 复制到对应宿主目录即可在任意新会话直接调用全套工作流：
 - **Antigravity**：`~/.gemini/config/skills/gemigravity-harness/SKILL.md`
 - **DeepSeek Harness (DSH)**：`~/.dsh/skills/gemigravity-harness/SKILL.md`

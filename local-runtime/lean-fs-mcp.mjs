@@ -1,3 +1,4 @@
+import { formatAstSkeleton, isSkeletonCodeFile } from './ast-skeleton.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,15 +7,31 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const allowedRoot = path.resolve(process.argv[2] || process.cwd());
-const rootLower = allowedRoot.toLowerCase();
-const rootPrefix = rootLower.endsWith(path.sep) ? rootLower : rootLower + path.sep;
+const extraRootsRaw = [
+  ...process.argv.slice(3).filter((a) => a && !a.startsWith('-')),
+  ...String(process.env.HARNESS_ALLOWED_ROOTS || '')
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter(Boolean),
+];
+const allowedRootsList = Array.from(new Set([allowedRoot, ...extraRootsRaw.map((r) => path.resolve(r))])).map((absRoot) => {
+  const lower = absRoot.toLowerCase();
+  return {
+    absRoot,
+    lower,
+    prefix: lower.endsWith(path.sep) ? lower : lower + path.sep,
+  };
+});
+const rootLower = allowedRootsList[0].lower;
+const rootPrefix = allowedRootsList[0].prefix;
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 const READ_ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const EMPTY_EDITS_ERR = "Error: 'edits' array missing or truncated (possible nested backtick/tag truncation). Keep each edit_file under 80 lines using exact schema: {\"path\": \"...\", \"edits\": [{\"oldText\": \"...\", \"newText\": \"...\"}]}";
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const DOC_EXT_RE = /\.(?:md|markdown|txt|rst|csv|tsv)$/i;
-const MAX_READ_LINES = 400;
-const MAX_READ_BYTES = 24576;
+const MAX_READ_LINES = Math.max(1, Number(process.env.HARNESS_MAX_READ_LINES || 200) || 200);
+const MAX_READ_BYTES = Math.max(512, Number(process.env.HARNESS_MAX_READ_BYTES || 10240) || 10240);
+const LARGE_FILE_HINT_BYTES = 32768;
 
 const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fail = (text) => ({ isError: true, content: [{ type: 'text', text }] });
@@ -30,24 +47,27 @@ function getSpillDirPrefix() {
 
 function resolveSafe(inputPath, { allowSpillRead = false } = {}) {
   if (typeof inputPath !== 'string' || !inputPath.trim()) throw new Error('Invalid path');
-  const segments = inputPath.replace(/\\/g, '/').split('/').filter(Boolean);
+  const normalizedInput = inputPath.replace(/\\/g, '/');
+  const segments = normalizedInput.split('/').filter(Boolean);
   for (const seg of segments) {
     if (WIN_RESERVED_RE.test(seg)) {
       throw new Error(`Windows reserved device name blocked: '${seg}' in '${inputPath}'`);
     }
   }
   const abs = path.resolve(allowedRoot, inputPath);
-  const absLower = abs.toLowerCase();
-  if (allowSpillRead && absLower !== rootLower && !absLower.startsWith(rootPrefix)) {
-    const spillPrefix = getSpillDirPrefix();
-    if (absLower.startsWith(spillPrefix) && SPILL_FILE_RE.test(path.basename(abs))) {
-      return { abs, rel: abs.replace(/\\/g, '/') };
+  const lower = abs.toLowerCase();
+  const matchedRoot = allowedRootsList.find((r) => lower === r.lower || lower.startsWith(r.prefix));
+  if (!matchedRoot) {
+    if (allowSpillRead) {
+      const spillPrefix = getSpillDirPrefix();
+      const baseName = path.basename(abs);
+      if (lower.startsWith(spillPrefix) && SPILL_FILE_RE.test(baseName)) {
+        return { abs, rel: inputPath.replace(/\\/g, '/') };
+      }
     }
-  }
-  if (absLower !== rootLower && !absLower.startsWith(rootPrefix)) {
     throw new Error(`Path escapes allowed root: '${inputPath}'`);
   }
-  const rel = path.relative(allowedRoot, abs) || '.';
+  const rel = path.relative(matchedRoot.absRoot, abs) || '.';
   for (const seg of rel.split(/[\\/]/).filter(Boolean)) {
     if (WIN_RESERVED_RE.test(seg)) {
       throw new Error(`Windows reserved device name blocked: '${seg}' in '${inputPath}'`);
@@ -96,7 +116,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
       name: 'read_lines',
-      description: 'Read a 1-based inclusive line slice of a text file (max 400 lines / 24KB per call) with line numbers.',
+      description: 'Read a 1-based inclusive line slice of a text file (max 200 lines / 10KB per call) with line numbers.',
       annotations: READ_ANNOTATIONS,
       inputSchema: {
         type: 'object',
@@ -104,6 +124,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           path: { type: 'string' },
           startLine: { type: 'integer', minimum: 1 },
           endLine: { type: 'integer', minimum: 1 },
+          skeletonOnly: { type: 'boolean' },
         },
         required: ['path'],
       },
@@ -146,6 +167,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (name === 'read_lines') {
       if (!fs.existsSync(abs)) return fail(`Error: File not found: '${rel}'`);
       const raw = fs.readFileSync(abs, 'utf8');
+      if (args.skeletonOnly === true && isSkeletonCodeFile(abs)) {
+        return ok(formatAstSkeleton(raw, rel, { maxBytes: 2400 }));
+      }
       const allLines = raw.length === 0 ? [] : raw.replace(/\r\n/g, '\n').split('\n');
       const total = allLines.length;
       const start = Math.max(1, Number.isFinite(Number(args.startLine)) ? Math.floor(Number(args.startLine)) : 1);
@@ -156,10 +180,23 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       let usedBytes = 0;
       let truncated = false;
       let actualEnd = start - 1;
+      const rawBytes = Buffer.byteLength(raw, 'utf8');
+      const isLargeFile = rawBytes > LARGE_FILE_HINT_BYTES;
+      const attachAutoSkeleton = isLargeFile && process.env.HARNESS_DISABLE_AST_SKELETON !== '1' && isSkeletonCodeFile(abs);
+      const reserveBytes = attachAutoSkeleton ? 1480 : (isLargeFile ? 240 : 0);
+      const effByteCap = Math.max(512, MAX_READ_BYTES - reserveBytes);
       for (let ln = start; ln <= end; ln++) {
         const formatted = `${ln}: ${allLines[ln - 1]}`;
         const b = Buffer.byteLength(formatted + '\n', 'utf8');
-        if (usedBytes + b > MAX_READ_BYTES && out.length > 0) {
+        if (usedBytes + b > effByteCap && out.length > 0) {
+          truncated = true;
+          break;
+        }
+        if (out.length === 0 && b > effByteCap) {
+          const clipped = Buffer.from(formatted, 'utf8').subarray(0, Math.max(64, effByteCap - 32)).toString('utf8');
+          out.push(`${clipped}...[line-truncated]`);
+          usedBytes = Buffer.byteLength(out[0], 'utf8');
+          actualEnd = ln;
           truncated = true;
           break;
         }
@@ -167,8 +204,20 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         usedBytes += b;
         actualEnd = ln;
       }
-      const header = `# ${rel} (lines ${total === 0 ? 0 : start}-${Math.max(0, actualEnd)} of ${total}${truncated ? ', truncated at 24KB' : ''})`;
-      return ok(out.length ? `${header}\n${out.join('\n')}` : header);
+      const capKbLabel = `${Math.max(1, Math.round(MAX_READ_BYTES / 1024))}KB`;
+      const wasSliced = truncated || actualEnd < total;
+      const header = `# ${rel} (lines ${total === 0 ? 0 : start}-${Math.max(0, actualEnd)} of ${total}${truncated ? `, truncated at ${capKbLabel}` : ''})`;
+      let largeHint = '';
+      if (isLargeFile && wasSliced) {
+        largeHint = `\n[Hint: Large file (${total} lines, ${rawBytes} bytes). Use file_skeleton / read_lines({path, skeletonOnly:true}) / ctx_search / locate_symbol / inspect_symbol_and_callers to pinpoint line numbers instead of sequential paging.]`;
+        if (attachAutoSkeleton) {
+          try {
+            const sk = formatAstSkeleton(raw, rel, { maxBytes: 1120, compactHeader: true });
+            if (sk) largeHint += `\n${sk}`;
+          } catch {}
+        }
+      }
+      return ok(out.length ? `${header}\n${out.join('\n')}${largeHint}` : `${header}${largeHint}`);
     }
     if (name === 'write_file') {
       if (typeof args.content !== 'string') return fail('Error: content must be a string.');

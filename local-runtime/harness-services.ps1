@@ -1,20 +1,26 @@
 <#
 .SYNOPSIS
   Detached Windows background service manager for Gemigravity MCP Harness.
-  Manages 4 local background daemons (bridge :17755, slot1 :17881, edge :3006, dashboard :3000)
+  Manages 5 local background daemons (bridge :17755, slot1 :17881, edge :3006, streamable :3008, dashboard :3000)
   outside any IDE/Agent terminal so they never block chat turns or die on session close.
 .EXAMPLE
-  pwsh -NoProfile -File D:\Agent-Studio\_harness\harness-services.ps1 start
-  pwsh -NoProfile -File D:\Agent-Studio\_harness\harness-services.ps1 status
-  pwsh -NoProfile -File D:\Agent-Studio\_harness\harness-services.ps1 stop
+  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 start
+  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 status
+  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 stop
 #>
 param(
   [ValidateSet('start', 'stop', 'restart', 'status')]
   [string]$Action = 'status',
-  [string[]]$Services = @('bridge17755', 'slot1-17881', 'edge-3006', 'dashboard-3000')
+  [string[]]$Services = @('bridge17755', 'slot1-17881', 'edge-3006', 'streamable-3008', 'dashboard-3000')
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Ensure System.Net.Http is loaded on Windows PowerShell 5.1 (.NET Framework 4.x)
+try {
+  Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+} catch {}
+
 $HarnessRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogDir = Join-Path $HarnessRoot 'logs'
 $PidFile = Join-Path $HarnessRoot 'services.pid.json'
@@ -32,6 +38,7 @@ $ServiceDefs = [ordered]@{
   'bridge17755' = @{
     Port = 17755
     HealthUrl = 'http://127.0.0.1:17755/atp/health'
+    FallbackHealthUrl = 'http://127.0.0.1:17755/supervisor/health'
     FilePath = $PwshExe
     ArgumentList = @('-NoProfile', '-WindowStyle', 'Hidden', '-File', (Join-Path $HarnessRoot 'start-bridge17755.ps1'))
     WorkingDirectory = $HarnessRoot
@@ -48,6 +55,13 @@ $ServiceDefs = [ordered]@{
     HealthUrl = 'http://127.0.0.1:3006/healthz'
     FilePath = $PwshExe
     ArgumentList = @('-NoProfile', '-WindowStyle', 'Hidden', '-File', (Join-Path $HarnessRoot 'start-edge3006.ps1'))
+    WorkingDirectory = $HarnessRoot
+  }
+  'streamable-3008' = @{
+    Port = 3008
+    HealthUrl = 'http://127.0.0.1:3008/healthz'
+    FilePath = $NodeExe
+    ArgumentList = @((Join-Path $HarnessRoot 'streamable-mcp-hub.mjs'), '--port', '3008', '--host', '127.0.0.1')
     WorkingDirectory = $HarnessRoot
   }
   'dashboard-3000' = @{
@@ -76,13 +90,56 @@ function Save-PidMap($map) {
   [System.IO.File]::WriteAllText($PidFile, $json, [System.Text.UTF8Encoding]::new($false))
 }
 
-function Test-Health($url) {
+function Test-LoopbackUrl([string]$url) {
+  if (-not $url) { return $false }
+  # Path 1: HttpWebRequest with explicit $req.Proxy = $null (works natively in both PS 5.1 & PS 7, 100% bypasses Clash 127.0.0.1:7897)
   try {
-    $r = Invoke-WebRequest -Uri $url -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
-    return ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300)
+    $req = [System.Net.WebRequest]::Create($url)
+    $req.Method = 'GET'
+    $req.Proxy = $null
+    $req.Timeout = 2000
+    if ($req -is [System.Net.HttpWebRequest]) {
+      $req.ReadWriteTimeout = 2000
+      $req.KeepAlive = $false
+    }
+    $resp = $req.GetResponse()
+    try {
+      $code = [int]$resp.StatusCode
+      return ($code -ge 200 -and $code -lt 300)
+    } finally {
+      $resp.Close()
+      $resp.Dispose()
+    }
+  } catch [System.Net.WebException] {
+    if ($_.Exception.Response) {
+      try { $_.Exception.Response.Close() } catch {}
+    }
+  } catch {}
+
+  # Path 2: HttpClient fallback (System.Net.Http explicitly loaded above)
+  try {
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.UseProxy = $false
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(2)
+    try {
+      $resp2 = $client.GetAsync($url).GetAwaiter().GetResult()
+      return ([int]$resp2.StatusCode -ge 200 -and [int]$resp2.StatusCode -lt 300)
+    } finally {
+      $client.Dispose()
+      $handler.Dispose()
+    }
   } catch {
     return $false
   }
+}
+
+function Test-ServiceHealth($def) {
+  if (Test-LoopbackUrl $def.HealthUrl) { return $true }
+  if ($def.ContainsKey('FallbackHealthUrl') -and $def.FallbackHealthUrl) {
+    return (Test-LoopbackUrl $def.FallbackHealthUrl)
+  }
+  return $false
 }
 
 function Get-ListeningPid($port) {
@@ -112,7 +169,7 @@ function Stop-OneService($name, $pidMap) {
 
 function Start-OneService($name, $pidMap) {
   $def = $ServiceDefs[$name]
-  if (Test-Health $def.HealthUrl) {
+  if (Test-ServiceHealth $def) {
     $lp = Get-ListeningPid $def.Port
     if ($lp) { $pidMap[$name] = $lp }
     return
@@ -135,7 +192,11 @@ function Start-OneService($name, $pidMap) {
 }
 
 $pidMap = Read-PidMap
-$targets = $Services | Where-Object { $ServiceDefs.Contains($_) }
+# Accept legacy alias 'streamable-hub-3008' transparently and map to canonical 'streamable-3008'
+$normalizedServices = foreach ($svc in $Services) {
+  if ($svc -eq 'streamable-hub-3008') { 'streamable-3008' } else { $svc }
+}
+$targets = $normalizedServices | Select-Object -Unique | Where-Object { $ServiceDefs.Contains($_) }
 
 if ($Action -eq 'stop' -or $Action -eq 'restart') {
   foreach ($s in $targets) { Stop-OneService $s $pidMap }
@@ -150,7 +211,7 @@ if ($Action -eq 'start' -or $Action -eq 'restart') {
   for ($i = 0; $i -lt 16; $i++) {
     $allUp = $true
     foreach ($s in $targets) {
-      if (-not (Test-Health $ServiceDefs[$s].HealthUrl)) { $allUp = $false; break }
+      if (-not (Test-ServiceHealth $ServiceDefs[$s])) { $allUp = $false; break }
     }
     if ($allUp) { break }
     Start-Sleep -Milliseconds 500
@@ -159,7 +220,7 @@ if ($Action -eq 'start' -or $Action -eq 'restart') {
 
 $rows = foreach ($s in $targets) {
   $def = $ServiceDefs[$s]
-  $healthy = Test-Health $def.HealthUrl
+  $healthy = Test-ServiceHealth $def
   $listenPid = Get-ListeningPid $def.Port
   if ($listenPid) { $pidMap[$s] = $listenPid }
   [PSCustomObject]@{

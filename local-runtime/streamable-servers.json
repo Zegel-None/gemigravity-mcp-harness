@@ -1,0 +1,47 @@
+{
+  "version": "0.5.1",
+  "serviceName": "streamable-3008",
+  "description": "Core MCP tool servers bridged behind streamable-mcp-hub.mjs (:3008) with automatic harness-stdio-shim.mjs 8KB/4KB head+tail spill and loop guards. Built-in lean-fs (read_lines, edit_file, write_file) is always mounted first.",
+  "servers": [
+    {
+      "name": "ctx",
+      "optional": true,
+      "command": "node",
+      "args": [
+        "${HARNESS_DIR}/node_modules/context-mode/cli.mjs",
+        "server",
+        "--agent",
+        "codex"
+      ],
+      "cwd": "${STUDIO_ROOT}/antigravity-web-supervisor",
+      "tools": [
+        "ctx_execute",
+        "ctx_search"
+      ],
+      "env": {
+        "CONTEXT_MODE_DATA_DIR": "${HARNESS_DIR}/data/streamable-3008",
+        "HARNESS_IGNORE_DIRS": "node_modules,.git,.venv,__pycache__,dist,build,.archify",
+        "HARNESS_SPILL_DIR": "${HARNESS_DIR}/artifacts"
+      }
+    },
+    {
+      "name": "repo-intel",
+      "optional": true,
+      "command": "node",
+      "args": [
+        "${HARNESS_DIR}/repo-intel-mcp.mjs"
+      ],
+      "cwd": "${STUDIO_ROOT}/antigravity-web-supervisor",
+      "tools": [
+        "codebase_map",
+        "locate_symbol",
+        "inspect_symbol_and_callers"
+      ],
+      "env": {
+        "REPO_INTEL_ROOTS": "${STUDIO_ROOT}/antigravity-web-supervisor,${STUDIO_ROOT}/gemigravity-mcp-harness",
+        "REPO_INTEL_MAP_PATH": "${HARNESS_DIR}/blackboard/REPO_MAP_LIVE.md",
+        "HARNESS_SPILL_DIR": "${HARNESS_DIR}/artifacts"
+      }
+    }
+  ]
+}

@@ -1,23 +1,84 @@
+import { buildFileSkeletonFromDisk, isSkeletonCodeFile } from './ast-skeleton.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const DEFAULT_MAX_OUTPUT_BYTES = 28672; // 28KB anti-freeze Layer-1 cap (Issue #8/#9)
+const V05_DEFAULT_GENERAL_CAP_BYTES = 8192;
+const V05_DEFAULT_EXEC_CAP_BYTES = 4096;
+
+const EXEC_TOOLS = new Set(['ctx_execute', 'run_shell', 'run_script', 'run_process']);
+const WRITE_MUTATION_TOOLS = new Set(['edit_file', 'write_file', 'edit_project_files']);
+const BLIND_READ_TOOLS = new Set(['read_lines', 'read_files']);
+const INDEX_SEARCH_TOOLS = new Set([
+  'ctx_search',
+  'locate_symbol',
+  'inspect_symbol_and_callers',
+  'codebase_map',
+  'file_skeleton',
+  'read_code_outline',
+  'search_project_texts',
+  'search_file_context',
+]);
+const BLIND_READ_EXEMPT_EXT_RE = /\.(?:md|markdown|json|txt|rst|csv|tsv)$/i;
+const SPILL_FILENAME_RE = /^tool_spill_[A-Za-z0-9_.-]+\.txt$/i;
+
 const DEFAULT_SPILL_DIR = process.platform === 'win32'
   ? 'D:/Agent-Studio/_harness/artifacts'
   : path.join(os.tmpdir(), 'harness-tool-spills');
 
+function parseExplicitNonNegInt(rawVal) {
+  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return null;
+  const n = Number(String(rawVal).trim());
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
+/**
+ * Output byte cap resolution priority (v0.5 Fix 1):
+ * 1. Explicit CLI flags (--max-output-bytes / --exec-max-output-bytes) win unconditionally.
+ * 2. Explicit v0.5 env vars (HARNESS_MAX_OUTPUT_BYTES / HARNESS_EXEC_MAX_OUTPUT_BYTES) set the ceiling
+ *    directly, allowing emergency rollback (e.g. HARNESS_MAX_OUTPUT_BYTES=28672).
+ * 3. Legacy v0.4 env var (HARNESS_MAX_TOOL_OUTPUT_BYTES, e.g. "28672" left in gateway-edge3006.json)
+ *    is CLAMPED by v0.5 hard ceilings (Math.min(legacy, 8192) general / Math.min(legacy, 4096) exec):
+ *    it may tighten caps below 8192/4096, but NEVER widens or overrides v0.5's 8KB/4KB bleed gate!
+ */
+export function resolveOutputCaps(env = process.env) {
+  const explicitGeneral = parseExplicitNonNegInt(env.HARNESS_MAX_OUTPUT_BYTES);
+  const explicitExec = parseExplicitNonNegInt(env.HARNESS_EXEC_MAX_OUTPUT_BYTES);
+  const legacyCap = parseExplicitNonNegInt(env.HARNESS_MAX_TOOL_OUTPUT_BYTES);
+
+  let maxOutputBytes = V05_DEFAULT_GENERAL_CAP_BYTES;
+  if (explicitGeneral !== null) {
+    maxOutputBytes = explicitGeneral;
+  } else if (legacyCap !== null) {
+    maxOutputBytes = Math.min(legacyCap, V05_DEFAULT_GENERAL_CAP_BYTES);
+  }
+
+  let execMaxOutputBytes = V05_DEFAULT_EXEC_CAP_BYTES;
+  if (explicitExec !== null) {
+    execMaxOutputBytes = explicitExec;
+  } else if (explicitGeneral !== null && explicitGeneral < V05_DEFAULT_EXEC_CAP_BYTES) {
+    execMaxOutputBytes = explicitGeneral;
+  } else if (legacyCap !== null) {
+    execMaxOutputBytes = Math.min(legacyCap, V05_DEFAULT_EXEC_CAP_BYTES);
+  }
+
+  return { maxOutputBytes, execMaxOutputBytes };
+}
+
 function parseArgs(argv) {
-  const envMax = process.env.HARNESS_MAX_TOOL_OUTPUT_BYTES;
-  const parsedEnvMax = envMax !== undefined && envMax !== '' ? Number(envMax) : DEFAULT_MAX_OUTPUT_BYTES;
+  const resolvedCaps = resolveOutputCaps(process.env);
   const opts = {
     serverName: 'mcp',
     telemetryPath: path.join(os.homedir(), 'mcp-superassistant', 'tool-telemetry.jsonl'),
     dedupMs: 5000,
-    maxOutputBytes: Number.isFinite(parsedEnvMax) && parsedEnvMax >= 0 ? Math.floor(parsedEnvMax) : DEFAULT_MAX_OUTPUT_BYTES,
+    maxOutputBytes: resolvedCaps.maxOutputBytes,
+    execMaxOutputBytes: resolvedCaps.execMaxOutputBytes,
+    cliMaxOutputBytes: null,
+    cliExecMaxOutputBytes: null,
     spillDir: (process.env.HARNESS_SPILL_DIR || DEFAULT_SPILL_DIR).trim(),
     childCmd: '',
     childArgs: [],
@@ -37,7 +98,16 @@ function parseArgs(argv) {
       opts.dedupMs = Math.max(0, Number(argv[++i]) || 0);
     } else if (a === '--max-output-bytes' && i + 1 < argv.length) {
       const v = Number(argv[++i]);
-      if (Number.isFinite(v) && v >= 0) opts.maxOutputBytes = Math.floor(v);
+      if (Number.isFinite(v) && v >= 0) {
+        opts.cliMaxOutputBytes = Math.floor(v);
+        opts.maxOutputBytes = Math.floor(v);
+      }
+    } else if (a === '--exec-max-output-bytes' && i + 1 < argv.length) {
+      const v = Number(argv[++i]);
+      if (Number.isFinite(v) && v >= 0) {
+        opts.cliExecMaxOutputBytes = Math.floor(v);
+        opts.execMaxOutputBytes = Math.floor(v);
+      }
     } else if (a === '--spill-dir' && i + 1 < argv.length) {
       opts.spillDir = argv[++i];
     }
@@ -79,33 +149,70 @@ function appendTelemetry(filePath, row) {
   }
 }
 
-const opts = parseArgs(process.argv.slice(2));
-if (!opts.childCmd) {
+const isMainModule = Boolean(
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+);
+
+let opts = parseArgs(isMainModule ? process.argv.slice(2) : []);
+if (isMainModule && !opts.childCmd) {
   process.stderr.write('Usage: node harness-stdio-shim.mjs [--server-name NAME] [--telemetry FILE] [--dedup-ms MS] -- <cmd> [args...]\n');
   process.exit(2);
 }
 
-const child = spawn(opts.childCmd, opts.childArgs, {
-  stdio: ['pipe', 'pipe', 'inherit'],
-  env: process.env,
-  windowsHide: true,
-});
+const candidateRoots = [];
+if (process.env.HARNESS_WORKSPACE_ROOT) {
+  candidateRoots.push(path.resolve(process.env.HARNESS_WORKSPACE_ROOT));
+}
+for (const arg of opts.childArgs) {
+  if (typeof arg === 'string' && arg && !arg.startsWith('-') && !/\.(?:m?js|cjs|py|ts)$/i.test(arg)) {
+    try {
+      const resolved = path.resolve(arg);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        candidateRoots.push(resolved);
+      }
+    } catch {
+      // ignore non-directory args
+    }
+  }
+}
+candidateRoots.push(process.cwd());
 
-child.on('exit', (code, signal) => {
-  process.exit(code ?? (signal ? 1 : 0));
-});
-child.on('error', (err) => {
-  process.stderr.write(`[harness-stdio-shim] child spawn error: ${err.message}\n`);
-  process.exit(1);
-});
+const child = isMainModule
+  ? spawn(opts.childCmd, opts.childArgs, {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: process.env,
+      windowsHide: true,
+    })
+  : null;
+
+if (child) {
+  child.on('exit', (code, signal) => {
+    process.exit(code ?? (signal ? 1 : 0));
+  });
+  child.on('error', (err) => {
+    process.stderr.write(`[harness-stdio-shim] child spawn error: ${err.message}\n`);
+    process.exit(1);
+  });
+}
 
 const writeOut = (msg) => {
   process.stdout.write(JSON.stringify(msg) + '\n');
 };
 
-const pendingById = new Map(); // idKey -> { reqId, tool, dedupKey, startedAt, argBytes, waiters: [reqId] }
+const pendingById = new Map(); // idKey -> { reqId, tool, dedupKey, execSig, startedAt, argBytes, waiters: [] }
 const inflightByKey = new Map(); // dedupKey -> idKey
 const recentCache = new Map(); // dedupKey -> { expiresAt, responseTemplate, isError, resultBytes }
+
+// v0.5 P0 deterministic 0-token local guards
+const blindReadStreakByFile = new Map(); // normalizedPath -> consecutiveCount
+let spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
+
+// v0.5 P1 tools/list 60s SWR cache + 1/50 ping noise sampling
+const TOOLS_LIST_SWR_MS = Math.max(0, Number(process.env.HARNESS_SHIM_TOOLS_CACHE_MS || 60_000));
+let cachedToolsListResult = null;
+let cachedToolsListAt = 0;
+let pingCounter = 0;
 
 const SHELL_NUL_RE = /(^|[;&|\s])(&|\d*)>\s*nul(?=$|[;&|\s'"])/gi;
 const PY_SOFT_TIMEOUT_PRELUDE = [
@@ -153,8 +260,177 @@ function cleanupWindowsNulFile() {
   }
 }
 
+function resolveExistingFileForGuard(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const trimmed = rawPath.trim();
+  if (path.isAbsolute(trimmed)) {
+    try {
+      if (fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()) return path.resolve(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  for (const root of candidateRoots) {
+    try {
+      const cand = path.resolve(root, trimmed);
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function isSpillFilePath(filePath) {
+  const base = path.basename(filePath);
+  if (SPILL_FILENAME_RE.test(base)) return true;
+  const normFile = path.resolve(filePath).toLowerCase();
+  const spillResolved = path.resolve(opts.spillDir || DEFAULT_SPILL_DIR).toLowerCase();
+  const spillPrefix = spillResolved.endsWith(path.sep) ? spillResolved : spillResolved + path.sep;
+  return normFile.startsWith(spillPrefix) && SPILL_FILENAME_RE.test(base);
+}
+
+function countFileLinesFast(filePath) {
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (buf.length === 0) return 0;
+    let newlines = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 10) newlines++;
+    }
+    return buf[buf.length - 1] === 10 ? newlines : newlines + 1;
+  } catch {
+    return 0;
+  }
+}
+
+function evaluateBlindReadGuard(tool, rawArgs) {
+  if (process.env.HARNESS_DISABLE_BLIND_READ_GUARD === '1') return null;
+  if (INDEX_SEARCH_TOOLS.has(tool) || (tool === 'read_lines' && rawArgs && rawArgs.skeletonOnly === true)) {
+    blindReadStreakByFile.clear();
+    return null;
+  }
+  if (!BLIND_READ_TOOLS.has(tool) || !rawArgs || typeof rawArgs !== 'object') return null;
+
+  const rawPaths = [];
+  if (typeof rawArgs.path === 'string') rawPaths.push(rawArgs.path);
+  if (Array.isArray(rawArgs.paths)) {
+    for (const p of rawArgs.paths) {
+      if (typeof p === 'string') rawPaths.push(p);
+    }
+  }
+
+  for (const rp of rawPaths) {
+    if (BLIND_READ_EXEMPT_EXT_RE.test(rp.trim())) continue;
+    const resolved = resolveExistingFileForGuard(rp);
+    if (!resolved) continue;
+    if (BLIND_READ_EXEMPT_EXT_RE.test(resolved) || isSpillFilePath(resolved)) continue;
+
+    const lineCount = countFileLinesFast(resolved);
+    if (lineCount <= 200) continue;
+
+    const fileKey = resolved.replace(/\\/g, '/').toLowerCase();
+    const nextCount = (blindReadStreakByFile.get(fileKey) || 0) + 1;
+    blindReadStreakByFile.set(fileKey, nextCount);
+
+    if (nextCount > 3) {
+      const displayPath = rp.replace(/\\/g, '/');
+      let inlineSkeleton = '';
+      if (process.env.HARNESS_DISABLE_AST_SKELETON !== '1' && isSkeletonCodeFile(resolved)) {
+        try {
+          const sk = buildFileSkeletonFromDisk(resolved, displayPath, { maxBytes: 1400, compactHeader: true });
+          if (sk) inlineSkeleton = '\n\n' + sk;
+        } catch {}
+      }
+      return (
+        `[HARNESS_GUARD:BLIND_READ_BLOCKED] Blocked consecutive unindexed ${tool} #${nextCount} on '${displayPath}' ` +
+        `(${lineCount} lines > 200-line threshold).\n` +
+        `Stop sequential paging! Call one search/index tool first (` +
+        `ctx_search, file_skeleton, locate_symbol, inspect_symbol_and_callers, codebase_map, or read_code_outline) ` +
+        `to locate exact symbol lines; calling any search/index tool automatically resets this guard.` +
+        inlineSkeleton
+      );
+    }
+  }
+  return null;
+}
+
+function extractKeyErrorAnchors(lines, tailCount = 60) {
+  const slice = lines.slice(-tailCount).join('\n');
+  const anchors = [];
+  const seen = new Set();
+  const pushAnchor = (val) => {
+    const clean = String(val || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    anchors.push(clean);
+  };
+
+  // 1) Python: File "...", line N
+  const pyRe = /File "([^"\r\n]+)", line (\d+)/g;
+  let m;
+  while ((m = pyRe.exec(slice)) !== null && anchors.length < 6) {
+    pushAnchor(`${m[1]}:${m[2]}`);
+  }
+  // 2) JS/TS stack: (path:line:col) or at path:line:col
+  const jsRe = /(?:\(|at\s+)([A-Za-z]:[\\/][^\s():]+|[A-Za-z0-9_./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|ps1)):(\d+)(?::(\d+))?\)?/g;
+  while ((m = jsRe.exec(slice)) !== null && anchors.length < 6) {
+    pushAnchor(`${m[1]}:${m[2]}${m[3] ? ':' + m[3] : ''}`);
+  }
+  // 3) Generic compiler/grep: path:line:
+  const genRe = /(?:^|\s)([A-Za-z]:[\\/][^\s:]+|[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8}):(\d+):/gm;
+  while ((m = genRe.exec(slice)) !== null && anchors.length < 6) {
+    pushAnchor(`${m[1]}:${m[2]}`);
+  }
+  return anchors;
+}
+
+function isExecutionOutcomeError(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  if (msg.error) return true;
+  const res = msg.result;
+  if (!res || typeof res !== 'object') return false;
+  if (res.isError === true) return true;
+  const text = extractTextPreview(res, 4096).trim();
+  if (!text) return false;
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text);
+      for (const k of ['status', 'exitCode', 'exit_code', 'returncode', 'code']) {
+        if (typeof parsed[k] === 'number' && parsed[k] !== 0) return true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (/(?:^|\n)(?:exit[ _]?code|returncode|status)\s*[:=]\s*[1-9]\d*/i.test(text)) return true;
+  return false;
+}
+
+function getLimitBytesForTool(toolName) {
+  if (EXEC_TOOLS.has(toolName)) {
+    if (opts.cliExecMaxOutputBytes !== null) return opts.cliExecMaxOutputBytes;
+    if (opts.cliMaxOutputBytes !== null) return opts.cliMaxOutputBytes;
+    return opts.execMaxOutputBytes;
+  }
+  if (opts.cliMaxOutputBytes !== null) return opts.cliMaxOutputBytes;
+  return opts.maxOutputBytes;
+}
+
+function utf8Prefix(str, maxBytes) {
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  return Buffer.from(str, 'utf8').subarray(0, Math.max(32, maxBytes)).toString('utf8');
+}
+
+function utf8Suffix(str, maxBytes) {
+  const buf = Buffer.from(str, 'utf8');
+  if (buf.length <= maxBytes) return str;
+  return buf.subarray(Math.max(0, buf.length - Math.max(32, maxBytes))).toString('utf8');
+}
+
 function spillOversizedToolResult(msg, toolName) {
-  if (!opts.maxOutputBytes || opts.maxOutputBytes <= 0) return null;
+  const limitBytes = getLimitBytesForTool(toolName);
+  if (!limitBytes || limitBytes <= 0) return null;
   if (!msg || typeof msg !== 'object' || !msg.result || typeof msg.result !== 'object') return null;
   const res = msg.result;
   let fullText = '';
@@ -179,7 +455,7 @@ function spillOversizedToolResult(msg, toolName) {
   }
 
   const origBytes = Buffer.byteLength(fullText, 'utf8');
-  if (origBytes <= opts.maxOutputBytes) return null;
+  if (origBytes <= limitBytes) return null;
 
   const sha8 = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex').slice(0, 8);
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
@@ -195,30 +471,97 @@ function spillOversizedToolResult(msg, toolName) {
     spillPath = path.join(spillDir, `tool_spill_${ts}_${sha8}.txt`);
     fs.writeFileSync(spillPath, fullText, 'utf8');
   }
-  const spillNorm = spillPath.replace(/\\/g, '/');
-  const totalLines = fullText.length === 0 ? 0 : fullText.split(/\r?\n/).length;
-  const headBudget = Math.max(512, Math.min(6000, Math.floor(opts.maxOutputBytes * 0.25)));
-  const tailBudget = Math.max(384, Math.min(3000, Math.floor(opts.maxOutputBytes * 0.14)));
-  const headSlice = fullText.slice(0, headBudget);
-  const tailSlice = fullText.length > headBudget + tailBudget ? fullText.slice(-tailBudget) : '';
-  const omittedChars = Math.max(0, fullText.length - headSlice.length - tailSlice.length);
-  const summary = [
-    '[HARNESS_OUTPUT_SPILLED · Layer-1 Anti-Freeze Circuit Breaker]',
-    `Tool: ${toolName} | Original: ${origBytes} bytes (${totalLines} lines) > cap ${opts.maxOutputBytes} bytes`,
-    `Full output saved to: ${spillNorm} (sha256=${sha8})`,
-    `Next step: Read slices via read_lines({path: '${spillNorm}', startLine: 1, endLine: 200}) or search via ctx_execute/rg.`,
-    `--- HEAD (${headSlice.length} chars) ---`,
-    headSlice,
-    omittedChars > 0 ? `\n... [${omittedChars} chars omitted; full text in ${spillNorm}] ...\n` : '',
-    tailSlice ? `--- TAIL (${tailSlice.length} chars) ---\n${tailSlice}` : '',
-  ].filter(Boolean).join('\n');
+  const spillNorm = path.resolve(spillPath).replace(/\\/g, '/');
+  const lines = fullText.length === 0 ? [''] : fullText.replace(/\r\n/g, '\n').split('\n');
+  const totalLines = lines.length;
+
+  // Reserve 640 B footer/header metadata budget; split body 35% HEAD + 65% TAIL on complete lines
+  const bodyBudget = Math.max(640, limitBytes - 640);
+  const headBudget = Math.floor(bodyBudget * 0.35);
+  const tailBudget = bodyBudget - headBudget;
+
+  const headLines = [];
+  let headBytes = 0;
+  let headEndLine = 0;
+  for (let i = 0; i < totalLines; i++) {
+    const lnBytes = Buffer.byteLength(lines[i], 'utf8') + (headLines.length > 0 ? 1 : 0);
+    if (headBytes + lnBytes <= headBudget) {
+      headLines.push(lines[i]);
+      headBytes += lnBytes;
+      headEndLine = i + 1;
+    } else {
+      if (headLines.length === 0) {
+        headLines.push(utf8Prefix(lines[i], Math.max(64, headBudget - 20)) + '...[cut]');
+        headBytes = Buffer.byteLength(headLines[0], 'utf8');
+        headEndLine = 1;
+      }
+      break;
+    }
+  }
+
+  const tailLines = [];
+  let tailBytes = 0;
+  let tailStartLine = totalLines + 1;
+  for (let j = totalLines - 1; j >= headEndLine; j--) {
+    const lnBytes = Buffer.byteLength(lines[j], 'utf8') + (tailLines.length > 0 ? 1 : 0);
+    if (tailBytes + lnBytes <= tailBudget) {
+      tailLines.unshift(lines[j]);
+      tailBytes += lnBytes;
+      tailStartLine = j + 1;
+    } else {
+      if (tailLines.length === 0) {
+        tailLines.unshift('...[cut]' + utf8Suffix(lines[j], Math.max(64, tailBudget - 20)));
+        tailBytes = Buffer.byteLength(tailLines[0], 'utf8');
+        tailStartLine = j + 1;
+      }
+      break;
+    }
+  }
+
+  const anchors = extractKeyErrorAnchors(lines, 60);
+  const suggestStart = Math.max(1, headEndLine + 1);
+  const suggestEnd = Math.min(totalLines, suggestStart + 199);
+
+  const buildSummaryText = (hLines, hEnd, tLines, tStart) => {
+    const omittedLines = Math.max(0, tStart - hEnd - 1);
+    const parts = [
+      `[HARNESS_OUTPUT_SPILLED] Tool=${toolName} | ${origBytes}B (${totalLines}L) > cap ${limitBytes}B | spillPath=${spillNorm} (sha256=${sha8})`,
+      `[KEY_ERROR_ANCHORS] ${anchors.length ? anchors.join(' | ') : 'none'}`,
+      `[HEAD lines 1..${Math.max(1, hEnd)}]`,
+      hLines.join('\n'),
+    ];
+    if (omittedLines > 0) {
+      parts.push(`... [${omittedLines} lines omitted; inspect via read_lines({path: '${spillNorm}', startLine: ${suggestStart}, endLine: ${suggestEnd}})] ...`);
+    }
+    if (tLines.length > 0) {
+      parts.push(`[TAIL lines ${tStart}..${totalLines}]`);
+      parts.push(tLines.join('\n'));
+    }
+    parts.push(`[SPILL_POINTER] read_lines({path: '${spillNorm}', startLine: ${Math.max(1, totalLines - 80)}, endLine: ${totalLines}})`);
+    return parts.join('\n');
+  };
+
+  let summary = buildSummaryText(headLines, headEndLine, tailLines, tailStartLine);
+  const hardCeiling = Math.max(limitBytes + 220, 1200);
+  while (Buffer.byteLength(summary, 'utf8') > hardCeiling && (headLines.length > 1 || tailLines.length > 2)) {
+    if (headLines.length > 2) {
+      headLines.pop();
+      headEndLine = Math.max(1, headEndLine - 1);
+    } else if (tailLines.length > 2) {
+      tailLines.shift();
+      tailStartLine = Math.min(totalLines, tailStartLine + 1);
+    } else {
+      break;
+    }
+    summary = buildSummaryText(headLines, headEndLine, tailLines, tailStartLine);
+  }
 
   if (Array.isArray(res.content)) {
     res.content = [...nonTextItems, { type: 'text', text: summary }];
   } else {
     msg.result = { content: [{ type: 'text', text: summary }] };
   }
-  return { origBytes, spillPath: spillNorm, totalLines, sha8 };
+  return { origBytes, limitBytes, spillPath: spillNorm, totalLines, sha8, anchors };
 }
 
 function appendSlashHintIfNeeded(msg) {
@@ -245,6 +588,9 @@ function pruneCache(now) {
   }
 }
 
+const pendingToolsListIds = new Set();
+
+if (isMainModule && child) {
 const inRl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 inRl.on('line', (line) => {
   const trimmed = line.trim();
@@ -257,11 +603,110 @@ inRl.on('line', (line) => {
     return;
   }
 
+  // P1 SSE Noise Reduction: answer ping locally and sample telemetry at 1/50
+  if (msg && msg.method === 'ping' && msg.id !== undefined && msg.id !== null) {
+    pingCounter += 1;
+    writeOut({ jsonrpc: '2.0', id: msg.id, result: {} });
+    if (pingCounter % 50 === 1) {
+      appendTelemetry(opts.telemetryPath, {
+        ts: new Date().toISOString(),
+        server: opts.serverName,
+        tool: '__ping_sampled__',
+        status: 'ok',
+        isError: false,
+        sampledCount: pingCounter,
+        durationMs: 0,
+      });
+    }
+    return;
+  }
+
+  // P1 tools/list 60s SWR cache
+  if (msg && msg.method === 'tools/list' && msg.id !== undefined && msg.id !== null && TOOLS_LIST_SWR_MS > 0) {
+    const now = Date.now();
+    if (cachedToolsListResult && now - cachedToolsListAt < TOOLS_LIST_SWR_MS) {
+      writeOut({ jsonrpc: '2.0', id: msg.id, result: cachedToolsListResult });
+      return;
+    }
+    pendingToolsListIds.add(JSON.stringify(msg.id));
+  }
+
   if (msg && msg.method === 'tools/call' && msg.id !== undefined && msg.id !== null) {
     const now = Date.now();
     pruneCache(now);
     const params = msg.params || {};
     const tool = String(params.name || 'unknown');
+    const rawArgs = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    const rawArgsStr = stableStringify(rawArgs);
+    const rawArgBytes = Buffer.byteLength(rawArgsStr, 'utf8');
+
+    // Guard 1: 0-Token Blind-Read Guard (<2ms deterministic local block)
+    const blindBlockMsg = evaluateBlindReadGuard(tool, rawArgs);
+    if (blindBlockMsg) {
+      const blockedReply = {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: blindBlockMsg }],
+        },
+      };
+      writeOut(blockedReply);
+      appendTelemetry(opts.telemetryPath, {
+        ts: new Date(now).toISOString(),
+        server: opts.serverName,
+        tool,
+        status: 'error',
+        isError: true,
+        guardBlocked: 'BLIND_READ_BLOCKED',
+        deduplicated: false,
+        durationMs: Math.max(0, Date.now() - now),
+        argBytes: rawArgBytes,
+        resultBytes: Buffer.byteLength(blindBlockMsg, 'utf8'),
+      });
+      return;
+    }
+
+    // Guard 2: 0-Token Spin-Loop Guard (<2ms deterministic local block on 3rd identical failing command)
+    let execSig = '';
+    if (EXEC_TOOLS.has(tool)) {
+      execSig = tool + ':' + crypto.createHash('sha256').update(rawArgsStr, 'utf8').digest('hex');
+      if (
+        process.env.HARNESS_DISABLE_SPIN_GUARD !== '1' &&
+        spinLoopState.sig === execSig &&
+        spinLoopState.count >= 2
+      ) {
+        spinLoopState.count += 1;
+        const anchorHint = spinLoopState.lastErrorAnchor
+          ? ` Last error anchor: ${spinLoopState.lastErrorAnchor}.`
+          : '';
+        const spinMsg =
+          `[HARNESS_GUARD:SPIN_LOOP_BLOCKED] Blocked identical failing ${tool} submission #${spinLoopState.count}.${anchorHint}\n` +
+          `Do NOT re-run the exact same failing command unchanged. Inspect the error traceback / anchor lines via read_lines and modify your code or command arguments before retrying.`;
+        writeOut({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: spinMsg }],
+          },
+        });
+        appendTelemetry(opts.telemetryPath, {
+          ts: new Date(now).toISOString(),
+          server: opts.serverName,
+          tool,
+          status: 'error',
+          isError: true,
+          guardBlocked: 'SPIN_LOOP_BLOCKED',
+          deduplicated: false,
+          durationMs: Math.max(0, Date.now() - now),
+          argBytes: rawArgBytes,
+          resultBytes: Buffer.byteLength(spinMsg, 'utf8'),
+        });
+        return;
+      }
+    }
+
     sanitizeToolCallParams(tool, params);
     const argsStr = stableStringify(params.arguments || {});
     const argBytes = Buffer.byteLength(argsStr, 'utf8');
@@ -299,6 +744,7 @@ inRl.on('line', (line) => {
       reqId: msg.id,
       tool,
       dedupKey,
+      execSig,
       startedAt: now,
       argBytes,
       waiters: [],
@@ -329,8 +775,20 @@ childRl.on('line', (line) => {
     return;
   }
 
+  if (msg && msg.method === 'notifications/tools/list_changed') {
+    cachedToolsListResult = null;
+    cachedToolsListAt = 0;
+  }
+
   if (msg && msg.id !== undefined && msg.id !== null) {
     const idKey = JSON.stringify(msg.id);
+    if (pendingToolsListIds.has(idKey)) {
+      pendingToolsListIds.delete(idKey);
+      if (msg.result && typeof msg.result === 'object') {
+        cachedToolsListResult = msg.result;
+        cachedToolsListAt = Date.now();
+      }
+    }
     const meta = pendingById.get(idKey);
     if (meta) {
       pendingById.delete(idKey);
@@ -341,13 +799,35 @@ childRl.on('line', (line) => {
       const durationMs = Math.max(0, now - meta.startedAt);
       const isRpcError = Boolean(msg.error);
       const isToolError = Boolean(msg.result && msg.result.isError === true);
-      const isError = isRpcError || isToolError;
+      const isExecFail = EXEC_TOOLS.has(meta.tool) && isExecutionOutcomeError(msg);
+      const isError = isRpcError || isToolError || isExecFail;
       const origLineBytes = Buffer.byteLength(trimmed, 'utf8');
       cleanupWindowsNulFile();
       const hinted = appendSlashHintIfNeeded(msg);
       const spillInfo = spillOversizedToolResult(msg, meta.tool);
       const outLine = (hinted || spillInfo) ? JSON.stringify(msg) : line;
       const resultBytes = (hinted || spillInfo) ? Buffer.byteLength(outLine, 'utf8') : origLineBytes;
+
+      if (WRITE_MUTATION_TOOLS.has(meta.tool) && !isError) {
+        spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
+      }
+
+      if (meta.execSig) {
+        if (isError) {
+          const previewLines = extractTextPreview(msg.result, 3000).replace(/\r\n/g, '\n').split('\n');
+          const anchors = spillInfo?.anchors?.length ? spillInfo.anchors : extractKeyErrorAnchors(previewLines, 40);
+          if (spinLoopState.sig === meta.execSig) {
+            spinLoopState.count += 1;
+          } else {
+            spinLoopState = { sig: meta.execSig, count: 1, lastErrorAnchor: '' };
+          }
+          if (anchors.length > 0) {
+            spinLoopState.lastErrorAnchor = anchors.join(' | ');
+          }
+        } else {
+          spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
+        }
+      }
 
       const row = {
         ts: new Date(now).toISOString(),
@@ -363,6 +843,7 @@ childRl.on('line', (line) => {
       if (spillInfo) {
         row.spilled = true;
         row.origResultBytes = spillInfo.origBytes;
+        row.spillLimitBytes = spillInfo.limitBytes;
         row.spillPath = spillInfo.spillPath;
       }
       if (isError) {
@@ -417,4 +898,5 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     }
     process.exit(0);
   });
+}
 }

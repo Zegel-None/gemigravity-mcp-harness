@@ -1,0 +1,1553 @@
+// ==UserScript==
+// @name         Gemini Native MCP Auto-Allow (Harness Scoped v6.1)
+// @namespace    https://agent-studio.local/gemigravity-harness
+// @version      6.1.0
+// @description  Deep fusion of allow-background-5.6.3 battle-tested mechanisms (Shadow DOM traversal, background tab visibility/rAF/WebLock anti-sleep, bilingual PHRASE_RE+TTL state machine, GM_addValueChangeListener cross-tab sync) with v6 Zero-Trust Harness MCP scope lock.
+// @author       Gemigravity MCP Harness v0.5
+// @match        https://gemini.google.com/*
+// @run-at       document-start
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
+// @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
+// ==/UserScript==
+
+(function (rootFactory) {
+  if (typeof module === 'object' && module && typeof module.exports === 'object') {
+    module.exports = rootFactory(typeof globalThis !== 'undefined' ? globalThis : {});
+  } else {
+    rootFactory(typeof window !== 'undefined' ? window : globalThis);
+  }
+})(function (globalRoot) {
+  'use strict';
+
+  const SCRIPT_VERSION = '6.1.0';
+  const STORAGE_KEY_PAUSED = 'harness_mcp_v6_paused';
+  const STORAGE_KEY_PREFER_ALWAYS = 'harness_mcp_v6_prefer_always_allow';
+  const STORAGE_KEY_BG_SPOOF = 'harness_mcp_v6_bg_visibility_keepalive';
+  const STORAGE_KEY_EXTRA_APPS = 'harness_mcp_v6_extra_allowed_apps';
+  const STORAGE_KEY_EXTRA_TOOLS = 'harness_mcp_v6_extra_allowed_tools';
+
+  const SCAN_INTERVAL_MS = 420;
+  const SIGNATURE_COOLDOWN_MS = 2600;
+  const PHRASE_TTL_MS = 18000;
+  const BG_RAF_TICK_MS = 50;
+  const AUDIT_RING_CAPACITY = 140;
+  const MAX_SHADOW_WALK_NODES = 6500;
+
+  // Bilingual "waiting for your confirmation" phrase state-machine regex (absorbed from allow-background-5.6.3)
+  const PHRASE_RE =
+    /正在等待(?:您的|你的)?确认|等待(?:您的|你的)?确认|需要(?:您的|你的)?确认|请确认是否(?:允许|运行|执行|继续)|请求(?:您的|你的)?(?:确认|许可|授权)|确认后(?:继续|执行|运行)|waiting\s+for\s+(?:your\s+)?confirmation|awaiting\s+(?:your\s+)?confirmation|needs?\s+your\s+(?:confirmation|approval|permission)|requires?\s+(?:your\s+)?confirmation|confirm\s+to\s+(?:run|continue|allow|execute)|review\s+and\s+(?:confirm|allow)|allow\s+gemini\s+to\s+(?:use|run|call)|允许\s*gemini\s*(?:使用|调用|运行)/i;
+
+  // Built-in positive allowlist for local Gemigravity / Agent-Studio Harness MCP apps & servers
+  const DEFAULT_ALLOWED_APP_TOKENS = [
+    'gemigravity',
+    'harness',
+    'streamable-mcp',
+    'streamable-3008',
+    'agent-studio',
+    'antigravity',
+    'web-supervisor',
+    'supervisor-rpc',
+    'lean-fs',
+    'lean_fs',
+    'repo-intel',
+    'repo_intel',
+    'context-mode',
+    'webcodex',
+  ];
+
+  // Built-in positive allowlist for local Gemigravity / Agent-Studio MCP tool names
+  const DEFAULT_ALLOWED_TOOL_NAMES = [
+    'read_lines',
+    'edit_file',
+    'write_file',
+    'ctx_execute',
+    'ctx_search',
+    'codebase_map',
+    'locate_symbol',
+    'inspect_symbol_and_callers',
+    'web_list_workers',
+    'web_inspect_worker',
+    'web_dispatch_task',
+    'web_intervene',
+    'web_supervise_turn',
+    'web_new_session',
+    'web_open_worker',
+    'web_build_instructions',
+    'web_download_media',
+    'web_delegate_goal',
+    'web_poll_goal',
+  ];
+
+  // Hard security veto list: first-party Google Workspace/consumer integrations & financial/destructive operations
+  const HARD_BLOCKED_PATTERNS = [
+    { id: 'google_gmail', re: /\bgmail\b|google\s*mail/i },
+    { id: 'google_workspace', re: /\bgoogle\s*workspace\b/i },
+    { id: 'google_drive', re: /\bgoogle\s*drive\b|\bdrive\s*files?\b|云端硬盘/i },
+    { id: 'google_docs_sheets_slides', re: /\bgoogle\s*(?:docs|sheets|slides|forms)\b|google\s*(?:文档|表格|幻灯片)/i },
+    { id: 'google_calendar', re: /\bgoogle\s*calendar\b|calendar\s*(?:event|invite)|google\s*日历|新建日程|删除日程/i },
+    { id: 'google_keep_tasks_contacts', re: /\bgoogle\s*(?:keep|tasks|contacts|photos|chat|meet)\b/i },
+    { id: 'youtube_maps_travel', re: /\byoutube\b|\bgoogle\s*(?:maps|flights|hotels|pay|wallet)\b/i },
+    { id: 'consumer_messaging', re: /\b(?:whatsapp|spotify|slack|discord|stripe|paypal)\b/i },
+    {
+      id: 'payment_or_checkout',
+      re: /\b(?:payment|pay\s+now|purchase|checkout|place\s+order|confirm\s+order|billing|charge\s+card|subscribe|transfer\s+funds)\b|付款|支付|立即购买|确认下单|结账|扣款|转账/i,
+    },
+    {
+      id: 'email_send_or_mutate',
+      re: /\b(?:send\s+(?:an?\s+)?email|reply\s+to\s+email|forward\s+email|delete\s+email|archive\s+email|trash\s+email)\b|发送邮件|回复邮件|转发邮件|删除邮件/i,
+    },
+    {
+      id: 'destructive_account_or_chat_delete',
+      re: /\b(?:delete\s+(?:this\s+)?chat|delete\s+conversation|delete\s+activity|permanently\s+delete|empty\s+trash|remove\s+account|revoke\s+access|unlink\s+account)\b|删除对话|删除聊天|永久删除|清空回收站|移除账号/i,
+    },
+  ];
+
+  // Edge Supervisor Extension v0.5 DOM boundary — NEVER touch extension-owned controls
+  const EDGE_EXTENSION_SELECTOR =
+    '#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, .function-results-panel, .execute-button, .insert-result-button, #harness-mcp-v6-badge';
+
+  const COMPOSER_SURFACE_SELECTOR =
+    'rich-textarea, .input-area-container, [contenteditable="true"], form.input-area';
+
+  const INTERACTIVE_TAG_SET = new Set([
+    'BUTTON',
+    'MD-FILLED-BUTTON',
+    'MD-TONAL-BUTTON',
+    'MD-OUTLINED-BUTTON',
+    'MD-TEXT-BUTTON',
+    'MAT-BUTTON-TOGGLE',
+  ]);
+
+  const SKIP_TEXT_TAG_SET = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG']);
+
+  // Confirm button exact matchers (ordered by safety preference: single-call allow > generic allow > always allow)
+  const ALLOW_ONCE_LABEL_RE =
+    /^(?:allow\s+once|allow\s+this\s+time|run\s+once|approve\s+once|仅允许一次|允许一次|仅本次允许|本次允许)$/i;
+  const ALLOW_GENERIC_LABEL_RE =
+    /^(?:allow|approve|run\s+tool|confirm|continue|允许|批准|运行工具|确认)$/i;
+  const ALLOW_ALWAYS_LABEL_RE =
+    /^(?:always\s+allow|allow\s+always|always\s+approve|始终允许|总是允许)$/i;
+
+  // Reject / Cancel sibling button matcher — required to prove container is an actual consent card
+  const REJECT_SIBLING_LABEL_RE =
+    /^(?:cancel|deny|decline|don['’]t\s+allow|do\s+not\s+allow|reject|block|not\s+now|no|取消|拒绝|不允许|暂不|阻止)$/i;
+
+  // Contextual cue proving the dialog/card is an MCP / tool execution prompt (not a random modal)
+  const MCP_CONTEXT_CUE_RE =
+    /\b(?:mcp|tool|server|extension|connected\s+app|connector|function|action|permission|wants\s+to\s+(?:use|call|run)|allow\s+gemini\s+to)\b|工具|扩展|连接的应用|服务器|调用|请求运行|允许\s*Gemini/i;
+
+  function normalizeSpace(val) {
+    return String(val || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function escapeRegex(lit) {
+    return String(lit).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function parseCsvList(raw) {
+    if (!raw) return [];
+    if (Array.isArray(raw)) {
+      return raw.map((x) => normalizeSpace(x).toLowerCase()).filter(Boolean);
+    }
+    return String(raw)
+      .split(/[,;\n]+/)
+      .map((x) => normalizeSpace(x).toLowerCase())
+      .filter(Boolean);
+  }
+
+  /**
+   * Mechanism 1A: Shadow-DOM-piercing parent lookup (`parentElement` -> `getRootNode().host`).
+   */
+  function getParentAcrossShadow(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    if (node.parentNode && node.parentNode.host) return node.parentNode.host;
+    if (typeof node.getRootNode === 'function') {
+      try {
+        const root = node.getRootNode();
+        if (root && root !== node && root.host) return root.host;
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Mechanism 1B: Shadow-DOM-piercing `.closest(selector)`.
+   */
+  function closestAcrossShadow(node, selector) {
+    let cur = node;
+    let hops = 0;
+    while (cur && hops < 32) {
+      if (typeof cur.matches === 'function') {
+        try {
+          if (cur.matches(selector)) return cur;
+        } catch {
+          // ignore selector mismatch on custom mock nodes
+        }
+      }
+      if (typeof cur.closest === 'function') {
+        try {
+          const hit = cur.closest(selector);
+          if (hit) return hit;
+        } catch {
+          // ignore
+        }
+      }
+      // Jump out of current shadow tree to its host element
+      if (typeof cur.getRootNode === 'function') {
+        try {
+          const root = cur.getRootNode();
+          if (root && root.host && root.host !== cur) {
+            cur = root.host;
+            hops++;
+            continue;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      cur = getParentAcrossShadow(cur);
+      hops++;
+    }
+    return null;
+  }
+
+  function isDescendantAcrossShadow(node, ancestor) {
+    if (!node || !ancestor) return false;
+    let cur = node;
+    let depth = 0;
+    while (cur && depth < 40) {
+      if (cur === ancestor) return true;
+      cur = getParentAcrossShadow(cur);
+      depth++;
+    }
+    return false;
+  }
+
+  /**
+   * Mechanism 1C: Deep text extraction penetrating nested open `shadowRoot` trees.
+   */
+  function extractDeepText(rootNode, maxChars = 3600) {
+    if (!rootNode) return '';
+    const chunks = [];
+    let totalLen = 0;
+    const visited = new Set();
+
+    function walk(node) {
+      if (!node || totalLen >= maxChars || visited.has(node)) return;
+      visited.add(node);
+
+      const nodeType = node.nodeType;
+      if (nodeType === 3) {
+        // TEXT_NODE
+        const txt = node.nodeValue;
+        if (txt) {
+          chunks.push(txt);
+          totalLen += txt.length;
+        }
+        return;
+      }
+
+      if (nodeType === 1) {
+        // ELEMENT_NODE
+        const tag = String(node.tagName || '').toUpperCase();
+        if (SKIP_TEXT_TAG_SET.has(tag)) return;
+        if (typeof node.matches === 'function') {
+          try {
+            if (node.matches(EDGE_EXTENSION_SELECTOR)) return;
+          } catch {
+            // ignore
+          }
+        }
+        // Skip purely decorative Material ligature icon text (e.g. "check", "close", "extension")
+        if (
+          tag === 'MAT-ICON' ||
+          (node.getAttribute &&
+            node.getAttribute('aria-hidden') === 'true' &&
+            /\b(?:mat-icon|google-symbols|material-icons|material-symbols-outlined)\b/i.test(
+              String(node.className || '')
+            ))
+        ) {
+          return;
+        }
+      }
+
+      if (node.shadowRoot) {
+        walk(node.shadowRoot);
+      }
+
+      const children = node.childNodes;
+      if (children && typeof children.length === 'number') {
+        for (let i = 0; i < children.length && totalLen < maxChars; i++) {
+          walk(children[i]);
+        }
+      } else if (typeof node.textContent === 'string' && !node.shadowRoot) {
+        chunks.push(node.textContent);
+        totalLen += node.textContent.length;
+      }
+    }
+
+    walk(rootNode);
+    return normalizeSpace(chunks.join(' ')).slice(0, maxChars);
+  }
+
+  /**
+   * Mechanism 1D: Deep interactive element & ShadowRoot collector across light DOM + nested open `shadowRoot`s.
+   */
+  function collectDeepInteractiveElements(rootNode, options = {}) {
+    const maxNodes = options.maxNodes || MAX_SHADOW_WALK_NODES;
+    const onShadowRoot = typeof options.onShadowRoot === 'function' ? options.onShadowRoot : null;
+    const buttons = [];
+    const shadowRoots = [];
+    const phraseHits = [];
+    const visited = new Set();
+    let inspected = 0;
+
+    function visit(node) {
+      if (!node || inspected >= maxNodes || visited.has(node)) return;
+      visited.add(node);
+      inspected++;
+
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || '').toUpperCase();
+        if (SKIP_TEXT_TAG_SET.has(tag)) return;
+        if (typeof node.matches === 'function') {
+          try {
+            if (node.matches(EDGE_EXTENSION_SELECTOR)) return;
+          } catch {
+            // ignore
+          }
+        }
+
+        const role = String((node.getAttribute && node.getAttribute('role')) || '').toLowerCase();
+        if (INTERACTIVE_TAG_SET.has(tag) || role === 'button') {
+          // If a custom Material wrapper (<md-filled-button>) has an inner <button> in its shadowRoot,
+          // both will be visited; shadow <button> will be preferred if actionable, or host if inner is absent.
+          buttons.push(node);
+        }
+
+        if (node.shadowRoot) {
+          shadowRoots.push(node.shadowRoot);
+          if (onShadowRoot) onShadowRoot(node.shadowRoot, node);
+          visit(node.shadowRoot);
+        }
+      } else if (node.nodeType === 3) {
+        const raw = node.nodeValue;
+        if (raw && raw.length >= 6 && raw.length <= 600) {
+          const m = PHRASE_RE.exec(raw);
+          if (m) {
+            phraseHits.push({ phrase: normalizeSpace(m[0]), node });
+          }
+        }
+      }
+
+      const kids = node.childNodes || node.children;
+      if (kids && typeof kids.length === 'number') {
+        for (let i = 0; i < kids.length && inspected < maxNodes; i++) {
+          visit(kids[i]);
+        }
+      }
+    }
+
+    visit(rootNode);
+    return { buttons, shadowRoots, phraseHits, inspected };
+  }
+
+  /**
+   * Mechanism 3: Bilingual Confirmation Phrase State Machine (`PHRASE_RE` + `PHRASE_TTL_MS`).
+   */
+  function createPhraseGateState(ttlMs = PHRASE_TTL_MS) {
+    const effectiveTtl = Math.max(1000, Number(ttlMs) || PHRASE_TTL_MS);
+    let lastSeenAt = 0;
+    let armedUntil = 0;
+    let lastPhrase = '';
+    let hitCount = 0;
+
+    return {
+      observeText(text, now = Date.now()) {
+        const m = PHRASE_RE.exec(String(text || ''));
+        if (!m) return false;
+        lastSeenAt = now;
+        armedUntil = now + effectiveTtl;
+        lastPhrase = normalizeSpace(m[0]);
+        hitCount += 1;
+        return true;
+      },
+      isArmed(now = Date.now()) {
+        return armedUntil > 0 && now <= armedUntil;
+      },
+      getSnapshot(now = Date.now()) {
+        const armed = armedUntil > 0 && now <= armedUntil;
+        return {
+          armed,
+          lastSeenAt,
+          armedUntil,
+          remainingMs: armed ? Math.max(0, armedUntil - now) : 0,
+          lastPhrase,
+          hitCount,
+        };
+      },
+      reset() {
+        lastSeenAt = 0;
+        armedUntil = 0;
+        lastPhrase = '';
+      },
+    };
+  }
+
+  /**
+   * Mechanism 4 (Testable Pure Controller): Cross-Tab Value Sync wiring for `GM_addValueChangeListener` + `storage`.
+   */
+  function createCrossTabSyncController({ gmAddListener, gmRemoveListener, winTarget, onRemoteChange }) {
+    const listenerIds = [];
+    const watchedKeys = [
+      STORAGE_KEY_PAUSED,
+      STORAGE_KEY_PREFER_ALWAYS,
+      STORAGE_KEY_BG_SPOOF,
+      STORAGE_KEY_EXTRA_APPS,
+      STORAGE_KEY_EXTRA_TOOLS,
+    ];
+
+    if (typeof gmAddListener === 'function') {
+      for (const key of watchedKeys) {
+        try {
+          const id = gmAddListener(key, (changedKey, oldVal, newVal, remote) => {
+            if (remote === false) return;
+            if (typeof onRemoteChange === 'function') {
+              onRemoteChange(changedKey || key, newVal, oldVal, 'GM_addValueChangeListener');
+            }
+          });
+          listenerIds.push({ key, id });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const storageHandler = (ev) => {
+      if (!ev || !ev.key || !watchedKeys.includes(ev.key)) return;
+      let parsed = ev.newValue;
+      try {
+        parsed = ev.newValue !== null ? JSON.parse(ev.newValue) : null;
+      } catch {
+        // keep raw string
+      }
+      if (typeof onRemoteChange === 'function') {
+        onRemoteChange(ev.key, parsed, ev.oldValue, 'window_storage_event');
+      }
+    };
+
+    if (winTarget && typeof winTarget.addEventListener === 'function') {
+      try {
+        winTarget.addEventListener('storage', storageHandler);
+      } catch {
+        // ignore
+      }
+    }
+
+    return {
+      watchedKeys: watchedKeys.slice(),
+      listenerCount: listenerIds.length,
+      dispose() {
+        if (typeof gmRemoveListener === 'function') {
+          for (const item of listenerIds) {
+            try {
+              gmRemoveListener(item.id);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (winTarget && typeof winTarget.removeEventListener === 'function') {
+          try {
+            winTarget.removeEventListener('storage', storageHandler);
+          } catch {
+            // ignore
+          }
+        }
+      },
+    };
+  }
+
+  /**
+   * Pure Zero-Trust Scope + Phrase Gate Evaluator (exported for deterministic Node unit testing).
+   */
+  function evaluateConsentCardScope(cardInfo, userConfig = {}) {
+    if (!cardInfo || typeof cardInfo !== 'object') {
+      return {
+        allow: false,
+        reason: 'INVALID_CARD_INFO',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+    if (cardInfo.isInsideExtensionDom) {
+      return {
+        allow: false,
+        reason: 'SKIPPED_EDGE_EXTENSION_DOM',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+    if (cardInfo.isInsideComposerOrHistory) {
+      return {
+        allow: false,
+        reason: 'SKIPPED_NON_CONSENT_SURFACE',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    const btnLabel = normalizeSpace(cardInfo.buttonLabel);
+    const isAllowOnceBtn = ALLOW_ONCE_LABEL_RE.test(btnLabel);
+    const isAllowGenericBtn = ALLOW_GENERIC_LABEL_RE.test(btnLabel);
+    const isAllowAlwaysBtn = ALLOW_ALWAYS_LABEL_RE.test(btnLabel);
+    const isAllowBtn = isAllowOnceBtn || isAllowGenericBtn || isAllowAlwaysBtn;
+    if (!isAllowBtn) {
+      return {
+        allow: false,
+        reason: 'NOT_CONFIRM_BUTTON',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    // Gate 1: Must be an actual consent card with a reject/cancel sibling
+    if (!cardInfo.hasRejectSibling) {
+      return {
+        allow: false,
+        reason: 'MISSING_REJECT_SIBLING',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    const cardText = normalizeSpace(cardInfo.cardText);
+    if (!cardText || cardText.length > 4000) {
+      return {
+        allow: false,
+        reason: 'CARD_TEXT_OUT_OF_BOUNDS',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    // Gate 2: Hard Denylist Veto (Workspace / Gmail / Drive / Calendar / Payments / Destructive)
+    for (const rule of HARD_BLOCKED_PATTERNS) {
+      if (rule.re.test(cardText)) {
+        return {
+          allow: false,
+          reason: 'BLOCKED_BY_DENYLIST',
+          matchedApp: null,
+          matchedTool: null,
+          matchedPhrase: null,
+          phraseArmed: false,
+          blockedBy: rule.id,
+        };
+      }
+    }
+
+    // Gate 3: Positive Harness / Gemigravity MCP Allowlist Lock
+    const allowedApps = [
+      ...DEFAULT_ALLOWED_APP_TOKENS,
+      ...parseCsvList(userConfig.extraAllowedApps),
+    ];
+    const allowedTools = [
+      ...DEFAULT_ALLOWED_TOOL_NAMES,
+      ...parseCsvList(userConfig.extraAllowedTools),
+    ];
+
+    const lowerText = cardText.toLowerCase();
+    let matchedApp = null;
+    for (const appToken of allowedApps) {
+      if (!appToken) continue;
+      const appRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(appToken)}(?:[^a-z0-9]|$)`, 'i');
+      if (appRe.test(lowerText)) {
+        matchedApp = appToken;
+        break;
+      }
+    }
+
+    let matchedTool = null;
+    for (const toolName of allowedTools) {
+      if (!toolName) continue;
+      const toolRe = new RegExp(`(?:^|[^a-z0-9_])${escapeRegex(toolName)}(?:[^a-z0-9_]|$)`, 'i');
+      if (toolRe.test(cardText)) {
+        matchedTool = toolName;
+        break;
+      }
+    }
+
+    if (!matchedApp && !matchedTool) {
+      return {
+        allow: false,
+        reason: 'SKIPPED_UNSCOPED_APP',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    // Gate 4: Bilingual Waiting-Confirmation Phrase State Machine (`PHRASE_RE` + `PHRASE_TTL_MS`)
+    const inlinePhraseMatch = PHRASE_RE.exec(cardText);
+    const matchedPhrase = inlinePhraseMatch
+      ? normalizeSpace(inlinePhraseMatch[0])
+      : cardInfo.lastMatchedPhrase || null;
+    const phraseArmed = Boolean(inlinePhraseMatch || cardInfo.phraseArmed);
+
+    // If userConfig.requirePhraseGate === true, strictly require PHRASE_RE within PHRASE_TTL_MS;
+    // by default, generic buttons ("Allow"/"允许"/"Confirm") without an exact MCP tool signature
+    // MUST have an active PHRASE_RE confirmation state within PHRASE_TTL_MS to prevent accidental modal clicks!
+    if (userConfig.requirePhraseGate === true && !phraseArmed) {
+      return {
+        allow: false,
+        reason: 'WAITING_PHRASE_TTL_EXPIRED',
+        matchedApp,
+        matchedTool,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    if (!matchedTool && !phraseArmed && !MCP_CONTEXT_CUE_RE.test(cardText)) {
+      return {
+        allow: false,
+        reason: 'MISSING_MCP_TOOL_CONTEXT_CUE',
+        matchedApp,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    if (isAllowGenericBtn && !matchedTool && !phraseArmed) {
+      return {
+        allow: false,
+        reason: 'GENERIC_BUTTON_REQUIRES_PHRASE_OR_TOOL',
+        matchedApp,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
+    return {
+      allow: true,
+      reason: 'APPROVED_HARNESS_MCP',
+      matchedApp,
+      matchedTool,
+      matchedPhrase,
+      phraseArmed,
+      blockedBy: null,
+    };
+  }
+
+  /**
+   * Mechanism 2 (Testable Controller): Background-Tab Visibility Override + Anti-Freeze Keepalive installer.
+   */
+  function installBackgroundVisibilityController(pageWin, pageDoc, isActiveFn, onRealVisibilityChange) {
+    if (!pageDoc || typeof pageDoc !== 'object') {
+      return { isSpoofingActive: () => false, readRealHidden: () => false };
+    }
+
+    const docProto = Object.getPrototypeOf(pageDoc) || {};
+    const origHiddenDesc =
+      Object.getOwnPropertyDescriptor(pageDoc, 'hidden') ||
+      Object.getOwnPropertyDescriptor(docProto, 'hidden');
+    const origVisDesc =
+      Object.getOwnPropertyDescriptor(pageDoc, 'visibilityState') ||
+      Object.getOwnPropertyDescriptor(docProto, 'visibilityState');
+    const origWebkitHiddenDesc =
+      Object.getOwnPropertyDescriptor(pageDoc, 'webkitHidden') ||
+      Object.getOwnPropertyDescriptor(docProto, 'webkitHidden');
+    const origWebkitVisDesc =
+      Object.getOwnPropertyDescriptor(pageDoc, 'webkitVisibilityState') ||
+      Object.getOwnPropertyDescriptor(docProto, 'webkitVisibilityState');
+
+    function readRealHidden() {
+      try {
+        if (origHiddenDesc && typeof origHiddenDesc.get === 'function') {
+          return Boolean(origHiddenDesc.get.call(pageDoc));
+        }
+        if (origVisDesc && typeof origVisDesc.get === 'function') {
+          return origVisDesc.get.call(pageDoc) === 'hidden';
+        }
+      } catch {
+        // ignore
+      }
+      return false;
+    }
+
+    function readRealVisibilityState() {
+      try {
+        if (origVisDesc && typeof origVisDesc.get === 'function') {
+          return String(origVisDesc.get.call(pageDoc) || 'visible');
+        }
+      } catch {
+        // ignore
+      }
+      return readRealHidden() ? 'hidden' : 'visible';
+    }
+
+    try {
+      Object.defineProperty(pageDoc, '__harnessRealHidden', {
+        configurable: true,
+        get: readRealHidden,
+      });
+      Object.defineProperty(pageDoc, '__harnessRealVisibilityState', {
+        configurable: true,
+        get: readRealVisibilityState,
+      });
+      Object.defineProperty(pageDoc, 'hidden', {
+        configurable: true,
+        get() {
+          return isActiveFn() ? false : readRealHidden();
+        },
+      });
+      Object.defineProperty(pageDoc, 'visibilityState', {
+        configurable: true,
+        get() {
+          return isActiveFn() ? 'visible' : readRealVisibilityState();
+        },
+      });
+      if (origWebkitHiddenDesc || 'webkitHidden' in pageDoc) {
+        Object.defineProperty(pageDoc, 'webkitHidden', {
+          configurable: true,
+          get() {
+            return isActiveFn() ? false : readRealHidden();
+          },
+        });
+      }
+      if (origWebkitVisDesc || 'webkitVisibilityState' in pageDoc) {
+        Object.defineProperty(pageDoc, 'webkitVisibilityState', {
+          configurable: true,
+          get() {
+            return isActiveFn() ? 'visible' : readRealVisibilityState();
+          },
+        });
+      }
+    } catch {
+      // ignore if host environment locked Document properties
+    }
+
+    // Intercept background freeze / hidden notifications so Gemini's UI keeps mounting confirmation dialogs
+    const interceptBgTransition = (ev) => {
+      if (typeof onRealVisibilityChange === 'function') {
+        try {
+          onRealVisibilityChange(readRealHidden());
+        } catch {
+          // ignore
+        }
+      }
+      if (isActiveFn() && readRealHidden()) {
+        try {
+          ev.stopImmediatePropagation();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    if (typeof pageDoc.addEventListener === 'function') {
+      for (const evName of ['visibilitychange', 'webkitvisibilitychange', 'freeze']) {
+        try {
+          pageDoc.addEventListener(evName, interceptBgTransition, true);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Background requestAnimationFrame polyfill rescue: Chromium stalls native rAF to 0Hz in hidden tabs
+    const origRAF = pageWin && typeof pageWin.requestAnimationFrame === 'function'
+      ? pageWin.requestAnimationFrame.bind(pageWin)
+      : null;
+    const origCAF = pageWin && typeof pageWin.cancelAnimationFrame === 'function'
+      ? pageWin.cancelAnimationFrame.bind(pageWin)
+      : null;
+
+    const bgRafCallbacks = new Map();
+    let nextSyntheticRafId = 900000000;
+
+    function flushBackgroundRaf() {
+      if (bgRafCallbacks.size === 0) return;
+      const batch = Array.from(bgRafCallbacks.entries());
+      bgRafCallbacks.clear();
+      const ts =
+        pageWin && pageWin.performance && typeof pageWin.performance.now === 'function'
+          ? pageWin.performance.now()
+          : Date.now();
+      for (const [, cb] of batch) {
+        try {
+          cb(ts);
+        } catch {
+          // ignore page callback error
+        }
+      }
+    }
+
+    if (origRAF && pageWin) {
+      try {
+        pageWin.requestAnimationFrame = function harnessBgSafeRAF(callback) {
+          if (typeof callback !== 'function') return origRAF(callback);
+          if (isActiveFn() && readRealHidden()) {
+            const id = ++nextSyntheticRafId;
+            bgRafCallbacks.set(id, callback);
+            return id;
+          }
+          return origRAF(callback);
+        };
+        pageWin.cancelAnimationFrame = function harnessBgSafeCAF(handle) {
+          if (bgRafCallbacks.delete(handle)) return;
+          if (origCAF) origCAF(handle);
+        };
+      } catch {
+        // ignore
+      }
+    }
+
+    return {
+      isSpoofingActive: () => Boolean(isActiveFn()),
+      readRealHidden,
+      readRealVisibilityState,
+      flushBackgroundRaf,
+    };
+  }
+
+  // If running under Node.js unit test runner (no browser DOM), return pure API without touching document
+  const isBrowserRuntime =
+    typeof globalRoot !== 'undefined' &&
+    typeof globalRoot.document === 'object' &&
+    globalRoot.document !== null &&
+    typeof globalRoot.document.createElement === 'function';
+
+  if (!isBrowserRuntime) {
+    const coreApi = {
+      SCRIPT_VERSION,
+      PHRASE_RE,
+      PHRASE_TTL_MS,
+      DEFAULT_ALLOWED_APP_TOKENS,
+      DEFAULT_ALLOWED_TOOL_NAMES,
+      getParentAcrossShadow,
+      closestAcrossShadow,
+      isDescendantAcrossShadow,
+      extractDeepText,
+      collectDeepInteractiveElements,
+      createPhraseGateState,
+      createCrossTabSyncController,
+      installBackgroundVisibilityController,
+      evaluateConsentCardScope,
+    };
+    if (globalRoot && typeof globalRoot === 'object') {
+      globalRoot.__geminiMcpAutoAllowV6Core = coreApi;
+    }
+    return coreApi;
+  }
+
+  const win = globalRoot;
+  const pageWin =
+    typeof unsafeWindow === 'object' && unsafeWindow && unsafeWindow.document
+      ? unsafeWindow
+      : win;
+  const doc = pageWin.document || win.document;
+
+  // Prevent duplicate execution if injected twice
+  if (pageWin.__geminiMcpAutoAllowV6 && pageWin.__geminiMcpAutoAllowV6.version === SCRIPT_VERSION) {
+    return pageWin.__geminiMcpAutoAllowV6;
+  }
+
+  function gmRead(key, fallback) {
+    try {
+      if (typeof GM_getValue === 'function') {
+        const v = GM_getValue(key, undefined);
+        if (v !== undefined) return v;
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const raw = win.localStorage.getItem(key);
+      if (raw !== null) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return fallback;
+  }
+
+  function gmWrite(key, value) {
+    try {
+      if (typeof GM_setValue === 'function') {
+        GM_setValue(key, value);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      win.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // ignore
+    }
+  }
+
+  const state = {
+    paused: Boolean(gmRead(STORAGE_KEY_PAUSED, false)),
+    preferAlwaysAllow: Boolean(gmRead(STORAGE_KEY_PREFER_ALWAYS, false)),
+    bgVisibilitySpoof: Boolean(gmRead(STORAGE_KEY_BG_SPOOF, true)),
+    extraAllowedApps: String(gmRead(STORAGE_KEY_EXTRA_APPS, '') || ''),
+    extraAllowedTools: String(gmRead(STORAGE_KEY_EXTRA_TOOLS, '') || ''),
+    approvedCount: 0,
+    blockedCount: 0,
+    shadowRootsObserved: 0,
+    lastActionSummary: 'idle',
+  };
+
+  const phraseGate = createPhraseGateState(PHRASE_TTL_MS);
+
+  // Zero-network in-memory audit ring buffer (replaces legacy v5.6.3 localhost HTTP log POST spam)
+  const auditRing = [];
+  function pushAudit(event, detail) {
+    const entry = {
+      ts: new Date().toISOString(),
+      event,
+      ...detail,
+    };
+    auditRing.push(entry);
+    while (auditRing.length > AUDIT_RING_CAPACITY) {
+      auditRing.shift();
+    }
+  }
+
+  // Install Mechanism 2 immediately at document-start before Angular/Wiz reads document.visibilityState
+  const bgController = installBackgroundVisibilityController(
+    pageWin,
+    doc,
+    () => !state.paused && state.bgVisibilitySpoof,
+    () => {
+      scheduleFastRecheck();
+    }
+  );
+
+  // Web Lock anti-discard / anti-freeze keepalive while active in background
+  let webLockReleaseFn = null;
+  function syncWebLockKeepAlive() {
+    const shouldHold = !state.paused && state.bgVisibilitySpoof;
+    if (!shouldHold) {
+      if (webLockReleaseFn) {
+        const rel = webLockReleaseFn;
+        webLockReleaseFn = null;
+        try {
+          rel();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (webLockReleaseFn) return;
+    try {
+      const nav = pageWin.navigator || win.navigator;
+      if (nav && nav.locks && typeof nav.locks.request === 'function') {
+        nav.locks
+          .request('gemigravity_harness_mcp_v61_awake', { mode: 'shared' }, () => {
+            return new Promise((resolve) => {
+              webLockReleaseFn = resolve;
+            });
+          })
+          .catch(() => {
+            webLockReleaseFn = null;
+          });
+      }
+    } catch {
+      // ignore if Web Locks API blocked
+    }
+  }
+  syncWebLockKeepAlive();
+
+  // Hook Element.prototype.attachShadow at document-start so dynamically created open Shadow DOMs are observed immediately
+  const observedShadowRoots = new WeakSet();
+  let mutationScheduled = false;
+
+  function scheduleMutationScan() {
+    if (mutationScheduled || state.paused) return;
+    mutationScheduled = true;
+    win.setTimeout(() => {
+      mutationScheduled = false;
+      scanOnce('shadow_or_dom_mutation');
+    }, 85);
+  }
+
+  function observeShadowRootIfNeeded(sr) {
+    if (!sr || typeof sr !== 'object' || observedShadowRoots.has(sr)) return;
+    observedShadowRoots.add(sr);
+    state.shadowRootsObserved += 1;
+    try {
+      const mo = new MutationObserver(scheduleMutationScan);
+      mo.observe(sr, { childList: true, subtree: true, characterData: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    const ElemProto = pageWin.Element && pageWin.Element.prototype;
+    if (ElemProto && typeof ElemProto.attachShadow === 'function' && !ElemProto.__harnessV61Hooked) {
+      const origAttachShadow = ElemProto.attachShadow;
+      ElemProto.attachShadow = function patchedAttachShadow(init) {
+        const sr = origAttachShadow.call(this, init);
+        if (sr && init && init.mode === 'open') {
+          observeShadowRootIfNeeded(sr);
+          scheduleMutationScan();
+        }
+        return sr;
+      };
+      Object.defineProperty(ElemProto, '__harnessV61Hooked', {
+        value: true,
+        configurable: true,
+      });
+    }
+  } catch {
+    // ignore
+  }
+
+  // Stability tracking across ticks + anti-double-click debounce
+  const clickedButtons = new WeakSet();
+  const stabilityMap = new WeakMap(); // buttonEl -> { label, sig, seenTicks, firstSeenAt }
+  const signatureCooldownMap = new Map(); // cardSig -> expiresAtMs
+  const skippedLogDedupMap = new Map(); // cardSig -> expiresAtMs
+
+  function getButtonLabel(el) {
+    if (!el) return '';
+    const deepTxt = extractDeepText(el, 160);
+    if (deepTxt) return deepTxt;
+    return normalizeSpace((el.getAttribute && el.getAttribute('aria-label')) || '');
+  }
+
+  function isElementActionable(el) {
+    if (!el || el.isConnected === false) return false;
+    if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) return false;
+    if (closestAcrossShadow(el, EDGE_EXTENSION_SELECTOR)) return false;
+
+    // If a custom Material button wrapper (<md-filled-button>) has an inner <button> inside its open shadowRoot,
+    // skip the outer host so we don't double-evaluate both wrapper and inner <button>.
+    if (el.shadowRoot && String(el.tagName || '').toUpperCase() !== 'BUTTON') {
+      try {
+        const innerBtn = el.shadowRoot.querySelector('button, [role="button"]');
+        if (innerBtn) return false;
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      const style = pageWin.getComputedStyle(el);
+      if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+        return false;
+      }
+    } catch {
+      // ignore
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) return false;
+    }
+    return true;
+  }
+
+  function findConsentContainerDeep(btn, actionableButtons) {
+    // Walk up 1..11 ancestors across Shadow DOM boundaries to locate smallest card containing both confirm & reject buttons
+    let cur = getParentAcrossShadow(btn);
+    for (let depth = 0; cur && cur !== doc.body && cur !== doc.documentElement && depth < 12; depth++) {
+      if (closestAcrossShadow(cur, EDGE_EXTENSION_SELECTOR)) return null;
+      const cardText = extractDeepText(cur, 3400);
+      if (cardText.length < 8) {
+        cur = getParentAcrossShadow(cur);
+        continue;
+      }
+      if (cardText.length > 3300) break;
+
+      const siblingButtons = actionableButtons.filter(
+        (other) => other !== btn && isDescendantAcrossShadow(other, cur)
+      );
+      const hasReject = siblingButtons.some((b) => REJECT_SIBLING_LABEL_RE.test(getButtonLabel(b)));
+      if (hasReject) {
+        return { container: cur, cardText, siblingButtons, hasRejectSibling: true };
+      }
+      cur = getParentAcrossShadow(cur);
+    }
+    return null;
+  }
+
+  function rankConfirmButton(label, preferAlwaysAllow) {
+    if (ALLOW_ALWAYS_LABEL_RE.test(label)) {
+      return preferAlwaysAllow ? 30 : 10;
+    }
+    if (ALLOW_ONCE_LABEL_RE.test(label)) {
+      return preferAlwaysAllow ? 20 : 30;
+    }
+    if (ALLOW_GENERIC_LABEL_RE.test(label)) {
+      return 25;
+    }
+    return 0;
+  }
+
+  function pruneMaps(now) {
+    for (const [k, exp] of signatureCooldownMap.entries()) {
+      if (exp <= now) signatureCooldownMap.delete(k);
+    }
+    for (const [k, exp] of skippedLogDedupMap.entries()) {
+      if (exp <= now) skippedLogDedupMap.delete(k);
+    }
+  }
+
+  function updateBadge() {
+    const badge = doc.getElementById('harness-mcp-v6-badge');
+    if (!badge) return;
+    const phraseSnap = phraseGate.getSnapshot();
+    if (state.paused) {
+      badge.textContent = 'MCP Allow v6.1: PAUSED (Alt+Shift+A)';
+      badge.style.background = 'rgba(120, 53, 15, 0.88)';
+      badge.style.borderColor = 'rgba(245, 158, 11, 0.65)';
+      badge.style.color = '#fef3c7';
+    } else {
+      const armedTag = phraseSnap.armed ? ' [ARMED]' : '';
+      badge.textContent = `MCP Allow v6.1: Harness (${state.approvedCount})${armedTag}`;
+      badge.style.background = 'rgba(6, 78, 59, 0.86)';
+      badge.style.borderColor = 'rgba(16, 185, 129, 0.55)';
+      badge.style.color = '#d1fae5';
+    }
+    badge.title =
+      `Gemigravity Native MCP Auto-Allow v${SCRIPT_VERSION}\n` +
+      `Scope: Local Harness / Gemigravity MCP ONLY (Workspace/Gmail/Drive/Pay blocked)\n` +
+      `Shadow DOM Roots Observed: ${state.shadowRootsObserved} | BgKeepAlive: ${state.bgVisibilitySpoof ? 'ON' : 'OFF'}\n` +
+      `Phrase Gate: ${phraseSnap.armed ? `ARMED (${Math.ceil(phraseSnap.remainingMs / 1000)}s left: "${phraseSnap.lastPhrase}")` : 'idle'}\n` +
+      `Approved: ${state.approvedCount} | Vetoed: ${state.blockedCount} | Last: ${state.lastActionSummary}\n` +
+      `Click or press Alt+Shift+A to pause/resume (synced across all Gemini tabs).`;
+  }
+
+  function ensureBadge() {
+    if (!doc.body || doc.getElementById('harness-mcp-v6-badge')) return;
+    const badge = doc.createElement('button');
+    badge.id = 'harness-mcp-v6-badge';
+    badge.type = 'button';
+    badge.setAttribute('aria-label', 'Toggle Gemini Harness MCP Auto-Allow v6.1');
+    Object.assign(badge.style, {
+      position: 'fixed',
+      left: '12px',
+      bottom: '10px',
+      zIndex: '2147483000',
+      padding: '3px 9px',
+      borderRadius: '6px',
+      border: '1px solid rgba(16, 185, 129, 0.55)',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      fontSize: '11px',
+      lineHeight: '16px',
+      cursor: 'pointer',
+      opacity: '0.78',
+      boxShadow: '0 2px 6px rgba(0,0,0,0.28)',
+      transition: 'opacity 120ms ease',
+    });
+    badge.addEventListener('mouseenter', () => {
+      badge.style.opacity = '1';
+    });
+    badge.addEventListener('mouseleave', () => {
+      badge.style.opacity = '0.78';
+    });
+    badge.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      togglePaused('badge_click');
+    });
+    doc.body.appendChild(badge);
+    updateBadge();
+  }
+
+  function applyPausedState(nextPaused, triggerSource) {
+    state.paused = Boolean(nextPaused);
+    syncWebLockKeepAlive();
+    state.lastActionSummary = state.paused ? `paused (${triggerSource})` : `resumed (${triggerSource})`;
+    pushAudit(state.paused ? 'PAUSED' : 'RESUMED', { triggerSource });
+    updateBadge();
+    if (!state.paused) {
+      scheduleFastRecheck();
+    }
+  }
+
+  function togglePaused(triggerSource = 'hotkey') {
+    const next = !state.paused;
+    gmWrite(STORAGE_KEY_PAUSED, next);
+    applyPausedState(next, triggerSource);
+    return state.paused;
+  }
+
+  // Mechanism 4: Bind Cross-Tab Synchronization (`GM_addValueChangeListener` + `storage` fallback)
+  const crossTabSync = createCrossTabSyncController({
+    gmAddListener: typeof GM_addValueChangeListener === 'function' ? GM_addValueChangeListener : null,
+    gmRemoveListener: typeof GM_removeValueChangeListener === 'function' ? GM_removeValueChangeListener : null,
+    winTarget: win,
+    onRemoteChange(changedKey, newVal, _oldVal, channel) {
+      if (changedKey === STORAGE_KEY_PAUSED) {
+        const nextPaused = Boolean(newVal);
+        if (nextPaused !== state.paused) {
+          applyPausedState(nextPaused, `cross_tab:${channel}`);
+        }
+      } else if (changedKey === STORAGE_KEY_PREFER_ALWAYS) {
+        state.preferAlwaysAllow = Boolean(newVal);
+        updateBadge();
+      } else if (changedKey === STORAGE_KEY_BG_SPOOF) {
+        state.bgVisibilitySpoof = Boolean(newVal);
+        syncWebLockKeepAlive();
+        updateBadge();
+      } else if (changedKey === STORAGE_KEY_EXTRA_APPS) {
+        state.extraAllowedApps = String(newVal || '');
+      } else if (changedKey === STORAGE_KEY_EXTRA_TOOLS) {
+        state.extraAllowedTools = String(newVal || '');
+      }
+    },
+  });
+
+  function scanOnce(reason = 'tick') {
+    ensureBadge();
+    if (state.paused) return;
+    if (!doc.documentElement) return;
+
+    const now = Date.now();
+    pruneMaps(now);
+
+    // Deep Shadow DOM traversal: collects buttons across all open shadowRoots AND detects PHRASE_RE text nodes
+    const { buttons: rawButtons, phraseHits } = collectDeepInteractiveElements(
+      doc.body || doc.documentElement,
+      { onShadowRoot: observeShadowRootIfNeeded }
+    );
+
+    for (const hit of phraseHits) {
+      if (!closestAcrossShadow(hit.node, COMPOSER_SURFACE_SELECTOR)) {
+        phraseGate.observeText(hit.phrase, now);
+      }
+    }
+
+    const actionableButtons = rawButtons.filter((b) => isElementActionable(b));
+    const candidatesByContainer = new Map();
+
+    for (const btn of actionableButtons) {
+      if (clickedButtons.has(btn)) continue;
+      const label = getButtonLabel(btn);
+      const rank = rankConfirmButton(label, state.preferAlwaysAllow);
+      if (rank <= 0) continue;
+
+      if (closestAcrossShadow(btn, COMPOSER_SURFACE_SELECTOR)) continue;
+
+      const found = findConsentContainerDeep(btn, actionableButtons);
+      if (!found) continue;
+
+      const existing = candidatesByContainer.get(found.container);
+      if (!existing || rank > existing.rank) {
+        candidatesByContainer.set(found.container, {
+          btn,
+          label,
+          rank,
+          container: found.container,
+          cardText: found.cardText,
+          hasRejectSibling: found.hasRejectSibling,
+        });
+      }
+    }
+
+    const phraseSnap = phraseGate.getSnapshot(now);
+
+    for (const cand of candidatesByContainer.values()) {
+      const cardText = cand.cardText;
+      if (PHRASE_RE.test(cardText)) {
+        phraseGate.observeText(cardText, now);
+      }
+      const latestPhraseSnap = phraseGate.getSnapshot(now);
+
+      const cardSig = `${cand.label}::${cardText.slice(0, 320)}`;
+      if ((signatureCooldownMap.get(cardSig) || 0) > now) continue;
+
+      const verdict = evaluateConsentCardScope(
+        {
+          cardText,
+          buttonLabel: cand.label,
+          hasRejectSibling: cand.hasRejectSibling,
+          phraseArmed: latestPhraseSnap.armed || phraseSnap.armed,
+          lastMatchedPhrase: latestPhraseSnap.lastPhrase || phraseSnap.lastPhrase,
+          isInsideExtensionDom: Boolean(closestAcrossShadow(cand.btn, EDGE_EXTENSION_SELECTOR)),
+          isInsideComposerOrHistory: false,
+        },
+        {
+          extraAllowedApps: state.extraAllowedApps,
+          extraAllowedTools: state.extraAllowedTools,
+        }
+      );
+
+      if (!verdict.allow) {
+        if ((skippedLogDedupMap.get(cardSig) || 0) <= now) {
+          skippedLogDedupMap.set(cardSig, now + 10000);
+          if (verdict.reason === 'BLOCKED_BY_DENYLIST') {
+            state.blockedCount += 1;
+            state.lastActionSummary = `vetoed:${verdict.blockedBy}`;
+            updateBadge();
+          }
+          pushAudit(verdict.reason, {
+            buttonLabel: cand.label,
+            blockedBy: verdict.blockedBy,
+            phraseArmed: latestPhraseSnap.armed,
+            preview: cardText.slice(0, 160),
+          });
+        }
+        continue;
+      }
+
+      // Mark native Streamable MCP mounted for Edge Supervisor Extension v0.5 P1 dual-track coexistence
+      pageWin.__mcpNativeStreamableMounted = true;
+      win.__mcpNativeStreamableMounted = true;
+
+      // 2-Tick Stability Gate: ensure button & card signature persisted across 2 scans (prevents mid-render misclick)
+      const prev = stabilityMap.get(cand.btn);
+      if (!prev || prev.sig !== cardSig) {
+        stabilityMap.set(cand.btn, {
+          label: cand.label,
+          sig: cardSig,
+          seenTicks: 1,
+          firstSeenAt: now,
+        });
+        scheduleFastRecheck();
+        continue;
+      }
+
+      prev.seenTicks += 1;
+      if (prev.seenTicks < 2) continue;
+
+      // Passed all security gates + Phrase state machine + 2-tick DOM stability gate: execute single debounced click
+      clickedButtons.add(cand.btn);
+      signatureCooldownMap.set(cardSig, now + SIGNATURE_COOLDOWN_MS);
+      try {
+        cand.btn.setAttribute('data-harness-mcp-v6-clicked', '1');
+      } catch {
+        // ignore
+      }
+
+      try {
+        cand.btn.click();
+        state.approvedCount += 1;
+        state.lastActionSummary = `${verdict.matchedTool || verdict.matchedApp} (${cand.label})`;
+        pushAudit('AUTO_ALLOWED', {
+          reason,
+          buttonLabel: cand.label,
+          matchedApp: verdict.matchedApp,
+          matchedTool: verdict.matchedTool,
+          matchedPhrase: verdict.matchedPhrase,
+          phraseArmed: verdict.phraseArmed,
+          realTabHidden: bgController.readRealHidden(),
+          preview: cardText.slice(0, 160),
+        });
+        updateBadge();
+      } catch (err) {
+        pushAudit('CLICK_ERROR', {
+          error: String((err && err.message) || err),
+          buttonLabel: cand.label,
+        });
+      }
+    }
+  }
+
+  // Unthrottled background-tab ticker: Web Worker drives both 420ms DOM/Shadow scan AND 50ms background rAF flush
+  let workerTicker = null;
+  let fastRecheckPending = false;
+
+  function scheduleFastRecheck() {
+    if (fastRecheckPending) return;
+    fastRecheckPending = true;
+    if (workerTicker) {
+      try {
+        workerTicker.postMessage({ cmd: 'oneshot', delayMs: 150 });
+        return;
+      } catch {
+        // fall through to setTimeout
+      }
+    }
+    win.setTimeout(() => {
+      fastRecheckPending = false;
+      bgController.flushBackgroundRaf();
+      scanOnce('fast_recheck');
+    }, 150);
+  }
+
+  function startUnthrottledEngine() {
+    try {
+      const workerCode = [
+        'let scanIv = null;',
+        'let rafIv = null;',
+        'self.onmessage = (e) => {',
+        '  const d = e.data || {};',
+        '  if (d.cmd === "start") {',
+        '    if (scanIv) clearInterval(scanIv);',
+        '    if (rafIv) clearInterval(rafIv);',
+        '    scanIv = setInterval(() => self.postMessage({ type: "tick" }), d.intervalMs || 420);',
+        '    rafIv = setInterval(() => self.postMessage({ type: "raf" }), d.rafMs || 50);',
+        '  } else if (d.cmd === "oneshot") {',
+        '    setTimeout(() => self.postMessage({ type: "oneshot" }), d.delayMs || 150);',
+        '  } else if (d.cmd === "stop") {',
+        '    if (scanIv) { clearInterval(scanIv); scanIv = null; }',
+        '    if (rafIv) { clearInterval(rafIv); rafIv = null; }',
+        '  }',
+        '};',
+      ].join('\n');
+      const blob = new Blob([workerCode], { type: 'application/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+      workerTicker = new Worker(blobUrl);
+      workerTicker.onmessage = (e) => {
+        const msgType = e && e.data && e.data.type;
+        if (msgType === 'raf') {
+          if (!state.paused && state.bgVisibilitySpoof && bgController.readRealHidden()) {
+            bgController.flushBackgroundRaf();
+          }
+          return;
+        }
+        if (msgType === 'oneshot') {
+          fastRecheckPending = false;
+          bgController.flushBackgroundRaf();
+          scanOnce('worker_oneshot');
+        } else {
+          bgController.flushBackgroundRaf();
+          scanOnce('worker_tick');
+        }
+      };
+      workerTicker.postMessage({
+        cmd: 'start',
+        intervalMs: SCAN_INTERVAL_MS,
+        rafMs: BG_RAF_TICK_MS,
+      });
+    } catch {
+      // Fallback if strict CSP blocks blob: Worker
+      workerTicker = null;
+      win.setInterval(() => {
+        bgController.flushBackgroundRaf();
+        scanOnce('interval_fallback');
+      }, SCAN_INTERVAL_MS);
+    }
+
+    const attachRootObserver = () => {
+      if (!doc.documentElement) return;
+      try {
+        const observer = new MutationObserver(scheduleMutationScan);
+        observer.observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
+      } catch {
+        // ignore
+      }
+      ensureBadge();
+      scanOnce('dom_ready');
+    };
+
+    if (doc.readyState === 'loading') {
+      doc.addEventListener('DOMContentLoaded', attachRootObserver, { once: true });
+    } else {
+      attachRootObserver();
+    }
+  }
+
+  // Hotkey: Alt+Shift+A toggles Pause / Resume (propagates to all tabs via GM_setValue + GM_addValueChangeListener)
+  win.addEventListener(
+    'keydown',
+    (ev) => {
+      if (ev.altKey && ev.shiftKey && !ev.ctrlKey && !ev.metaKey && String(ev.code || '') === 'KeyA') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        togglePaused('Alt+Shift+A');
+      }
+    },
+    true
+  );
+
+  // Register Tampermonkey / Violentmonkey menu commands
+  if (typeof GM_registerMenuCommand === 'function') {
+    try {
+      GM_registerMenuCommand('Toggle Pause / Resume across tabs (Alt+Shift+A)', () => togglePaused('menu'));
+      GM_registerMenuCommand('Toggle Background Tab Visibility/rAF KeepAlive', () => {
+        state.bgVisibilitySpoof = !state.bgVisibilitySpoof;
+        gmWrite(STORAGE_KEY_BG_SPOOF, state.bgVisibilitySpoof);
+        syncWebLockKeepAlive();
+        state.lastActionSummary = state.bgVisibilitySpoof ? 'bg_keepalive:on' : 'bg_keepalive:off';
+        pushAudit('BG_KEEPALIVE_TOGGLED', { bgVisibilitySpoof: state.bgVisibilitySpoof });
+        updateBadge();
+      });
+      GM_registerMenuCommand('Toggle Prefer "Allow once" vs "Always allow"', () => {
+        state.preferAlwaysAllow = !state.preferAlwaysAllow;
+        gmWrite(STORAGE_KEY_PREFER_ALWAYS, state.preferAlwaysAllow);
+        state.lastActionSummary = state.preferAlwaysAllow ? 'mode:always_allow' : 'mode:allow_once';
+        pushAudit('MODE_CHANGED', { preferAlwaysAllow: state.preferAlwaysAllow });
+        updateBadge();
+      });
+      GM_registerMenuCommand('Dump Audit Ring Buffer to DevTools Console', () => {
+        // eslint-disable-next-line no-console
+        console.table(auditRing);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  pageWin.__mcpNativeAutoAllowV6 = true;
+  win.__mcpNativeAutoAllowV6 = true;
+
+  const publicApi = {
+    version: SCRIPT_VERSION,
+    PHRASE_RE,
+    PHRASE_TTL_MS,
+    evaluateConsentCardScope,
+    togglePaused,
+    scanOnce,
+    getState: () => ({
+      ...state,
+      realTabHidden: bgController.readRealHidden(),
+      phraseGate: phraseGate.getSnapshot(),
+      crossTabListeners: crossTabSync.listenerCount,
+    }),
+    getAuditLog: () => auditRing.slice(),
+    setExtraAllowlist: ({ apps = '', tools = '' } = {}) => {
+      state.extraAllowedApps = String(apps || '');
+      state.extraAllowedTools = String(tools || '');
+      gmWrite(STORAGE_KEY_EXTRA_APPS, state.extraAllowedApps);
+      gmWrite(STORAGE_KEY_EXTRA_TOOLS, state.extraAllowedTools);
+      pushAudit('ALLOWLIST_UPDATED', {
+        extraAllowedApps: state.extraAllowedApps,
+        extraAllowedTools: state.extraAllowedTools,
+      });
+    },
+  };
+
+  pageWin.__geminiMcpAutoAllowV6 = publicApi;
+  win.__geminiMcpAutoAllowV6 = publicApi;
+
+  startUnthrottledEngine();
+  return publicApi;
+});

@@ -1588,13 +1588,17 @@ def run_watcher(
 
         if event is None and snap.get("ok") and static_since is not None:
             unchanged_sec = max(0.0, now - static_since)
-            if is_stale_stop_completed(
-                sentinel=snap.get("sentinel"),
-                stop_visible=bool(snap.get("stopVisible")),
-                unchanged_sec=unchanged_sec,
-                running_cards=int(snap.get("runningExecCards") or 0),
-                pending_cards=int(snap.get("pendingExecCards") or 0),
-                grace_sec=15.0,
+            if (
+                str(snap.get("lastTurnRole") or "").strip().lower() != "user"
+                and not bool(snap.get("awaitingReplyAfterSubmit"))
+                and is_stale_stop_completed(
+                    sentinel=snap.get("sentinel"),
+                    stop_visible=bool(snap.get("stopVisible")),
+                    unchanged_sec=unchanged_sec,
+                    running_cards=int(snap.get("runningExecCards") or 0),
+                    pending_cards=int(snap.get("pendingExecCards") or 0),
+                    grace_sec=15.0,
+                )
             ):
                 stale_stop_recovered = True
                 if snap.get("sentinel") == "DONE":

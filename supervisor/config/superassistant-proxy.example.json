@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "webcodex": {
+      "command": "python",
+      "args": [
+        "<PATH_TO_REPO>/bridge/server.py"
+      ],
+      "env": {
+        "WEBCODEX_UPSTREAM_URL": "http://127.0.0.1:7750/mcp",
+        "ATP_BRIDGE_HOST": "127.0.0.1",
+        "ATP_BRIDGE_PORT": "17755"
+      }
+    },
+    "web-supervisor": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "<PATH_TO_REPO>/mcp/supervisor_mcp.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "WEB_SUPERVISOR_CALLER": "browser",
+        "WEB_SUPERVISOR_CONTEXT_LIMIT": "400000",
+        "NO_PROXY": "localhost,127.0.0.1,::1",
+        "no_proxy": "localhost,127.0.0.1,::1"
+      }
+    }
+  }
+}

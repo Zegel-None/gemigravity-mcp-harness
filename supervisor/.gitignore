@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+logs/
+*.token
+*.jsonl
+.supervisor-backups/
+extension/backups/
+.srclight/
+.codegraph/
+.DS_Store
+Thumbs.db
+GEMINI_TASK.md

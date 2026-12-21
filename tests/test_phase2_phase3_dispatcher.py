@@ -881,3 +881,132 @@ def test_issue6_strip_function_result_and_submit_dropped_no_reply() -> None:
     )
     assert reason2 == "submit_dropped_no_reply" and code2 == 2
     assert code is not None and code != 0
+
+
+def test_v05_pessimistic_5h_circuit_and_structured_handoff_agent_managed_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import token_ledger as tl
+
+    monkeypatch.setenv("MCP_SUPERASSISTANT_DIR", str(tmp_path))
+    monkeypatch.setattr(mode_state, "get_base_dir", lambda: tmp_path)
+
+    # 1. Stale gemini-quota-state.json (48h old at 0%) + 4.2M 5h Gemini input tokens -> opens pessimistic circuit & triggers silent refresh
+    now_utc = datetime.datetime(2026, 12, 21, 8, 0, 0, tzinfo=datetime.timezone.utc)
+    now_ts = now_utc.timestamp()
+    stale_q = {"fiveHourPct": 0, "weeklyPct": 15, "capturedAt": now_ts - 172_800}
+    lp = tmp_path / "token-ledger.jsonl"
+    tl.reset_in_memory_state()
+    tl.record_gemini_turn_delta(
+        tab_id=303,
+        turn_delta=21,
+        model="gemini-4-carbon",
+        context_tokens=200_000,
+        ledger_path=lp,
+    )
+    ledger_5h = tl.summarize_recent_gemini_5h(ledger_path=lp, now_utc=now_utc)
+    assert ledger_5h["gemini_sum_input_tokens"] == 4_200_000
+
+    refresh_hits: list[str] = []
+    snap_pool = disp.PoolSnapshot(
+        build_available=True,
+        build_exhausted_today=False,
+        gemini_available=True,
+        gemini_5h_pct=0.0,
+    )
+    # Judge-review prefers gemini_web in batch mode, but pessimistic circuit throttles Gemini -> reroutes to Build & fires silent refresh
+    dec_throttled = disp.select_85_15_route_detail(
+        "judge-review",
+        snap_pool,
+        mode="batch",
+        now_utc=now_utc,
+        raw_quota_state=stale_q,
+        recent_5h_ledger_stats=ledger_5h,
+        usage_refresh_fn=lambda: refresh_hits.append("hit"),
+    )
+    assert refresh_hits == ["hit"]
+    assert dec_throttled.pool == "aistudio_build"
+    assert "gemini_5h_pessimistic_circuit_open" in dec_throttled.reason
+
+    snap_no_build = disp.PoolSnapshot(
+        build_available=False,
+        build_exhausted_today=True,
+        gemini_available=True,
+        gemini_5h_pct=0.0,
+    )
+    dec_pause = disp.select_85_15_route_detail(
+        "local-debug",
+        snap_no_build,
+        mode="batch",
+        now_utc=now_utc,
+        raw_quota_state=stale_q,
+        recent_5h_ledger_stats=ledger_5h,
+    )
+    assert dec_pause.pool is None
+    assert "gemini_5h_pessimistic_circuit_open" in dec_pause.reason
+
+    # 2. Structured handoff packet strictly < 4KB with required Spec 2.1 File 2 JSON Schema
+    pkt = disp.build_structured_handoff_packet(
+        mission_id="M-V05",
+        epoch=3,
+        goal="Run Gate 3 offline loopback test " + ("x" * 3000),
+        modified_files=[{"path": f"mcp/file_{i}.py", "sha8": "deadbeef"} for i in range(40)],
+        key_symbols=[f"sym_{i}" for i in range(30)],
+        pending_verifications=["pytest -q", "node test-streamable-mcp-hub.mjs"],
+    )
+    assert pkt["missionId"] == "M-V05" and pkt["epoch"] == 3
+    pkt_bytes = json.dumps(pkt, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(pkt_bytes) < 4096
+
+    # 3. prepare_managed_tab_for_subtask rotates ONLY agentManaged=True tabs (never human tabs, never protected App IDs, never new_app)
+    mstate = mode_state.update_mode_state(
+        mode="direct",
+        director_tab_id=101,
+        worker_tab_id=202,
+        mission_id="M-V05",
+        path=tmp_path / "supervisor-mode.json",
+    )
+    intervene_calls: list[tuple[str, int]] = []
+
+    def fake_intervene(action: str, tid: int) -> dict:
+        assert action != "new_app", "MUST NEVER call new_app!"
+        intervene_calls.append((action, tid))
+        return {"ok": True}
+
+    # Unbound human chat tab 999 at 150K tokens -> untouched!
+    r_human = disp.prepare_managed_tab_for_subtask(
+        tab_id=999,
+        worker_snap={"contextTokens": 150_000, "turnCount": 45, "url": "https://gemini.google.com/app/human"},
+        mode_state_obj=mstate,
+        intervene_fn=fake_intervene,
+    )
+    assert r_human["rotated"] is False and r_human["agentManaged"] is False
+    assert intervene_calls == []
+
+    # Protected App ID c076e051 even on bound tab 202 -> untouched!
+    r_prot = disp.prepare_managed_tab_for_subtask(
+        tab_id=202,
+        worker_snap={"contextTokens": 150_000, "turnCount": 45, "url": "https://aistudio.google.com/apps/c076e051-877b-48c8"},
+        mode_state_obj=mstate,
+        intervene_fn=fake_intervene,
+    )
+    assert r_prot["rotated"] is False and intervene_calls == []
+
+    # Managed worker tab 202 on non-protected app at 85K tokens -> rotates via new_session + returns <4KB handoffPacket!
+    r_rot = disp.prepare_managed_tab_for_subtask(
+        tab_id=202,
+        worker_snap={
+            "channelMode": "aistudio_build_app",
+            "contextTokens": 85_000,
+            "turnCount": 14,
+            "url": "https://aistudio.google.com/apps/11111111-2222-3333-4444-555555555555",
+        },
+        mode_state_obj=mstate,
+        goal="Verify Gate 4",
+        intervene_fn=fake_intervene,
+    )
+    assert r_rot["rotated"] is True and r_rot["agentManaged"] is True
+    assert intervene_calls == [("new_session", 202)]
+    assert r_rot["handoffPacket"]["missionId"] == "M-V05"
+    assert len(json.dumps(r_rot["handoffPacket"], ensure_ascii=False).encode("utf-8")) < 4096
+

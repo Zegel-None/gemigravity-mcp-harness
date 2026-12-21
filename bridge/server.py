@@ -156,6 +156,8 @@ def _ingest_tab_snapshot(
         "turnCount", "toolResultCount", "contextTokens", "contextTextChars",
         "contextModel", "uiSelectedModel", "liveDomModelLabel", "modelDowngraded",
         "quotaExhausted", "lastTurnRole", "lastReplyLen",
+        "agentManaged", "human_chat_high_ctx_advisory", "tabEpoch", "tabTurnSeq",
+        "nativeStreamableMcpMounted",
     )
     snap: dict[str, Any] = {k: body[k] for k in compact_keys if k in body}
     snap["tabId"] = tab_id
@@ -314,7 +316,7 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Supervisor-Token")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Supervisor-Token, X-Supervisor-Caller")
 
         def _send_json(self, code: int, obj: dict[str, Any]) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -910,11 +912,22 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                     return
 
                 req_id = str(body.get("requestId") or f"sup-{uuid.uuid4().hex[:12]}")
+                inner_payload = dict(body.get("payload")) if isinstance(body.get("payload"), dict) else {}
+                if action == "dispatch" and isinstance(rpc_tid, int) and not isinstance(rpc_tid, bool) and rpc_tid > 0:
+                    if "missionEpoch" not in inner_payload or "turnSeq" not in inner_payload:
+                        ms_mod = _load_mode_state_mod()
+                        if ms_mod is not None and hasattr(ms_mod, "advance_tab_turn_seq"):
+                            try:
+                                wm = ms_mod.advance_tab_turn_seq(rpc_tid, updated_by="bridge")
+                                inner_payload.setdefault("missionEpoch", wm["missionEpoch"])
+                                inner_payload.setdefault("turnSeq", wm["turnSeq"])
+                            except Exception:
+                                pass
                 payload = {
                     "requestId": req_id,
                     "action": action,
                     "tabId": body.get("tabId"),
-                    "payload": body.get("payload") if isinstance(body.get("payload"), dict) else {},
+                    "payload": inner_payload,
                 }
                 ev = threading.Event()
                 result_box: dict[str, Any] = {}
@@ -950,6 +963,106 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                     return
                 code = 200 if result_box.get("ok") else 502
                 self._send_json(code, result_box)
+                return
+
+            if path_only == "/supervisor/refresh_usage":
+                if not self._check_supervisor_auth(require_token=True):
+                    return
+                with _atp_lock:
+                    tabs_snapshot = list(_atp_tabs)
+                    hbs_snapshot = {k: dict(v) for k, v in _sup_heartbeats.items()}
+                    clients = list(_atp_sse_clients)
+                usage_tid: int | None = None
+                for t_rec in tabs_snapshot:
+                    if not isinstance(t_rec, dict):
+                        continue
+                    tid_cand = t_rec.get("tabId")
+                    t_url = str(t_rec.get("url") or "").lower()
+                    if not isinstance(tid_cand, int) or tid_cand <= 0:
+                        continue
+                    if any(pk in t_url for pk in ("c076e051", "96f9ea4b")):
+                        continue
+                    if "gemini.google.com" in t_url and ("/usage" in t_url or "/settings" in t_url):
+                        # Prefer background non-focused tab; never steal focus
+                        if not (t_rec.get("active") and t_rec.get("focused")):
+                            usage_tid = tid_cand
+                            break
+                        if usage_tid is None:
+                            usage_tid = tid_cand
+                if usage_tid is None:
+                    for h_tid, h_rec in hbs_snapshot.items():
+                        h_url = str(h_rec.get("url") or "").lower()
+                        if "gemini.google.com" in h_url and ("/usage" in h_url or "/settings" in h_url):
+                            usage_tid = h_tid
+                            break
+                if usage_tid is None:
+                    self._send_json(200, {"ok": False, "reason": "no_background_usage_tab"})
+                    return
+                if not clients:
+                    self._send_json(200, {"ok": False, "reason": "extension_not_connected", "tabId": usage_tid})
+                    return
+                req_id = f"sup-usage-{uuid.uuid4().hex[:10]}"
+                cmd_payload = {
+                    "requestId": req_id,
+                    "action": "inspect",
+                    "tabId": usage_tid,
+                    "payload": {"summaryOnly": True, "silent": True},
+                }
+                ev = threading.Event()
+                result_box: dict[str, Any] = {}
+                with _atp_lock:
+                    _sup_pending[req_id] = (ev, result_box)
+                frame = f"event: supervisor_cmd\ndata: {json.dumps(cmd_payload, ensure_ascii=False)}\n\n"
+                delivered = False
+                for q in reversed(clients):
+                    try:
+                        q.put_nowait(frame)
+                        delivered = True
+                        break
+                    except queue.Full:
+                        continue
+                if not delivered:
+                    with _atp_lock:
+                        _sup_pending.pop(req_id, None)
+                    self._send_json(200, {"ok": False, "reason": "extension_queue_full", "tabId": usage_tid})
+                    return
+                got_ack = ev.wait(timeout=4.0)
+                with _atp_lock:
+                    _sup_pending.pop(req_id, None)
+                self._send_json(
+                    200,
+                    {
+                        "ok": bool(got_ack and result_box.get("ok")),
+                        "tabId": usage_tid,
+                        "silent": True,
+                        "geminiQuota": dict(_sup_gemini_quota_cache) if _sup_gemini_quota_cache else None,
+                    },
+                )
+                return
+
+            if path_only == "/mcp/supervisor-rpc":
+                if not self._check_supervisor_auth(require_token=True):
+                    return
+                sup_mod = _load_supervisor_mcp_singleton()
+                if sup_mod is None or not hasattr(sup_mod, "handle_jsonrpc_request"):
+                    self._send_json(503, {"ok": False, "error": "supervisor_daemon_unavailable"})
+                    return
+                caller_hdr = str(self.headers.get("X-Supervisor-Caller") or body.get("_caller") or "host").strip().lower()
+                caller_role = "browser" if caller_hdr == "browser" else "host"
+                method_name = str(body.get("method") or "")
+                # Hold state lock for fast metadata calls; tool calls use mode_state / bridge fine-grained locks so 85s long-polls never block other tabs
+                if method_name in ("initialize", "ping", "tools/list"):
+                    with _SUPERVISOR_RPC_STATE_LOCK:
+                        rpc_resp = sup_mod.handle_jsonrpc_request(body, caller_role=caller_role)
+                else:
+                    rpc_resp = sup_mod.handle_jsonrpc_request(body, caller_role=caller_role)
+                if rpc_resp is None:
+                    self.send_response(204)
+                    self._send_cors_headers()
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self._send_json(200, rpc_resp)
                 return
 
             self._send_json(404, {"ok": False, "error": "not_found"})
@@ -1019,6 +1132,24 @@ def _summarize_tool_call(tool_name: str, arguments: dict[str, Any]) -> dict[str,
 
 _TOKEN_LEDGER_MOD: Any = None
 _TOKEN_LEDGER_CHECKED = False
+_MODE_STATE_MOD: Any = None
+_MODE_STATE_CHECKED = False
+_SUPERVISOR_SINGLETON_MOD: Any = None
+_SUPERVISOR_SINGLETON_LOCK = threading.Lock()
+_SUPERVISOR_RPC_STATE_LOCK = threading.Lock()
+
+
+def _ensure_mcp_sys_path() -> None:
+    mcp_candidates = [
+        Path(__file__).resolve().parent.parent / "mcp",
+        Path(os.environ.get("WEB_SUPERVISOR_REPO_DIR", "") or "") / "mcp",
+        Path(r"D:\Agent-Studio\antigravity-web-supervisor\mcp"),
+    ]
+    for cand in mcp_candidates:
+        if cand.is_dir() and ((cand / "token_ledger.py").is_file() or (cand / "supervisor_mcp.py").is_file()):
+            if str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+            break
 
 
 def _load_token_ledger() -> Any:
@@ -1026,22 +1157,44 @@ def _load_token_ledger() -> Any:
     if _TOKEN_LEDGER_CHECKED:
         return _TOKEN_LEDGER_MOD
     _TOKEN_LEDGER_CHECKED = True
-    mcp_candidates = [
-        Path(__file__).resolve().parent.parent / "mcp",
-        Path(os.environ.get("WEB_SUPERVISOR_REPO_DIR", "") or "") / "mcp",
-        Path(r"D:\Agent-Studio\antigravity-web-supervisor\mcp"),
-    ]
-    for cand in mcp_candidates:
-        if cand.is_dir() and (cand / "token_ledger.py").is_file():
-            if str(cand) not in sys.path:
-                sys.path.insert(0, str(cand))
-            break
+    _ensure_mcp_sys_path()
     try:
         import token_ledger as tl  # type: ignore[import-not-found]
         _TOKEN_LEDGER_MOD = tl
     except Exception:
         _TOKEN_LEDGER_MOD = None
     return _TOKEN_LEDGER_MOD
+
+
+def _load_mode_state_mod() -> Any:
+    global _MODE_STATE_MOD, _MODE_STATE_CHECKED
+    if _MODE_STATE_CHECKED:
+        return _MODE_STATE_MOD
+    _MODE_STATE_CHECKED = True
+    _ensure_mcp_sys_path()
+    try:
+        import mode_state as ms  # type: ignore[import-not-found]
+        _MODE_STATE_MOD = ms
+    except Exception:
+        _MODE_STATE_MOD = None
+    return _MODE_STATE_MOD
+
+
+def _load_supervisor_mcp_singleton() -> Any:
+    global _SUPERVISOR_SINGLETON_MOD
+    if _SUPERVISOR_SINGLETON_MOD is not None:
+        return _SUPERVISOR_SINGLETON_MOD
+    with _SUPERVISOR_SINGLETON_LOCK:
+        if _SUPERVISOR_SINGLETON_MOD is not None:
+            return _SUPERVISOR_SINGLETON_MOD
+        _ensure_mcp_sys_path()
+        try:
+            import supervisor_mcp as sup_mod  # type: ignore[import-not-found]
+            _SUPERVISOR_SINGLETON_MOD = sup_mod
+        except Exception as exc:
+            logger.warning("[ATP-BRIDGE] Failed to load supervisor_mcp singleton: %s", exc)
+            _SUPERVISOR_SINGLETON_MOD = None
+    return _SUPERVISOR_SINGLETON_MOD
 
 
 def _write_telemetry(tool_name: str, arguments: dict[str, Any], rpc_resp: dict[str, Any], duration_ms: int) -> None:

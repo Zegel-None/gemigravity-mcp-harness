@@ -161,6 +161,75 @@ def sample_edge_max_renderer_ram_mb() -> float | None:
         return None
 
 
+def sample_process_ram_mb_by_pid(pid: int) -> float | None:
+    """Return Working Set (MB) for an explicit renderer OS PID on win32 (never scans unrelated tabs)."""
+    if sys.platform != "win32" or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        h = k32.OpenProcess(0x0400 | 0x0010, False, int(pid))
+        if not h:
+            return None
+        try:
+            pmc = PROCESS_MEMORY_COUNTERS()
+            pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+            if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb) and pmc.WorkingSetSize > 0:
+                return round(int(pmc.WorkingSetSize) / (1024.0 * 1024.0), 1)
+        finally:
+            k32.CloseHandle(h)
+        return None
+    except Exception:
+        return None
+
+
+def attach_isolated_managed_ram(
+    tab_id: int,
+    snap: dict[str, Any],
+    mstate: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Attach rendererRamMb ONLY when tab_id is agentManaged and has a dedicated rendererPid.
+
+    Prevents global msedge.exe WorkingSet spikes (e.g. 2,266 MB on human-protected tabs c076e051 / 96f9ea4b)
+    from falsely triggering oom_high_risk on managed worker tasks.
+    """
+    if not isinstance(snap, dict) or not snap.get("ok"):
+        return snap
+    eff_state = mstate if isinstance(mstate, dict) else mode_state.load_mode_state()
+    app_hint = f"{snap.get('url') or ''} {snap.get('appletId') or ''}".strip()
+    is_managed = mode_state.is_tab_agent_managed(eff_state, tab_id, app_id=app_hint)
+    snap["agentManaged"] = bool(is_managed)
+    if not is_managed:
+        snap.pop("rendererRamMb", None)
+        snap["oomRisk"] = "low"
+        return snap
+    rpid = snap.get("rendererPid")
+    if isinstance(rpid, int) and not isinstance(rpid, bool) and rpid > 0:
+        pid_ram = sample_process_ram_mb_by_pid(rpid)
+        if pid_ram is not None:
+            snap["rendererRamMb"] = pid_ram
+    else:
+        snap.pop("rendererRamMb", None)
+    return snap
+
+
 def evaluate_role_tabs(
     tabs_by_role: dict[str, dict[str, Any]],
     *,
@@ -562,6 +631,8 @@ def _safe_to_auto_rescue(snap: dict[str, Any], *, allow_draft: bool = False) -> 
     if not snap.get("ok"):
         return False
     draft_len = int(snap.get("composerDraftLen") or 0)
+    if str(snap.get("state") or "") == "idle_pending_insert":
+        return True
     if not allow_draft and draft_len != 0:
         return False
     if allow_draft and draft_len > 0 and not snap.get("stopVisible"):
@@ -583,6 +654,8 @@ def evaluate_snapshot(
     last_progress_at: float,
     frozen_generating_sec: float,
     unresponsive_streak: int,
+    min_epoch: int = 0,
+    min_turn_seq: int = 0,
 ) -> tuple[str | None, int | None, str, str]:
     """Pure single-worker decision helper (unit-testable).
 
@@ -596,11 +669,32 @@ def evaluate_snapshot(
             return ("tab_or_bridge_offline", 2, diag, rec)
         return (None, None, diag, rec)
 
+    tab_epoch = int(snap.get("tabEpoch") or 0) if isinstance(snap.get("tabEpoch"), (int, float)) else 0
+    tab_turn_seq = int(snap.get("tabTurnSeq") or 0) if isinstance(snap.get("tabTurnSeq"), (int, float)) else 0
+    stale_watermark = (min_epoch > 0 and tab_epoch < min_epoch) or (min_turn_seq > 0 and tab_turn_seq < min_turn_seq)
+
     if diag in DONE_DIAGNOSES:
         _last_role = str(snap.get("lastTurnRole") or "")
+        if not _last_role:
+            _rturns = snap.get("recentTurns")
+            if isinstance(_rturns, list) and _rturns and isinstance(_rturns[-1], dict):
+                _last_role = str(_rturns[-1].get("role") or "")
         _awaiting = bool(snap.get("awaitingReplyAfterSubmit"))
+        if stale_watermark:
+            return (
+                None,
+                None,
+                "stale_watermark_done_ignored",
+                f"Ignoring previous-turn {diag} (tabEpoch={tab_epoch}<{min_epoch} or tabTurnSeq={tab_turn_seq}<{min_turn_seq}); waiting for current turn.",
+            )
         if _last_role != "user" and not _awaiting:
             return (diag, 0, diag, rec)
+        return (
+            None,
+            None,
+            "stale_last_turn_user_done_ignored",
+            f"Ignoring residual {diag} while lastTurnRole={_last_role or 'user'} / awaitingReply={_awaiting}; waiting for new assistant reply.",
+        )
 
     if diag in IMMEDIATE_ANOMALIES:
         return (diag, 2, diag, rec)
@@ -672,6 +766,13 @@ def evaluate_snapshot(
                     2,
                     "submit_dropped_no_reply",
                     "Submitted user/tool-result message received zero assistant reply (Issue #6); focus tab and nudge continuation.",
+                )
+            if stale_watermark:
+                return (
+                    None,
+                    None,
+                    "stale_watermark_idle_ignored",
+                    f"Waiting for tab watermark ({tab_epoch}/{tab_turn_seq}) to catch up to ({min_epoch}/{min_turn_seq}).",
                 )
             return ("settled_idle", 0, diag, rec)
 
@@ -1370,17 +1471,21 @@ def run_watcher(
         enforce_done_gate=False,
     )
 
+    init_mstate = mode_state.load_mode_state()
+    init_wm = mode_state.get_tab_watermarks(init_mstate, tab_id)
+    watch_min_turn_seq = int(init_wm.get("turnSeq") or 0)
+    watch_min_epoch = int(init_wm.get("missionEpoch") or 0) if watch_min_turn_seq > 0 else 0
+
     while True:
         polls += 1
         now = time.time()
         elapsed = now - t0
 
+        cur_mstate = mode_state.load_mode_state()
         snap = sup._rpc("inspect", tab_id=tab_id, payload={"recentTurns": 3}, timeout_sec=15.0)
         snap = sup._enrich_network_signals(tab_id, snap)
         snap = sup._enrich_context_tokens(tab_id, snap, fetch_if_missing=True)
-        ram_mb = sample_edge_max_renderer_ram_mb()
-        if ram_mb is not None and snap.get("ok"):
-            snap["rendererRamMb"] = ram_mb
+        snap = attach_isolated_managed_ram(tab_id, snap, cur_mstate)
         telem = sup._read_telemetry_summary(10, tab_id=tab_id)
         seen_error_keys, new_error_calls = _collect_new_wake_errors(telem, seen_error_keys, t0)
 
@@ -1440,6 +1545,8 @@ def run_watcher(
             last_progress_at=last_progress_at,
             frozen_generating_sec=frozen_generating_sec,
             unresponsive_streak=unresponsive_streak,
+            min_epoch=watch_min_epoch,
+            min_turn_seq=watch_min_turn_seq,
         )
 
         if event is None and snap.get("ok") and str(snap.get("channelMode") or "").lower() == "gemini":
@@ -1751,12 +1858,8 @@ def run_direct_pair_watcher(
         w_snap = sup._rpc("inspect", tab_id=worker_tab_id, payload={"recentTurns": 3}, timeout_sec=15.0)
         w_snap = sup._enrich_network_signals(worker_tab_id, w_snap)
         w_snap = sup._enrich_context_tokens(worker_tab_id, w_snap, fetch_if_missing=True)
-        ram_mb = sample_edge_max_renderer_ram_mb()
-        if ram_mb is not None:
-            if d_snap.get("ok"):
-                d_snap["rendererRamMb"] = ram_mb
-            if w_snap.get("ok"):
-                w_snap["rendererRamMb"] = ram_mb
+        d_snap = attach_isolated_managed_ram(director_tab_id, d_snap, mstate)
+        w_snap = attach_isolated_managed_ram(worker_tab_id, w_snap, mstate)
         d_telem = sup._read_telemetry_summary(10, tab_id=director_tab_id)
         w_telem = sup._read_telemetry_summary(10, tab_id=worker_tab_id)
         telem = w_telem

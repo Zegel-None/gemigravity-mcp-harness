@@ -25,6 +25,17 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     }catch{}
     return "other";
   };
+  const detectNativeStreamableMcp=(mode)=>{
+    if(typeof window<"u"&&window.__mcpNativeStreamableMounted===!0)return !0;
+    if(mode!=="gemini")return !1;
+    try{
+      const ds=document.documentElement&&document.documentElement.dataset;
+      if(ds&&ds.mcpNativeStreamable==="1")return !0;
+      const chips=document.querySelectorAll('[data-test-id*="mcp-server"], [data-test-id*="streamable-mcp"], [aria-label*="streamable-mcp" i], [aria-label*="127.0.0.1:3008" i]');
+      for(const c of chips){if(c&&c.isConnected)return !0;}
+    }catch{}
+    return !1;
+  };
   const isVis=(el)=>{
     if(!el||!el.isConnected||el.hidden||el.closest("[hidden]"))return!1;
     try{
@@ -461,32 +472,38 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     try{
       const QUOTA_CARD_RE=/reached\s+your\s+daily|daily\s+(?:google\s+ai\s+ultra\s+)?limit|link\s+(?:an?\s+)?api\s+key\s+to\s+continue|quota\s+exceeded|rate\s+limit\s+exceeded|usage\s+limit\s+resets?|limit\s+resets?\s+at|每日限额|已达到.{0,24}(?:每日)?限额|关联\s*API\s*密钥即可继续|配额已用完|额度已用完|达到使用上限|用量限额重置时间/i;
       const REGION_BLOCK_RE=/您所在的地区目前不支持|所在地区(?:目前)?不支持|当前地区不可用|暂不支持您所在的地区|not\s+(?:currently\s+)?(?:supported|available)\s+in\s+your\s+(?:region|country)|user\s+location\s+is\s+not\s+supported|available-regions/i;
+      const TOOL_NOISE_RE=/<function_result|stdout_tail|stopReason|exit_code|工具结果/i;
       if(/\/docs\/available-regions(?:[/?#]|$)/i.test(String(location.pathname||""))){
         regionBlocked=!0;
         regionMessage="Redirected to /docs/available-regions";
       }
       const qScope=root||document;
-      const qCands=Array.from(qScope.querySelectorAll('[class*="quota"], [class*="limit"], [class*="api-key"], [class*="upsell"], [class*="error"], [class*="banner"], [role="alert"], mat-card, section, div')).filter(el=>isVis(el)&&!el.closest("#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar, .function-block, .function-results-panel"));
-      let regionEl=null;
-      for(let i=qCands.length-1;i>=0;i--){
-        const el=qCands[i];
+      const CHAT_OR_CODE_EXCLUDE="#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar, .function-block, .function-results-panel, .function-result-container, ms-chat-turn, ms-turn, .chat-turn-container, .turn-container, .bubble, user-query, model-response, message-content, .model-response-text, pre, code";
+      const sysQuotaCands=Array.from(qScope.querySelectorAll('[role="alert"], mat-snack-bar-container, .mat-mdc-snack-bar-container, [class*="quota-banner"], [class*="quota-alert"], [class*="rate-limit"], [class*="limit-banner"], [class*="upsell-banner"], [class*="api-key-banner"], .quota-exceeded-banner, .error-banner')).filter(el=>isVis(el)&&!el.closest(CHAT_OR_CODE_EXCLUDE));
+      for(let i=sysQuotaCands.length-1;i>=0;i--){
+        const el=sysQuotaCands[i];
         const ct=String(el.textContent||"").replace(/\s+/g," ").trim();
-        if(ct.length>=8&&ct.length<=420){
-          if(!regionBlocked&&REGION_BLOCK_RE.test(ct)){
+        if(ct.length>=12&&ct.length<=420&&!TOOL_NOISE_RE.test(ct)&&QUOTA_CARD_RE.test(ct)){
+          quotaExhausted=!0;
+          quotaMessage=ct.slice(0,220);
+          break;
+        }
+      }
+      let regionEl=null;
+      if(!regionBlocked){
+        const rCands=Array.from(qScope.querySelectorAll('[role="alert"], mat-snack-bar-container, [class*="banner"], [class*="error"], mat-card')).filter(el=>isVis(el)&&!el.closest("#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar, .function-block, .function-results-panel, .function-result-container, pre, code"));
+        for(let i=rCands.length-1;i>=0;i--){
+          const el=rCands[i];
+          const ct=String(el.textContent||"").replace(/\s+/g," ").trim();
+          if(ct.length>=8&&ct.length<=420&&!TOOL_NOISE_RE.test(ct)&&REGION_BLOCK_RE.test(ct)){
             if(!lastBoundary||isAfter(el,lastBoundary)||!!el.closest('[role="alert"], [class*="banner"], [class*="error"]')){
               regionBlocked=!0;
               regionEl=el;
               regionMessage=ct.slice(0,220);
-            }
-          }
-          if(!quotaExhausted&&ct.length>=12&&QUOTA_CARD_RE.test(ct)){
-            if(!lastBoundary||isAfter(el,lastBoundary)||!!el.closest('[role="alert"], [class*="banner"], [class*="quota"]')){
-              quotaExhausted=!0;
-              quotaMessage=ct.slice(0,220);
+              break;
             }
           }
         }
-        if(quotaExhausted&&regionBlocked)break;
       }
       const retryBtns=Array.from(qScope.querySelectorAll("button, [role=button]")).filter(b=>{
         if(!isVis(b)||b.disabled||b.closest("#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar, .function-block, .function-results-panel"))return!1;
@@ -505,9 +522,16 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         }
       }
     }catch{}
+    if(!stopVisible&&pendingInsertButtons>0&&runningExecCards===0){
+      if(!window.__mcpPendingInsertSince)window.__mcpPendingInsertSince=Date.now();
+    }else{
+      window.__mcpPendingInsertSince=0;
+    }
+    const pendingInsertStuck8s=!stopVisible&&pendingInsertButtons>0&&runningExecCards===0&&window.__mcpPendingInsertSince>0&&(Date.now()-window.__mcpPendingInsertSince>8000);
     const liveExecPending=(runningExecCards>0||loadingPanels>0)?((window.__mcpExecPending||0)>0):((window.__mcpExecPending||0)>0&&pendingInsertButtons===0&&!composerHasResult);
     let state="idle";
     if(runningExecCards>0||loadingPanels>0||liveExecPending)state="tool_running";
+    else if(pendingInsertStuck8s)state="idle_pending_insert";
     else if(!stopVisible&&(pendingInsertButtons>0||composerHasResult))state="waiting_insert";
     else if(busy)state="generating";
     else if(regionBlocked)state="region_blocked";
@@ -551,8 +575,14 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     }
     const lastSubAt=typeof window.__mcpLastSubmitAt==="number"?window.__mcpLastSubmitAt:0;
     const awaitingReplyAfterSubmit=!effBusy&&!quotaExhausted&&((turnCount>0&&lastTurnRole==="user")||(lastSubAt>0&&Date.now()-lastSubAt>=3000&&!lastAssistantReply.trim()));
+    const isManagedTab=!!window.__mcpAgentManagedTab;
+    const humanHighCtxAdvisory=!isManagedTab&&((typeof contextTokens==="number"&&contextTokens>=80000)||turnCount>=30);
     const out={
-      agentManaged:!!window.__mcpAgentManagedTab,
+      agentManaged:isManagedTab,
+      human_chat_high_ctx_advisory:humanHighCtxAdvisory,
+      tabEpoch:Number(window.__mcpTabEpoch||0),
+      tabTurnSeq:Number(window.__mcpTabTurnSeq||0),
+      nativeStreamableMcpMounted:detectNativeStreamableMcp(mode),
       awaitingReplyAfterSubmit,
       lastSubmitAt:lastSubAt,
       ok:!0,
@@ -646,9 +676,14 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       return {ok:!1,error:"composer_has_user_draft",draftLen:pre.composerDraftLen,draftPreview:readDraft(adapter).trim().slice(0,120)};
     }
     window.__mcpAgentManagedTab=!0;
+    window.__mcpLastTabActivityTs=Date.now();
+    if(typeof pl.missionEpoch==="number"&&pl.missionEpoch>0)window.__mcpTabEpoch=Math.max(Number(window.__mcpTabEpoch||0),Math.floor(pl.missionEpoch));
+    if(typeof pl.turnSeq==="number"&&pl.turnSeq>=0)window.__mcpTabTurnSeq=Math.max(Number(window.__mcpTabTurnSeq||0),Math.floor(pl.turnSeq));
+    if(pl.nativeMcpMounted===!0)window.__mcpNativeStreamableMounted=!0;
+    const nativeMcpMounted=detectNativeStreamableMcp(pre.channelMode)||pl.nativeMcpMounted===!0;
     const injMode=String(pl.injectInstructions||"auto").toLowerCase();
     const toolLossBlocked=!pre.hasInstructionsChip&&pre.sentinel==="BLOCKED"&&/(?:webcodex|web-supervisor|mcp|superassistant|tool|工具)[\s\S]{0,140}(?:compaction|stripped|not\s+available|unavailable|missing|lost|re-?inject|未挂载|未提供|没有注入|缺失|丢失|剥离|不可用)/i.test(String(pre.sentinelReason||"")+" "+String(pre.lastReplyTail||""));
-    const shouldInject=injMode==="always"||(injMode==="auto"&&((pre.turnCount===0&&!pre.hasInstructionsChip)||toolLossBlocked));
+    const shouldInject=!nativeMcpMounted&&(injMode==="always"||(injMode==="auto"&&((pre.turnCount===0&&!pre.hasInstructionsChip)||toolLossBlocked)));
     let instructionsInjected=!1;
     let effectivePrompt=prompt;
     if(shouldInject&&typeof yw==="function"){
@@ -1054,6 +1089,9 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       inserted,
       submitted,
       instructionsInjected,
+      nativeStreamableMcpMounted:nativeMcpMounted,
+      tabEpoch:Number(window.__mcpTabEpoch||0),
+      tabTurnSeq:Number(window.__mcpTabTurnSeq||0),
       attachedCount,
       geminiToolSelected,
       geminiToolWarning,
@@ -1068,6 +1106,9 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
   }
   if(action==="intervene"){
     window.__mcpAgentManagedTab=!0;
+    window.__mcpLastTabActivityTs=Date.now();
+    if(typeof pl.missionEpoch==="number"&&pl.missionEpoch>0)window.__mcpTabEpoch=Math.max(Number(window.__mcpTabEpoch||0),Math.floor(pl.missionEpoch));
+    if(typeof pl.turnSeq==="number"&&pl.turnSeq>=0)window.__mcpTabTurnSeq=Math.max(Number(window.__mcpTabTurnSeq||0),Math.floor(pl.turnSeq));
     const sub=String(pl.interveneAction||pl.action||"").toLowerCase();
     const adapter=await getAdapter();
     if(sub==="select_model"){
@@ -1402,6 +1443,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       try{if(document.documentElement)document.documentElement.removeAttribute("data-mcp-token-usage");}catch{}
       try{window.dispatchEvent(new CustomEvent("mcp-token-tap-reset"));}catch{}
       try{if(typeof ve<"u"&&ve){if(typeof ve.clear==="function")ve.clear();else if(Array.isArray(ve.chips))ve.chips.length=0;}}catch{}
+      window.__mcpPendingInsertSince=0;
       return {
         ok:!0,
         mode:"in_app_new_chat",
@@ -1506,6 +1548,132 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         return {ok:!0,action:"retry_error",clicked:!0};
       }
       return {ok:!1,action:"retry_error",error:"retry_button_not_found"};
+    }
+    if(sub==="download_zip"){
+      const isBuildPage=(typeof pr==="function"&&pr())||getChannelMode()==="aistudio_build_app"||(location.hostname.includes("aistudio.google.com")&&/\/apps\//i.test(location.pathname));
+      if(!isBuildPage){
+        return {ok:!1,action:"download_zip",error:"only_supported_on_aistudio_build",channelMode:getChannelMode()};
+      }
+      const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+      const norm=(s)=>String(s||"").replace(/\s+/g," ").trim();
+      const waitFor=async(fn,ms=2600,step=100)=>{
+        const end=Date.now()+ms;
+        while(Date.now()<end){
+          let v=null;
+          try{v=fn();}catch{}
+          if(v)return v;
+          await sleep(step);
+        }
+        try{return fn()||null;}catch{return null;}
+      };
+      const isExtUi=(el)=>!!(el&&el.closest&&el.closest("#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, .function-results-panel"));
+      const isActionable=(el)=>!!(el&&el.isConnected&&isVis(el)&&!el.disabled&&el.getAttribute("aria-disabled")!=="true"&&!isExtUi(el));
+      const labelOf=(el)=>{
+        if(!el)return "";
+        const aria=String((el.getAttribute&&el.getAttribute("aria-label"))||"");
+        const tip=String((el.getAttribute&&(el.getAttribute("mattooltip")||el.getAttribute("data-tooltip")||el.getAttribute("title")))||"");
+        const txt=String(el.textContent||"");
+        return norm([aria,tip,txt].filter(Boolean).join(" "));
+      };
+      const triggerClick=(el)=>{
+        if(!el)return!1;
+        try{if(typeof el.focus==="function")el.focus();}catch{}
+        try{
+          el.dispatchEvent(new PointerEvent("pointerdown",{bubbles:!0,cancelable:!0}));
+          el.dispatchEvent(new MouseEvent("mousedown",{bubbles:!0,cancelable:!0}));
+          el.dispatchEvent(new PointerEvent("pointerup",{bubbles:!0,cancelable:!0}));
+          el.dispatchEvent(new MouseEvent("mouseup",{bubbles:!0,cancelable:!0}));
+        }catch{}
+        try{el.click();return!0;}catch{return!1;}
+      };
+      const isControlChecked=(el)=>{
+        if(!el)return!1;
+        if(el.getAttribute("aria-checked")==="true"||el.getAttribute("aria-selected")==="true"||el.getAttribute("aria-pressed")==="true")return!0;
+        if(el.classList&&(el.classList.contains("mat-button-toggle-checked")||el.classList.contains("mdc-tab--active")||el.classList.contains("active")||el.classList.contains("selected")))return!0;
+        if(el.closest&&el.closest(".mat-button-toggle-checked, .mdc-tab--active, [aria-checked='true'], [aria-selected='true']"))return!0;
+        try{if(el.querySelector&&el.querySelector("input[type='radio']:checked"))return!0;}catch{}
+        return!1;
+      };
+      const findCodeViewToggle=()=>{
+        const candidates=Array.from(document.querySelectorAll('[role="radio"], [role="tab"], mat-button-toggle button, mat-button-toggle, button')).filter(isActionable);
+        for(const el of candidates){
+          const aria=norm((el.getAttribute&&el.getAttribute("aria-label"))||"");
+          const rawTxt=norm(el.textContent||"");
+          const iconTxt=norm(el.querySelector&&el.querySelector("mat-icon, .material-symbols-outlined, .material-icons")?.textContent||"");
+          const cleanTxt=iconTxt&&rawTxt.toLowerCase().startsWith(iconTxt.toLowerCase())?norm(rawTxt.slice(iconTxt.length)):rawTxt;
+          if(/^(?:code|code\s*view|code\s*editor|代码|代码视图)$/i.test(aria)||/^(?:code|代码|代码视图)$/i.test(cleanTxt)||/^(?:code\s+code|code\s+代码)$/i.test(rawTxt)){
+            return el.tagName==="MAT-BUTTON-TOGGLE"?(el.querySelector("button")||el):el;
+          }
+        }
+        return null;
+      };
+      const findExportBtn=()=>{
+        const btns=Array.from(document.querySelectorAll('button, [role="button"]')).filter(isActionable);
+        for(const b of btns){
+          const lbl=labelOf(b);
+          if(/export\s*options|导出选项|export\s*app|导出应用|download\s*options|下载选项/i.test(lbl)){
+            return {el:b,label:lbl,direct:!1};
+          }
+        }
+        for(const b of btns){
+          const lbl=labelOf(b);
+          if(/download\s*(?:as\s*)?(?:a\s*)?\.?zip(?:\s*file)?|下载为?\s*\.?zip|导出为?\s*\.?zip|^download\s*app$|^下载应用$/i.test(lbl)){
+            const hasPopup=!!(b.getAttribute("aria-haspopup")||b.classList.contains("mat-mdc-menu-trigger")||b.classList.contains("mat-menu-trigger"));
+            return {el:b,label:lbl,direct:!hasPopup};
+          }
+        }
+        return null;
+      };
+      let switchedToCodeView=!1;
+      const codeToggle=findCodeViewToggle();
+      if(codeToggle&&!isControlChecked(codeToggle)){
+        triggerClick(codeToggle);
+        switchedToCodeView=!0;
+        await waitFor(()=>isControlChecked(codeToggle)||!!findExportBtn(),1800,90);
+        await sleep(120);
+      }else if(!findExportBtn()&&codeToggle){
+        triggerClick(codeToggle);
+        switchedToCodeView=!0;
+        await waitFor(()=>!!findExportBtn(),1500,90);
+      }
+      const expTarget=await waitFor(()=>findExportBtn(),2400,100);
+      if(!expTarget){
+        return {ok:!1,action:"download_zip",error:"export_options_button_not_found",switchedToCodeView};
+      }
+      triggerClick(expTarget.el);
+      if(expTarget.direct){
+        await sleep(150);
+        if(window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function")window.__mcpWatchdog.markActivity("download-zip");
+        return {ok:!0,action:"download_zip",clicked:!0,direct:!0,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel:expTarget.label};
+      }
+      const zipMenuItem=await waitFor(()=>{
+        const scopes=Array.from(document.querySelectorAll('.cdk-overlay-container, .cdk-overlay-pane, .mat-mdc-menu-panel, [role="menu"]'));
+        const pool=scopes.length>0
+          ?scopes.flatMap(s=>Array.from(s.querySelectorAll('[role="menuitem"], button.mat-mdc-menu-item, .mat-mdc-menu-item, a[download], button, a')))
+          :Array.from(document.querySelectorAll('[role="menuitem"], button.mat-mdc-menu-item, .mat-mdc-menu-item'));
+        for(const item of pool){
+          if(item===expTarget.el||!isActionable(item))continue;
+          const lbl=labelOf(item);
+          if(/download\s*(?:as\s*)?(?:a\s*)?\.?zip(?:\s*file)?|下载为?\s*\.?zip|导出为?\s*\.?zip|\.zip\s*file|\.zip\s*文件|^download\s*app$|^下载应用$/i.test(lbl)){
+            return {el:item,label:lbl};
+          }
+        }
+        return null;
+      },3000,90);
+      if(!zipMenuItem){
+        return {ok:!1,action:"download_zip",error:"download_zip_menu_item_not_found",switchedToCodeView,exportButtonLabel:expTarget.label};
+      }
+      triggerClick(zipMenuItem.el);
+      await sleep(150);
+      if(window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function")window.__mcpWatchdog.markActivity("download-zip");
+      return {
+        ok:!0,
+        action:"download_zip",
+        clicked:!0,
+        switchedToCodeView,
+        exportButtonLabel:expTarget.label,
+        menuItemLabel:zipMenuItem.label
+      };
     }
     return {ok:!1,error:"unknown_intervene_action:"+sub};
   }
@@ -1836,5 +2004,171 @@ try{
       setTimeout(_pushUsageHb,1500);
       setInterval(_pushUsageHb,60000);
     }
+  }
+  if(!window.__mcpSseNoiseGuard){
+    const SWR_TTL_MS=300000;
+    const SWR_MAX_STALE_MS=900000;
+    const HIDDEN_IDLE_BACKOFF_MS=60000;
+    const UNMANAGED_PAUSE_IDLE_MS=600000;
+    const _swrStore=new Map();
+    let _lastRealPingTs=0;
+    let _pausedForIdle=!1;
+    let _boundClient=null;
+    window.__mcpLastTabActivityTs=window.__mcpLastTabActivityTs||Date.now();
+    const _markActive=()=>{
+      window.__mcpLastTabActivityTs=Date.now();
+      if(_pausedForIdle){
+        _pausedForIdle=!1;
+        if(_boundClient&&typeof _boundClient.__mcpOrigPing==="function"){
+          try{Promise.resolve(_boundClient.__mcpOrigPing.call(_boundClient)).catch(()=>{});}catch{}
+        }
+      }
+    };
+    ["keydown","mousedown","pointerdown","focus"].forEach((evName)=>{
+      try{window.addEventListener(evName,_markActive,{passive:!0,capture:!0});}catch{}
+    });
+    try{
+      document.addEventListener("visibilitychange",()=>{
+        if(typeof document<"u"&&!document.hidden)_markActive();
+      },{passive:!0});
+    }catch{}
+    const getPingPolicy=()=>{
+      const now=Date.now();
+      const idleMs=Math.max(0,now-Number(window.__mcpLastTabActivityTs||now));
+      const hidden=typeof document<"u"&&document.hidden===!0;
+      const managed=!!window.__mcpAgentManagedTab;
+      if(!managed&&hidden&&idleMs>=UNMANAGED_PAUSE_IDLE_MS){
+        return {mode:"paused_unmanaged_10m",minIntervalMs:Infinity,idleMs,hidden,managed};
+      }
+      if(hidden&&idleMs>=HIDDEN_IDLE_BACKOFF_MS){
+        return {mode:"backoff_hidden_60s",minIntervalMs:HIDDEN_IDLE_BACKOFF_MS,idleMs,hidden,managed};
+      }
+      return {mode:"active",minIntervalMs:0,idleMs,hidden,managed};
+    };
+    const swrFetch=(key,fetcher,forceRefresh=!1)=>{
+      const now=Date.now();
+      const entry=_swrStore.get(key);
+      if(!forceRefresh&&entry&&entry.hasValue){
+        const age=now-entry.ts;
+        if(age<SWR_TTL_MS){
+          entry.hits=(entry.hits||0)+1;
+          return Promise.resolve(entry.value);
+        }
+        if(age<SWR_MAX_STALE_MS){
+          entry.hits=(entry.hits||0)+1;
+          if(!entry.inflight){
+            entry.inflight=Promise.resolve().then(()=>fetcher()).then((fresh)=>{
+              _swrStore.set(key,{hasValue:!0,value:fresh,ts:Date.now(),inflight:null,hits:entry.hits});
+              return fresh;
+            }).catch(()=>{entry.inflight=null;});
+          }
+          return Promise.resolve(entry.value);
+        }
+      }
+      if(entry&&entry.inflight)return entry.inflight;
+      const p=Promise.resolve().then(()=>fetcher()).then((val)=>{
+        _swrStore.set(key,{hasValue:!0,value:val,ts:Date.now(),inflight:null,hits:entry?entry.hits||0:0});
+        return val;
+      }).catch((err)=>{
+        const cur=_swrStore.get(key);
+        if(cur)cur.inflight=null;
+        if(entry&&entry.hasValue)return entry.value;
+        throw err;
+      });
+      _swrStore.set(key,{hasValue:!!(entry&&entry.hasValue),value:entry?entry.value:void 0,ts:entry?entry.ts:0,inflight:p,hits:entry?entry.hits||0:0});
+      return p;
+    };
+    const throttlePing=(runPing)=>{
+      const pol=getPingPolicy();
+      const now=Date.now();
+      if(pol.mode==="paused_unmanaged_10m"){
+        _pausedForIdle=!0;
+        return Promise.resolve({ok:!0,throttled:!0,mode:pol.mode});
+      }
+      if(pol.minIntervalMs>0&&_lastRealPingTs>0&&(now-_lastRealPingTs)<pol.minIntervalMs){
+        return Promise.resolve({ok:!0,throttled:!0,mode:pol.mode});
+      }
+      _lastRealPingTs=now;
+      return Promise.resolve().then(()=>runPing());
+    };
+    const attachMcpClient=(client)=>{
+      if(!client||typeof client!=="object")return client;
+      _boundClient=client;
+      const proto=Object.getPrototypeOf(client);
+      const target=(proto&&proto!==Object.prototype)?proto:client;
+      if(target.__mcpSseGuardAttached)return client;
+      Object.defineProperty(target,"__mcpSseGuardAttached",{value:!0,enumerable:!1,configurable:!0});
+      for(const mName of ["getAvailableTools","listTools"]){
+        if(typeof target[mName]==="function"){
+          const orig=target[mName];
+          target[mName]=function(forceRefresh,...rest){
+            const explicitForce=forceRefresh===!0&&window.__mcpAllowForcedListRefresh===!0;
+            const sessKey="tools::"+String(typeof location<"u"?location.origin:"default");
+            return swrFetch(sessKey,()=>orig.apply(this,[!0,...rest]),explicitForce);
+          };
+        }
+      }
+      for(const mName of ["getAvailableResources","listResources"]){
+        if(typeof target[mName]==="function"){
+          const orig=target[mName];
+          target[mName]=function(forceRefresh,...rest){
+            const explicitForce=forceRefresh===!0&&window.__mcpAllowForcedListRefresh===!0;
+            const sessKey="resources::"+String(typeof location<"u"?location.origin:"default");
+            return swrFetch(sessKey,()=>orig.apply(this,[!0,...rest]),explicitForce);
+          };
+        }
+      }
+      for(const pName of ["ping","sendPing"]){
+        if(typeof target[pName]==="function"){
+          const orig=target[pName];
+          target.__mcpOrigPing=orig;
+          target[pName]=function(...rest){
+            return throttlePing(()=>orig.apply(this,rest));
+          };
+        }
+      }
+      return client;
+    };
+    try{
+      if(typeof chrome<"u"&&chrome&&chrome.runtime&&typeof chrome.runtime.sendMessage==="function"&&!chrome.runtime.__mcpSseWrapped){
+        const _origSend=chrome.runtime.sendMessage.bind(chrome.runtime);
+        const _wrappedSend=(...args)=>{
+          const msg=args[0];
+          if(msg&&typeof msg==="object"){
+            const t=String(msg.type||msg.method||msg.action||"");
+            if(t&&!t.startsWith("supervisor:")&&!t.startsWith("atp:")){
+              const hasCb=typeof args[args.length-1]==="function";
+              if(!hasCb){
+                if(/^(?:mcp:)?(?:tools\/list|list[-_]?tools|get[-_]?tools)$/i.test(t)){
+                  return swrFetch("rt_tools::"+String(location.origin||""),()=>_origSend(...args),!!msg.forceRefresh&&!!window.__mcpAllowForcedListRefresh);
+                }
+                if(/^(?:mcp:)?(?:resources\/list|list[-_]?resources|get[-_]?resources)$/i.test(t)){
+                  return swrFetch("rt_resources::"+String(location.origin||""),()=>_origSend(...args),!!msg.forceRefresh&&!!window.__mcpAllowForcedListRefresh);
+                }
+                if(/^(?:mcp:)?ping$/i.test(t)){
+                  return throttlePing(()=>_origSend(...args));
+                }
+              }
+            }
+          }
+          return _origSend(...args);
+        };
+        Object.defineProperty(_wrappedSend,"__mcpSseWrapped",{value:!0});
+        chrome.runtime.sendMessage=_wrappedSend;
+      }
+    }catch{}
+    window.__mcpSseNoiseGuard={
+      SWR_TTL_MS,
+      getPingPolicy,
+      swrFetch,
+      throttlePing,
+      attachMcpClient,
+      clearCache:()=>_swrStore.clear(),
+      getCacheStats:()=>{
+        const out={};
+        for(const [k,v] of _swrStore.entries())out[k]={ageMs:v.ts?Date.now()-v.ts:-1,hits:v.hits||0,hasValue:!!v.hasValue};
+        return out;
+      }
+    };
   }
 }catch{}

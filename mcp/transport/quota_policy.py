@@ -13,12 +13,23 @@ Ported and refined from AIStudio2API's `internal/aistudio/quota.go`:
 from __future__ import annotations
 
 import datetime
+import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .base import _opt_int
+try:
+    from .base import _opt_int
+except ImportError:  # pragma: no cover
+    def _opt_int(val: Any) -> int | None:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
 
 try:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -28,6 +39,13 @@ except ImportError:  # pragma: no cover
 
 PLAN_LIMIT_BACKOFF_SEC = (60, 300, 900, 1800, 3600)
 REJECTED_SIZE_BACKOFF_SEC = (300, 900, 1800, 3600)
+
+GEMINI_USAGE_MAX_AGE_SEC = int((os.environ.get("HARNESS_GEMINI_USAGE_MAX_AGE_SEC") or "300").strip() or "300")
+GEMINI_PESSIMISTIC_5H_INPUT_BUDGET = int((os.environ.get("HARNESS_GEMINI_5H_INPUT_BUDGET") or "4500000").strip() or "4500000")
+GEMINI_PESSIMISTIC_5H_TURN_BUDGET = int((os.environ.get("HARNESS_GEMINI_5H_TURN_BUDGET") or "40").strip() or "40")
+MANAGED_SESSION_MAX_CTX_TOKENS = int((os.environ.get("HARNESS_MANAGED_MAX_CTX_TOKENS") or "80000").strip() or "80000")
+MANAGED_SESSION_MAX_TURNS = int((os.environ.get("HARNESS_MANAGED_MAX_TURNS") or "30").strip() or "30")
+PROTECTED_APP_IDS: tuple[str, ...] = ("c076e051", "96f9ea4b")
 
 _QUOTA_LIMIT_RE = re.compile(r"limit:\s*(\d+)", re.I)
 _USAGE_LIMIT_RESET_RE = re.compile(
@@ -784,3 +802,176 @@ def select_85_15_route(
         target_weight_split=split_label,
         reason=f"No healthy non-locked pool for {task_type} (mode={eff_mode}, excluded={sorted(exclude_pools or set())}).",
     )
+
+
+def _env_or_const_int(env_name: str, default_val: int) -> int:
+    raw = (os.environ.get(env_name) or "").strip()
+    if not raw:
+        return int(default_val)
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return int(default_val)
+
+
+def _coerce_epoch_sec(val: Any) -> float | None:
+    if val is None or isinstance(val, bool) or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return (f / 1000.0) if f > 1e12 else f
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+            return (f / 1000.0) if f > 1e12 else f
+        except ValueError:
+            dt = _parse_iso(s)
+            return dt.timestamp() if dt is not None else None
+    return None
+
+
+@dataclass(frozen=True)
+class GeminiQuotaEffectiveState:
+    raw_five_hour_pct: float
+    pessimistic_pct: float
+    effective_five_hour_pct: float
+    is_stale: bool
+    age_sec: float
+    throttle_gemini_pool: bool
+    require_usage_refresh: bool
+    reason: str
+
+
+def evaluate_effective_gemini_quota(
+    raw_quota_state: dict[str, Any] | None,
+    recent_5h_ledger_stats: dict[str, Any] | None,
+    now_ts: float | None = None,
+) -> GeminiQuotaEffectiveState:
+    """Combine /usage snapshot with 5h local ledger consumption to prevent blind pool drain."""
+    q_obj = raw_quota_state if isinstance(raw_quota_state, dict) else {}
+    l_obj = recent_5h_ledger_stats if isinstance(recent_5h_ledger_stats, dict) else {}
+    cur_now = float(now_ts) if now_ts is not None else time.time()
+
+    max_age_sec = _env_or_const_int("HARNESS_GEMINI_USAGE_MAX_AGE_SEC", GEMINI_USAGE_MAX_AGE_SEC)
+    input_budget = _env_or_const_int("HARNESS_GEMINI_5H_INPUT_BUDGET", GEMINI_PESSIMISTIC_5H_INPUT_BUDGET)
+    turn_budget = _env_or_const_int("HARNESS_GEMINI_5H_TURN_BUDGET", GEMINI_PESSIMISTIC_5H_TURN_BUDGET)
+
+    raw_pct_val = q_obj.get("fiveHourPct")
+    if raw_pct_val is None:
+        raw_pct_val = q_obj.get("five_hour_pct", q_obj.get("raw_five_hour_pct", 0.0))
+    try:
+        raw_pct = max(0.0, min(100.0, float(raw_pct_val or 0.0)))
+    except (TypeError, ValueError):
+        raw_pct = 0.0
+
+    captured_raw = q_obj.get("capturedAt")
+    if captured_raw is None:
+        captured_raw = q_obj.get("captured_at", q_obj.get("updatedAt"))
+    captured_ts = _coerce_epoch_sec(captured_raw)
+    if captured_ts is None:
+        is_stale = True
+        age_sec = 999999.0
+    else:
+        age_sec = round(max(0.0, cur_now - captured_ts), 1)
+        is_stale = age_sec > float(max_age_sec)
+
+    sum_in_raw = l_obj.get("gemini_sum_input_tokens")
+    if sum_in_raw is None:
+        sum_in_raw = l_obj.get("sum_input_tokens", l_obj.get("prompt_tokens", 0))
+    turns_raw = l_obj.get("gemini_managed_turns")
+    if turns_raw is None:
+        turns_raw = l_obj.get("managed_turns", l_obj.get("turns", 0))
+    try:
+        gemini_sum_input_tokens = max(0, int(sum_in_raw or 0))
+    except (TypeError, ValueError):
+        gemini_sum_input_tokens = 0
+    try:
+        gemini_managed_turns = max(0, int(turns_raw or 0))
+    except (TypeError, ValueError):
+        gemini_managed_turns = 0
+
+    pessimistic_pct = round(
+        min(
+            100.0,
+            max(
+                gemini_sum_input_tokens / float(max(1, input_budget)),
+                gemini_managed_turns / float(max(1, turn_budget)),
+            )
+            * 100.0,
+        ),
+        2,
+    )
+    effective_pct = round(max(raw_pct, pessimistic_pct), 2)
+    throttle = bool(effective_pct >= 85.0 or (is_stale and gemini_managed_turns >= turn_budget))
+    require_refresh = bool(is_stale)
+
+    reasons: list[str] = []
+    if throttle:
+        reasons.append("gemini_5h_pessimistic_circuit_open")
+    if is_stale:
+        reasons.append(f"usage_stale(age={age_sec:.0f}s>{max_age_sec}s)")
+    else:
+        reasons.append(f"usage_fresh(age={age_sec:.0f}s)")
+    reasons.append(
+        f"raw={raw_pct:.1f}%,pessimistic={pessimistic_pct:.1f}%(in={gemini_sum_input_tokens},turns={gemini_managed_turns}),eff={effective_pct:.1f}%"
+    )
+    return GeminiQuotaEffectiveState(
+        raw_five_hour_pct=raw_pct,
+        pessimistic_pct=pessimistic_pct,
+        effective_five_hour_pct=effective_pct,
+        is_stale=is_stale,
+        age_sec=age_sec,
+        throttle_gemini_pool=throttle,
+        require_usage_refresh=require_refresh,
+        reason="; ".join(reasons),
+    )
+
+
+def check_session_rotation_policy(
+    *,
+    agent_managed: bool,
+    tab_id: int,
+    app_id: str = "",
+    current_ctx_tokens: int = 0,
+    turn_count: int = 0,
+) -> dict[str, Any]:
+    """Enforce 80K/30-turn auto-handoff rotation strictly on agentManaged background tabs.
+
+    Human manual chat tabs (agent_managed=False) and protected Build apps (c076e051 / 96f9ea4b)
+    NEVER trigger automatic session rotation.
+    """
+    _ = tab_id
+    if (os.environ.get("HARNESS_DISABLE_AUTO_ROTATION") or "").strip() == "1":
+        return {"action": "none", "advisory": False, "reason": "disabled_by_env"}
+
+    max_ctx = _env_or_const_int("HARNESS_MANAGED_MAX_CTX_TOKENS", MANAGED_SESSION_MAX_CTX_TOKENS)
+    max_turns = _env_or_const_int("HARNESS_MANAGED_MAX_TURNS", MANAGED_SESSION_MAX_TURNS)
+    ctx_val = max(0, int(current_ctx_tokens or 0))
+    turns_val = max(0, int(turn_count or 0))
+    over_budget = (ctx_val >= max_ctx) or (turns_val >= max_turns)
+
+    app_low = str(app_id or "").lower()
+    is_protected = any(k in app_low for k in PROTECTED_APP_IDS)
+    if is_protected or not bool(agent_managed):
+        return {
+            "action": "none",
+            "advisory": bool(over_budget),
+            "reason": "human_or_protected_tab",
+        }
+
+    if over_budget:
+        return {
+            "action": "rotate_handoff",
+            "advisory": True,
+            "reason": f"ctx={ctx_val},turns={turns_val}",
+        }
+
+    return {
+        "action": "none",
+        "advisory": False,
+        "reason": "within_budget",
+    }
+

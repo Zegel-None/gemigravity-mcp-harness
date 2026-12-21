@@ -47,7 +47,11 @@ from transport import (  # noqa: E402
 )
 
 SERVER_VERSION = "1.4.12"
-BRIDGE_BASE = os.environ.get("WEB_SUPERVISOR_BRIDGE_URL", "http://127.0.0.1:17755").rstrip("/")
+BRIDGE_BASE = (
+    os.environ.get("WEB_SUPERVISOR_BRIDGE_URL")
+    or os.environ.get("WEB_SUPERVISOR_BRIDGE")
+    or "http://127.0.0.1:17755"
+).rstrip("/")
 LOG_DIR = mode_state.get_base_dir()
 TELEMETRY_FILE = LOG_DIR / "tool-telemetry.jsonl"
 SUPERVISOR_LOG = LOG_DIR / "web-supervisor-mcp.log"
@@ -1125,16 +1129,42 @@ QUOTA_LIMIT_PHRASES = (
 )
 
 
+_TOOL_OUTPUT_NOISE_TOKENS: tuple[str, ...] = (
+    "<function_result",
+    "stdout_tail",
+    "stopreason",
+    "exit_code",
+)
+
+
+def _contains_tool_output_noise(text: str) -> bool:
+    if not text:
+        return False
+    if "工具结果" in text:
+        return True
+    low = text.lower()
+    return any(tok in low for tok in _TOOL_OUTPUT_NOISE_TOKENS)
+
+
 def _looks_like_quota_exhausted(inspect_data: dict[str, Any]) -> bool:
     sentinel = inspect_data.get("sentinel")
     if sentinel == "DONE":
         return False
-    reason = str(inspect_data.get("sentinelReason") or "").lower()
+    raw_reason = str(inspect_data.get("sentinelReason") or "")
+    raw_tail = str(inspect_data.get("lastReplyTail") or "").strip()
+    raw_reply = str(inspect_data.get("lastAssistantReply") or "")
+    if (
+        _contains_tool_output_noise(raw_reason)
+        or _contains_tool_output_noise(raw_tail)
+        or (not raw_tail and _contains_tool_output_noise(raw_reply))
+    ):
+        return False
+    reason = raw_reason.lower()
     if quota_policy.is_aistudio_new_app_limit_text(reason):
         return False
     if sentinel == "BLOCKED" and any(p in reason for p in QUOTA_LIMIT_PHRASES):
         return True
-    tail = str(inspect_data.get("lastReplyTail") or "").strip()
+    tail = raw_tail
     total_len = int(inspect_data.get("lastReplyLen") or len(tail))
     # Only classify reply text as quota exhaustion when the reply is a short error notice (avoids false positives on code/docs discussing rate limits)
     if not tail or total_len > 360:
@@ -2055,8 +2085,12 @@ def _classify_health(
     last_event = str(wd.get("lastEvent") or "")
     consec_fmt = int(wd.get("consecutiveFormatNudges") or 0)
     consec_err = int(telemetry.get("consecutiveTailErrors") or 0)
-    oom_risk = str(inspect_data.get("oomRisk") or "low")
-    renderer_ram_mb = inspect_data.get("rendererRamMb")
+    raw_url_or_app = f"{inspect_data.get('url') or ''} {inspect_data.get('appletId') or ''}".lower()
+    is_protected_or_unmanaged = (inspect_data.get("agentManaged") is False) or any(
+        pid in raw_url_or_app for pid in quota_policy.PROTECTED_APP_IDS
+    )
+    oom_risk = "low" if is_protected_or_unmanaged else str(inspect_data.get("oomRisk") or "low")
+    renderer_ram_mb = None if is_protected_or_unmanaged else inspect_data.get("rendererRamMb")
     if isinstance(renderer_ram_mb, (int, float)) and float(renderer_ram_mb) >= 1536.0:
         oom_risk = "high"
     ctx_tokens = inspect_data.get("contextTokens")
@@ -2169,6 +2203,11 @@ def _classify_health(
         if oom_risk == "high":
             return ("working_oom_warning", "Worker is active, but AI Studio Build turn/DOM count is high; plan a HANDOFF.md rotation after this run.")
         return ("working", "Worker is actively generating or executing a WebCodex tool.")
+    if state == "idle_pending_insert":
+        return (
+            "needs_rescue",
+            "Worker has pending insert buttons for >8s (idle_pending_insert); call web_intervene(action='rescue').",
+        )
     if state in ("waiting_insert", "plan_b_recovering") or unsubmitted_tool_out:
         if idle_ms >= 8000:
             return ("needs_rescue", f"Worker has pending cards/results for {round(idle_ms/1000,1)}s; call web_intervene(action='rescue').")
@@ -3041,7 +3080,13 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                         "Reload extension / verify quota, or pass allow_weak_model=true to send anyway."
                     ),
                 }
+        wm = mode_state.advance_tab_turn_seq(tab_id, updated_by=caller)
+        dispatch_payload["missionEpoch"] = wm["missionEpoch"]
+        dispatch_payload["turnSeq"] = wm["turnSeq"]
         disp = _rpc("dispatch", tab_id=tab_id, payload=dispatch_payload, timeout_sec=28.0)
+        if isinstance(disp, dict):
+            disp.setdefault("missionEpoch", wm["missionEpoch"])
+            disp.setdefault("turnSeq", wm["turnSeq"])
         if model_restore_info is not None and model_restore_info.get("attempted") and isinstance(disp, dict):
             disp["modelAutoRestore"] = model_restore_info
         if compaction_tool_reinject and isinstance(disp, dict):
@@ -3377,6 +3422,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     ):
                         eff_nudge_inj = "always"
                         auto_upgraded = True
+            wm = mode_state.advance_tab_turn_seq(tab_id, updated_by=caller)
             nres = _rpc(
                 "dispatch",
                 tab_id=tab_id,
@@ -3385,9 +3431,14 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     "injectInstructions": eff_nudge_inj,
                     "autoSubmit": True,
                     "forceOverwriteDraft": bool(args.get("force_overwrite_draft", False)),
+                    "missionEpoch": wm["missionEpoch"],
+                    "turnSeq": wm["turnSeq"],
                 },
                 timeout_sec=28.0,
             )
+            if isinstance(nres, dict):
+                nres.setdefault("missionEpoch", wm["missionEpoch"])
+                nres.setdefault("turnSeq", wm["turnSeq"])
             if auto_upgraded and isinstance(nres, dict):
                 nres["instructionsAutoUpgraded"] = "compaction_or_tool_loss"
             return nres
@@ -3944,18 +3995,22 @@ def _tools_for_caller(caller: str | None = None, mode: str | None = None) -> lis
     return projected
 
 
-def _dispatch_jsonrpc_msg(msg: dict[str, Any]) -> None:
+def handle_jsonrpc_request(
+    msg: dict[str, Any],
+    *,
+    caller_role: str | None = None,
+) -> dict[str, Any] | None:
     msg_id = msg.get("id")
     method = str(msg.get("method") or "")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
 
     if msg_id is None:
-        return
+        return None
 
-    if method == "initialize":
-        client_proto = str(params.get("protocolVersion") or "2024-11-05")
-        _write_jsonrpc(
-            {
+    with mode_state.caller_role_scope(caller_role):
+        if method == "initialize":
+            client_proto = str(params.get("protocolVersion") or "2024-11-05")
+            return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
@@ -3964,25 +4019,20 @@ def _dispatch_jsonrpc_msg(msg: dict[str, Any]) -> None:
                     "serverInfo": {"name": "web-supervisor", "version": SERVER_VERSION},
                 },
             }
-        )
-        return
 
-    if method == "ping":
-        _write_jsonrpc({"jsonrpc": "2.0", "id": msg_id, "result": {}})
-        return
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
 
-    if method == "tools/list":
-        _write_jsonrpc({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": _tools_for_caller()}})
-        return
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": _tools_for_caller()}}
 
-    if method == "tools/call":
-        tool_name = str(params.get("name") or "")
-        tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        try:
-            result = _handle_tool_call(tool_name, tool_args)
-            is_err = not bool(result.get("ok", True))
-            _write_jsonrpc(
-                {
+        if method == "tools/call":
+            tool_name = str(params.get("name") or "")
+            tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            try:
+                result = _handle_tool_call(tool_name, tool_args)
+                is_err = not bool(result.get("ok", True))
+                return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "result": {
@@ -3995,11 +4045,9 @@ def _dispatch_jsonrpc_msg(msg: dict[str, Any]) -> None:
                         "isError": is_err,
                     },
                 }
-            )
-        except Exception as exc:
-            _log(f"tool {tool_name} exception: {exc}")
-            _write_jsonrpc(
-                {
+            except Exception as exc:
+                _log(f"tool {tool_name} exception: {exc}")
+                return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "result": {
@@ -4012,19 +4060,30 @@ def _dispatch_jsonrpc_msg(msg: dict[str, Any]) -> None:
                         "isError": True,
                     },
                 }
-            )
-        return
 
-    _write_jsonrpc(
-        {
+        return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
-    )
+
+
+def _dispatch_jsonrpc_msg(msg: dict[str, Any]) -> None:
+    resp = handle_jsonrpc_request(msg)
+    if resp is not None:
+        _write_jsonrpc(resp)
 
 
 def main() -> None:
+    if os.environ.get("SUPERVISOR_THIN_PROXY", "1").strip() != "0":
+        try:
+            import supervisor_stdio_proxy
+
+            if supervisor_stdio_proxy.try_run_thin_proxy(bridge_base=BRIDGE_BASE):
+                return
+        except Exception:
+            pass
+
     _log(
         f"supervisor_mcp.py v{SERVER_VERSION} started (bridge="
         + BRIDGE_BASE

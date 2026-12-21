@@ -333,7 +333,8 @@ def main() -> int:
     test_round2_audit_regressions()
     test_v1410_ledger_and_bridge_optimizations()
     test_v1411_gemini_snapshot_metering_and_quota_cache()
-    print("ALL TOKEN LEDGER TESTS PASSED (6/6)!")
+    test_v05_max_ctx_no_delta_inflation_and_exact_split()
+    print("ALL TOKEN LEDGER TESTS PASSED (7/7)!")
     return 0
 
 
@@ -359,7 +360,7 @@ def test_v1410_ledger_and_bridge_optimizations() -> None:
         )
         assert r_gem is not None and r_gem["model"] == "gemini-4-carbon"
         assert r_gem["prompt_tokens"] == 420000 and r_gem["cost_tier"] == "long_context_2x(200K-350K)"
-        assert r_gem["usage_source"] == "gemini_heartbeat_delta" and (r_gem["estimated_usd"] or 0) > 0
+        assert r_gem["usage_source"] == "gemini_heartbeat_delta" and r_gem["estimated_usd"] == 0.0 and (r_gem["api_equiv_uncached_usd"] or 0) > 0
         # 3. -32602 schema_hint enricher (DBG-11)
         class _FakeSchemaClient:
             def __init__(self) -> None:
@@ -564,5 +565,81 @@ def test_v1411_gemini_snapshot_metering_and_quota_cache() -> None:
                 os.environ["MCP_SUPERASSISTANT_DIR"] = orig_dir
 
 
+def test_v05_max_ctx_no_delta_inflation_and_exact_split() -> None:
+    tl.reset_in_memory_state()
+    with tempfile.TemporaryDirectory() as tmp:
+        lp = Path(tmp) / "v05_ledger.jsonl"
+        # 1. turn_delta=4 with context_tokens=150,000 -> prompt_tokens=600,000, but max_ctx MUST remain 150,000 (not 600K / 2.27M)!
+        r_gem4 = tl.record_gemini_turn_delta(
+            tab_id=808,
+            turn_delta=4,
+            model="models/gemini-4-carbon",
+            context_tokens=150_000,
+            last_reply_chars=1_400,
+            ledger_path=lp,
+        )
+        assert r_gem4 is not None
+        assert r_gem4["prompt_tokens"] == 600_000
+        assert r_gem4["context_window_tokens"] == 150_000
+        assert r_gem4["turn_delta"] == 4
+        assert r_gem4["estimated_usd"] == 0.0
+        assert (r_gem4["api_equiv_uncached_usd"] or 0.0) > 0.0
+
+        # 2. Exact AI Studio turn with unprefixed "gemini-4-carbon" merges into same byModel["gemini-4-carbon"] bucket!
+        r_ais = tl.record_model_turn(
+            tab_id=909,
+            site="AI Studio",
+            rpc_method="GenerateContent",
+            model="gemini-4-carbon",
+            usage={
+                "model": "models/gemini-4-carbon",
+                "promptTokens": 120_000,
+                "uncachedInputTokens": 20_000,
+                "cachedInputTokens": 100_000,
+                "outputTokens": 2_000,
+            },
+            phase="completed",
+            ledger_path=lp,
+        )
+        assert r_ais is not None and r_ais["exact"] is True and (r_ais["estimated_usd"] or 0.0) > 0.0
+
+        # 3. Legacy heartbeat row without context_window_tokens (only rpc_method=gemini_heartbeat_x12 & prompt_tokens=2_267_820)
+        #    MUST also divide by 12 so max_ctx == 188,985 (<= 1,048,576)!
+        with lp.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "ts": tl._utc_now_iso(),
+                        "kind": "model_turn",
+                        "turn_uid": "legacy_x12",
+                        "tab_id": 808,
+                        "site": "Gemini",
+                        "rpc_method": "gemini_heartbeat_x12",
+                        "model": "models/gemini-4-carbon",
+                        "exact": False,
+                        "prompt_tokens": 2_267_820,
+                        "uncached_input_tokens": 2_267_820,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 500,
+                    }
+                )
+                + "\n"
+            )
+
+        s = tl.summarize_ledger(ledger_path=lp)
+        assert s["byTab"]["808"]["max_ctx"] == 188_985, s["byTab"]["808"]
+        assert s["totals"]["max_ctx"] == 188_985, s["totals"]
+        assert "gemini-4-carbon" in s["byModel"] and "models/gemini-4-carbon" not in s["byModel"], s["byModel"]
+        assert s["byModel"]["gemini-4-carbon"]["turns"] == 3
+        assert s["exact_summary"]["turns"] == 1 and s["exact_summary"]["estimated_usd"] > 0
+        assert s["estimated_summary"]["turns"] == 2 and s["estimated_summary"]["estimated_usd"] == 0.0
+        assert s["combined_volume"]["model_turns"] == 3 and s["combined_volume"]["max_ctx"] == 188_985
+
+        g5 = tl.summarize_recent_gemini_5h(ledger_path=lp)
+        assert g5["gemini_sum_input_tokens"] == 600_000 + 2_267_820
+        assert g5["gemini_managed_turns"] == 4 + 12
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
+

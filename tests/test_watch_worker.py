@@ -863,5 +863,105 @@ def test_issue10_to_16_deadlock_and_draft_rescue_guards():
     assert ev_d == "done_sentinel" and code_d == 0 and diag_d == "done_sentinel", (ev_d, code_d, diag_d)
 
 
+def test_v05_false_quota_ram_isolation_idle_pending_insert_and_epoch_fence():
+    # 1. Tool result / stdout_tail mentioning "daily limit" or "quota exceeded" MUST NOT trigger _looks_like_quota_exhausted
+    tool_echo_1 = '<function_result call_id="3">\n{"stdout_tail": "test passed: You have reached your daily limit", "exit_code": 0}\n</function_result>'
+    tool_echo_2 = '工具结果: {"stopReason": "end_turn", "output": "Quota exceeded test fixture OK"}'
+    assert ww.sup._looks_like_quota_exhausted({"lastReplyTail": tool_echo_1}) is False
+    assert ww.sup._looks_like_quota_exhausted({"lastReplyTail": tool_echo_2}) is False
+    assert ww.sup._looks_like_quota_exhausted({"lastReplyTail": "You've reached your rate limit. Please try again later."}) is True
+
+    # 2. Unmanaged human tab or protected App ID (c076e051 / 96f9ea4b) ignores cross-tab 2266MB msedge RAM & high oomRisk
+    human_snap = {
+        "ok": True,
+        "mcpConnected": True,
+        "state": "idle",
+        "agentManaged": False,
+        "oomRisk": "high",
+        "rendererRamMb": 2266.0,
+        "turnCount": 25,
+    }
+    diag_h, _ = ww.sup._classify_health(human_snap, {})
+    assert diag_h == "healthy_idle", diag_h
+
+    prot_snap = {
+        "ok": True,
+        "mcpConnected": True,
+        "state": "idle",
+        "agentManaged": True,
+        "url": "https://aistudio.google.com/apps/c076e051-877b-48c8-9c8a-8238c1d56266",
+        "oomRisk": "high",
+        "rendererRamMb": 2266.0,
+        "turnCount": 40,
+    }
+    diag_p, _ = ww.sup._classify_health(prot_snap, {})
+    assert diag_p == "healthy_idle", diag_p
+
+    # attach_isolated_managed_ram strips polluted global rendererRamMb when no PID is bound or tab is unmanaged
+    cleaned = ww.attach_isolated_managed_ram(
+        999,
+        {"ok": True, "rendererRamMb": 2266.0, "oomRisk": "high"},
+        {"mode": "direct", "boundTabs": {"workerTabId": 202}},
+    )
+    assert "rendererRamMb" not in cleaned and cleaned.get("oomRisk") == "low"
+    cleaned_managed_no_pid = ww.attach_isolated_managed_ram(
+        202,
+        {"ok": True, "rendererRamMb": 2266.0, "oomRisk": "low"},
+        {"mode": "direct", "boundTabs": {"workerTabId": 202}},
+    )
+    assert "rendererRamMb" not in cleaned_managed_no_pid and cleaned_managed_no_pid.get("agentManaged") is True
+
+    # 3. idle_pending_insert (>8s tool output unsubmitted) triggers immediate needs_rescue & _safe_to_auto_rescue=True
+    pend_snap = {
+        "ok": True,
+        "responsive": True,
+        "mcpConnected": True,
+        "state": "idle_pending_insert",
+        "busy": False,
+        "stopVisible": False,
+        "runningExecCards": 0,
+        "pendingInsertButtons": 1,
+        "watchdog": {"idleMs": 9200},
+    }
+    assert ww.sup._is_effective_active(pend_snap, now_ts=1000.0) is False
+    diag_pi, _ = ww.sup._classify_health(pend_snap, {}, now_ts=1000.0)
+    assert diag_pi == "needs_rescue", diag_pi
+    assert ww._safe_to_auto_rescue(pend_snap) is True
+
+    # 4. P1 Epoch / TurnSeq Fence: stale historical [[SUPERVISOR_DONE]] / done_oom_warning MUST NOT cause 0.0s instant exit!
+    stale_done_snap = {
+        "ok": True,
+        "mcpConnected": True,
+        "state": "idle",
+        "sentinel": "DONE",
+        "lastTurnRole": "assistant",
+        "oomRisk": "high",
+        "tabEpoch": 2,
+        "tabTurnSeq": 4,
+    }
+    ev_stale, code_stale, diag_stale, _ = _eval(
+        stale_done_snap,
+        min_epoch=2,
+        min_turn_seq=5,
+        now=1030.0,
+        idle_since=1000.0,
+        settle_grace_sec=15.0,
+    )
+    assert ev_stale is None and code_stale is None and diag_stale == "stale_watermark_done_ignored", (ev_stale, code_stale, diag_stale)
+
+    # Once tabTurnSeq advances to 5 and assistant finishes with DONE, watcher exits cleanly with code 0!
+    fresh_done_snap = dict(stale_done_snap, tabTurnSeq=5)
+    ev_fresh, code_fresh, diag_fresh, _ = _eval(
+        fresh_done_snap,
+        min_epoch=2,
+        min_turn_seq=5,
+        now=1035.0,
+        idle_since=1030.0,
+        settle_grace_sec=15.0,
+    )
+    assert ev_fresh in ("done_sentinel", "done_oom_warning") and code_fresh == 0, (ev_fresh, code_fresh, diag_fresh)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
+

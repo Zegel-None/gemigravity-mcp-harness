@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import datetime
 import json
 import os
@@ -29,6 +30,7 @@ VALID_POOL_STRATEGIES = ("priority_least_busy", "round_robin", "priority")
 VALID_SLOT_ADAPTERS = ("browser_ext", "openai_compat_api")
 DEFAULT_MODE = "direct"
 SCHEMA_VERSION = 2
+PROTECTED_APP_IDS: tuple[str, ...] = ("c076e051", "96f9ea4b")
 
 # Note: web_wait_until_settled is intentionally excluded from browser callers to prevent
 # two web tabs from deadlocking each other in 140s blocking waits.
@@ -103,7 +105,28 @@ def get_governance_dir(mission_id: str) -> Path:
     return get_base_dir() / "governance" / safe_id
 
 
+_CALLER_ROLE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "web_supervisor_caller_role_override", default=None
+)
+
+
+@contextlib.contextmanager
+def caller_role_scope(role: str | None) -> Iterator[None]:
+    if not role:
+        yield
+        return
+    norm = "browser" if str(role).strip().lower() == "browser" else "host"
+    token = _CALLER_ROLE_OVERRIDE.set(norm)
+    try:
+        yield
+    finally:
+        _CALLER_ROLE_OVERRIDE.reset(token)
+
+
 def get_caller_role() -> str:
+    override = _CALLER_ROLE_OVERRIDE.get()
+    if override in ("browser", "host"):
+        return override
     raw = os.environ.get("WEB_SUPERVISOR_CALLER", "host").strip().lower()
     return "browser" if raw == "browser" else "host"
 
@@ -258,6 +281,9 @@ def _default_state(mode: str = DEFAULT_MODE) -> dict[str, Any]:
         "handoffPath": "",
         "missionId": "",
         "buildQuotaExhaustedAt": "",
+        "protectedTabIds": [],
+        "missionEpoch": 1,
+        "turnSeqByTab": {},
         "pool": _default_pool(),
         "subagents": {},
         "updatedAt": "",
@@ -296,6 +322,22 @@ def normalize_state(raw: Any) -> dict[str, Any]:
     else:
         state["missionId"] = ""
     state["buildQuotaExhaustedAt"] = str(raw.get("buildQuotaExhaustedAt") or "").strip()
+    raw_prot = raw.get("protectedTabIds") if isinstance(raw.get("protectedTabIds"), list) else []
+    prot_clean: list[int] = []
+    for item in raw_prot:
+        ptid = parse_opt_tab_id(item)
+        if ptid is not None and ptid not in prot_clean:
+            prot_clean.append(ptid)
+    state["protectedTabIds"] = prot_clean
+    raw_epoch = _safe_nonneg_int(raw.get("missionEpoch"))
+    state["missionEpoch"] = raw_epoch if raw_epoch >= 1 else 1
+    raw_tseq = raw.get("turnSeqByTab") if isinstance(raw.get("turnSeqByTab"), dict) else {}
+    tseq_clean: dict[str, int] = {}
+    for tk, tv in raw_tseq.items():
+        tid = parse_opt_tab_id(tk)
+        if tid is not None:
+            tseq_clean[str(tid)] = _safe_nonneg_int(tv)
+    state["turnSeqByTab"] = tseq_clean
     state["pool"] = _normalize_pool(raw.get("pool"))
     state["subagents"] = _normalize_subagents(raw.get("subagents"))
     state["updatedAt"] = str(raw.get("updatedAt") or "").strip()
@@ -452,6 +494,7 @@ def update_mode_state(
             state["mode"] = m
         if clear_bound_tabs:
             state["boundTabs"] = {"directorTabId": None, "workerTabId": None}
+            state["missionEpoch"] = max(1, _safe_nonneg_int(state.get("missionEpoch"))) + 1
         if director_tab_id is not ...:
             state["boundTabs"]["directorTabId"] = parse_opt_tab_id(director_tab_id)
         if worker_tab_id is not ...:
@@ -460,7 +503,10 @@ def update_mode_state(
             state["handoffPath"] = str(handoff_path).strip()
         if mission_id is not None:
             raw_mid = str(mission_id).strip()
-            state["missionId"] = sanitize_mission_id(raw_mid) if raw_mid else ""
+            new_mid = sanitize_mission_id(raw_mid) if raw_mid else ""
+            if new_mid != state.get("missionId"):
+                state["missionEpoch"] = max(1, _safe_nonneg_int(state.get("missionEpoch"))) + 1
+            state["missionId"] = new_mid
         if build_quota_exhausted_at is not None:
             state["buildQuotaExhaustedAt"] = str(build_quota_exhausted_at).strip()
         if desired_director_model is not None:
@@ -967,6 +1013,104 @@ def check_caller_permission(
             }
 
     return {"allowed": True, "caller": "browser", "mode": mode}
+
+
+def is_tab_agent_managed(state: dict[str, Any] | None, tab_id: int, app_id: str = "") -> bool:
+    """Return True iff tab_id holds an active automated worker/pool/subagent lease and is not protected.
+
+    Human manual chat tabs and protected AI Studio Build instances (c076e051 / 96f9ea4b) always return False.
+    """
+    tid = parse_opt_tab_id(tab_id)
+    if tid is None or not isinstance(state, dict):
+        return False
+    app_low = str(app_id or "").lower()
+    if any(k in app_low for k in PROTECTED_APP_IDS):
+        return False
+    raw_mode = str(state.get("mode") or DEFAULT_MODE).strip().lower()
+    if raw_mode == "disabled":
+        return False
+    raw_prot = state.get("protectedTabIds") if isinstance(state.get("protectedTabIds"), list) else []
+    for item in raw_prot:
+        if parse_opt_tab_id(item) == tid:
+            return False
+
+    norm = normalize_state(state)
+    if tid in norm.get("protectedTabIds", []):
+        return False
+
+    bt = norm.get("boundTabs") if isinstance(norm.get("boundTabs"), dict) else {}
+    if parse_opt_tab_id(bt.get("workerTabId")) == tid:
+        return True
+
+    pool = norm.get("pool") if isinstance(norm.get("pool"), dict) else {}
+    slots = pool.get("slots") if isinstance(pool.get("slots"), dict) else {}
+    for cfg in slots.values():
+        if isinstance(cfg, dict) and bool(cfg.get("enabled", True)) and parse_opt_tab_id(cfg.get("tabId")) == tid:
+            return True
+
+    subs = norm.get("subagents") if isinstance(norm.get("subagents"), dict) else {}
+    if str(tid) in subs:
+        return True
+    for sub_cfg in subs.values():
+        if isinstance(sub_cfg, dict) and parse_opt_tab_id(sub_cfg.get("tabId")) == tid:
+            return True
+
+    return False
+
+
+def get_tab_watermarks(state: dict[str, Any] | None, tab_id: int) -> dict[str, int]:
+    """Read current monotonic {missionEpoch, turnSeq} watermarks for tab_id."""
+    norm = normalize_state(state) if isinstance(state, dict) else _default_state()
+    tid = parse_opt_tab_id(tab_id)
+    epoch = max(1, _safe_nonneg_int(norm.get("missionEpoch")) or 1)
+    tseq_map = norm.get("turnSeqByTab") if isinstance(norm.get("turnSeqByTab"), dict) else {}
+    seq = _safe_nonneg_int(tseq_map.get(str(tid))) if tid is not None else 0
+    return {"missionEpoch": epoch, "turnSeq": seq}
+
+
+def bump_mission_epoch(*, updated_by: str = "host", path: Path | None = None) -> int:
+    """Atomically increment global missionEpoch (+1) and return the new epoch."""
+    target = path or get_mode_state_path()
+    with _state_file_lock(target):
+        state = load_mode_state(target)
+        state.pop("corrupted", None)
+        state.pop("loadError", None)
+        next_epoch = max(1, _safe_nonneg_int(state.get("missionEpoch")) or 1) + 1
+        state["missionEpoch"] = next_epoch
+        state["updatedAt"] = _utc_now_iso()
+        state["updatedBy"] = updated_by
+        save_mode_state(state, target)
+        return next_epoch
+
+
+def advance_tab_turn_seq(
+    tab_id: int,
+    *,
+    bump_epoch: bool = False,
+    updated_by: str = "host",
+    path: Path | None = None,
+) -> dict[str, int]:
+    """Atomically advance per-tab turnSeq (+1) on instruction dispatch (optionally bumping missionEpoch)."""
+    tid = parse_opt_tab_id(tab_id)
+    if tid is None:
+        raise ValueError(f"invalid tab_id: {tab_id!r}")
+    target = path or get_mode_state_path()
+    with _state_file_lock(target):
+        state = load_mode_state(target)
+        state.pop("corrupted", None)
+        state.pop("loadError", None)
+        cur_epoch = max(1, _safe_nonneg_int(state.get("missionEpoch")) or 1)
+        if bump_epoch:
+            cur_epoch += 1
+            state["missionEpoch"] = cur_epoch
+        tmap = dict(state.get("turnSeqByTab") or {})
+        next_seq = _safe_nonneg_int(tmap.get(str(tid))) + 1
+        tmap[str(tid)] = next_seq
+        state["turnSeqByTab"] = tmap
+        state["updatedAt"] = _utc_now_iso()
+        state["updatedBy"] = updated_by
+        save_mode_state(state, target)
+        return {"missionEpoch": cur_epoch, "turnSeq": next_seq}
 
 
 def main(argv: list[str] | None = None) -> int:

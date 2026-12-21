@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -85,13 +86,54 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_HEARTBEAT_X_RE = re.compile(r"_x(\d+)$")
+
+
 def _normalize_model_id(model: str) -> str:
-    m = str(model or "").strip().lower()
-    if m.startswith("models/"):
-        m = m[7:]
+    m = " ".join(str(model or "").strip().lower().split())
+    if not m:
+        return ""
+    while m.startswith("models/"):
+        m = m[7:].strip()
     if "/" in m:
-        m = m.rsplit("/", 1)[-1]
+        m = m.rsplit("/", 1)[-1].strip()
+    if "carbon" in m and not m.startswith("gemini-4-carbon"):
+        return "gemini-4-carbon"
+    if "argon" in m and not m.startswith("gemini-4-argon"):
+        return "gemini-4-argon"
+    if "neon" in m and not m.startswith("gemini-4-neon"):
+        return "gemini-4-neon"
+    if "hydrogen" in m and not m.startswith("gemini-4-hydrogen"):
+        return "gemini-4-hydrogen"
+    if "helium" in m and not m.startswith("gemini-4-helium"):
+        return "gemini-4-helium"
     return m
+
+
+def _row_turn_delta(row: dict[str, Any]) -> int:
+    td = int(row.get("turn_delta") or 0) if isinstance(row.get("turn_delta"), (int, float)) and not isinstance(row.get("turn_delta"), bool) else 0
+    if td >= 1:
+        return td
+    rpc_m = str(row.get("rpc_method") or "")
+    m_x = _HEARTBEAT_X_RE.search(rpc_m)
+    if m_x:
+        try:
+            return max(1, int(m_x.group(1)))
+        except ValueError:
+            return 1
+    return 1
+
+
+def _row_context_window_tokens(row: dict[str, Any]) -> int:
+    cw_raw = row.get("context_window_tokens")
+    if isinstance(cw_raw, (int, float)) and not isinstance(cw_raw, bool) and math.isfinite(float(cw_raw)) and cw_raw > 0:
+        cw = int(cw_raw)
+        return min(cw, 1_048_576) if not row.get("exact") else cw
+    pt_raw = row.get("prompt_tokens")
+    pt = int(pt_raw) if isinstance(pt_raw, (int, float)) and not isinstance(pt_raw, bool) and math.isfinite(float(pt_raw)) and pt_raw > 0 else 0
+    td = _row_turn_delta(row)
+    single = pt // max(1, td)
+    return min(single, 1_048_576) if not row.get("exact") else single
 
 
 def _lookup_pricing(model: str) -> tuple[float, float, float, float, float, float] | None:
@@ -381,20 +423,14 @@ def record_gemini_turn_delta(
     delta = _to_nonneg_int(turn_delta)
     if delta <= 0:
         return None
-    norm_m = str(model or "").strip()
-    ml = norm_m.lower()
-    if "carbon" in ml:
-        norm_m = "gemini-4-carbon"
-    elif "neon" in ml:
-        norm_m = "gemini-4-neon"
-    elif "hydrogen" in ml:
-        norm_m = "gemini-4-hydrogen"
+    norm_m = _normalize_model_id(model) or str(model or "").strip() or "unknown"
     pt_one = _to_nonneg_int(context_tokens)
     if pt_one == 0 and _to_nonneg_int(context_text_chars) > 0:
         pt_one = estimate_tokens_from_bytes(_to_nonneg_int(context_text_chars))
+    pt_one = min(pt_one, 1_048_576)
     pt_total = pt_one * delta
     out_est = estimate_tokens_from_bytes(_to_nonneg_int(last_reply_chars)) if _to_nonneg_int(last_reply_chars) > 0 else 0
-    est_usd = estimate_cost_usd(norm_m, pt_total, 0, out_est, prompt_tokens=pt_one if pt_one > 0 else pt_total)
+    api_equiv_usd = estimate_cost_usd(norm_m, pt_total, 0, out_est, prompt_tokens=pt_one if pt_one > 0 else pt_total)
     eff_rpc = str(rpc_method or "").strip() or f"gemini_heartbeat_x{delta}"
     eff_src = str(usage_source or "").strip() or "gemini_heartbeat_delta"
     with _LEDGER_LOCK:
@@ -410,6 +446,8 @@ def record_gemini_turn_delta(
             "model": norm_m,
             "exact": False,
             "usage_source": eff_src,
+            "turn_delta": delta,
+            "context_window_tokens": pt_one,
             "prompt_tokens": pt_total,
             "uncached_input_tokens": pt_total,
             "cached_input_tokens": 0,
@@ -426,7 +464,8 @@ def record_gemini_turn_delta(
             "response_bytes": 0,
             "duration_ms": 0,
             "cost_tier": compute_cost_tier(pt_one),
-            "estimated_usd": est_usd,
+            "estimated_usd": 0.0,
+            "api_equiv_uncached_usd": api_equiv_usd,
         }
         _append_row(row, ledger_path=ledger_path)
     return row
@@ -592,15 +631,77 @@ def summarize_ledger(
 
     turns = [t for t in raw_turns if str(t.get("turn_uid") or "") not in replaced_uids]
 
+    def _agg_turn_group(group: list[dict[str, Any]]) -> dict[str, Any]:
+        g_uncached = sum(_to_nonneg_int(x.get("uncached_input_tokens")) for x in group)
+        g_cached = sum(_to_nonneg_int(x.get("cached_input_tokens")) for x in group)
+        g_prompt = sum(_to_nonneg_int(x.get("prompt_tokens")) for x in group)
+        g_out = sum(_to_nonneg_int(x.get("output_tokens")) for x in group)
+        g_th = sum(_to_nonneg_int(x.get("thoughts_tokens")) for x in group)
+        g_rep = sum(_to_nonneg_int(x.get("reply_tokens")) for x in group)
+        g_max_ctx = max((_row_context_window_tokens(x) for x in group), default=0)
+        g_usd = round(
+            sum(float(x["estimated_usd"]) for x in group if isinstance(x.get("estimated_usd"), (int, float))),
+            6,
+        )
+        g_api_equiv = round(
+            sum(
+                float(x["api_equiv_uncached_usd"])
+                for x in group
+                if isinstance(x.get("api_equiv_uncached_usd"), (int, float))
+            ),
+            6,
+        )
+        return {
+            "turns": len(group),
+            "effective_turn_deltas": sum(_row_turn_delta(x) for x in group),
+            "uncached_input_tokens": g_uncached,
+            "cached_input_tokens": g_cached,
+            "total_prompt_tokens": g_prompt,
+            "cache_hit_rate": round(g_cached / g_prompt, 4) if g_prompt > 0 else 0.0,
+            "output_tokens": g_out,
+            "thoughts_tokens": g_th,
+            "reply_tokens": g_rep,
+            "total_tokens": g_prompt + g_out,
+            "max_ctx": g_max_ctx,
+            "estimated_usd": g_usd,
+            "api_equiv_uncached_usd": g_api_equiv,
+        }
+
+    exact_rows = [t for t in turns if bool(t.get("exact"))]
+    est_rows = [t for t in turns if not bool(t.get("exact"))]
+    exact_summary = _agg_turn_group(exact_rows)
+    estimated_summary = _agg_turn_group(est_rows)
+
     tot_uncached = sum(_to_nonneg_int(t.get("uncached_input_tokens")) for t in turns)
     tot_cached = sum(_to_nonneg_int(t.get("cached_input_tokens")) for t in turns)
     tot_prompt = sum(_to_nonneg_int(t.get("prompt_tokens")) for t in turns)
     tot_output = sum(_to_nonneg_int(t.get("output_tokens")) for t in turns)
     tot_thoughts = sum(_to_nonneg_int(t.get("thoughts_tokens")) for t in turns)
     tot_reply = sum(_to_nonneg_int(t.get("reply_tokens")) for t in turns)
-    exact_turns = sum(1 for t in turns if t.get("exact"))
+    tot_max_ctx = max((_row_context_window_tokens(t) for t in turns), default=0)
+    exact_turns = len(exact_rows)
     usd_vals = [float(t["estimated_usd"]) for t in turns if isinstance(t.get("estimated_usd"), (int, float))]
     tot_usd = round(sum(usd_vals), 6)
+    api_equiv_vals = [
+        float(t["api_equiv_uncached_usd"])
+        for t in turns
+        if isinstance(t.get("api_equiv_uncached_usd"), (int, float))
+    ]
+    tot_api_equiv_usd = round(sum(api_equiv_vals), 6)
+
+    combined_volume = {
+        "model_turns": len(turns),
+        "exact_turns": exact_turns,
+        "estimated_turns": len(est_rows),
+        "total_prompt_tokens": tot_prompt,
+        "uncached_input_tokens": tot_uncached,
+        "cached_input_tokens": tot_cached,
+        "output_tokens": tot_output,
+        "total_tokens": tot_prompt + tot_output,
+        "max_ctx": tot_max_ctx,
+        "exact_estimated_usd": exact_summary["estimated_usd"],
+        "api_equiv_uncached_usd": tot_api_equiv_usd,
+    }
 
     tot_tool_arg = sum(_to_nonneg_int(x.get("arg_tokens_est")) for x in tools)
     tot_tool_resp = sum(_to_nonneg_int(x.get("resp_tokens_est")) for x in tools)
@@ -612,12 +713,30 @@ def summarize_ledger(
     by_tab: dict[str, dict[str, Any]] = {}
     for t in turns:
         raw_model = str(t.get("model") or "").strip()
-        mk = raw_model or "unknown"
+        mk = _normalize_model_id(raw_model) or "unknown"
+        single_ctx = _row_context_window_tokens(t)
         m_acc = by_model.setdefault(
             mk,
-            {"turns": 0, "uncached_input": 0, "cached_input": 0, "output": 0, "thoughts": 0, "reply": 0, "estimated_usd": 0.0},
+            {
+                "turns": 0,
+                "exact_turns": 0,
+                "estimated_turns": 0,
+                "max_ctx": 0,
+                "uncached_input": 0,
+                "cached_input": 0,
+                "output": 0,
+                "thoughts": 0,
+                "reply": 0,
+                "estimated_usd": 0.0,
+                "api_equiv_uncached_usd": 0.0,
+            },
         )
         m_acc["turns"] += 1
+        if t.get("exact"):
+            m_acc["exact_turns"] += 1
+        else:
+            m_acc["estimated_turns"] += 1
+        m_acc["max_ctx"] = max(m_acc["max_ctx"], single_ctx)
         m_acc["uncached_input"] += _to_nonneg_int(t.get("uncached_input_tokens"))
         m_acc["cached_input"] += _to_nonneg_int(t.get("cached_input_tokens"))
         m_acc["output"] += _to_nonneg_int(t.get("output_tokens"))
@@ -625,6 +744,10 @@ def summarize_ledger(
         m_acc["reply"] += _to_nonneg_int(t.get("reply_tokens"))
         if isinstance(t.get("estimated_usd"), (int, float)):
             m_acc["estimated_usd"] = round(m_acc["estimated_usd"] + float(t["estimated_usd"]), 6)
+        if isinstance(t.get("api_equiv_uncached_usd"), (int, float)):
+            m_acc["api_equiv_uncached_usd"] = round(
+                m_acc["api_equiv_uncached_usd"] + float(t["api_equiv_uncached_usd"]), 6
+            )
 
         tk = str(t.get("tab_id") or 0)
         t_acc = by_tab.setdefault(
@@ -632,7 +755,10 @@ def summarize_ledger(
             {
                 "site": str(t.get("site") or ""),
                 "model": mk,
+                "normalized_model": mk,
                 "turns": 0,
+                "max_ctx": 0,
+                "latest_context_window_tokens": 0,
                 "latest_prompt_tokens": 0,
                 "uncached_input": 0,
                 "cached_input": 0,
@@ -640,11 +766,15 @@ def summarize_ledger(
                 "thoughts": 0,
                 "reply": 0,
                 "estimated_usd": 0.0,
+                "api_equiv_uncached_usd": 0.0,
             },
         )
         t_acc["turns"] += 1
         if raw_model:
             t_acc["model"] = raw_model
+            t_acc["normalized_model"] = mk
+        t_acc["max_ctx"] = max(t_acc["max_ctx"], single_ctx)
+        t_acc["latest_context_window_tokens"] = single_ctx
         t_acc["latest_prompt_tokens"] = _to_nonneg_int(t.get("prompt_tokens"))
         t_acc["uncached_input"] += _to_nonneg_int(t.get("uncached_input_tokens"))
         t_acc["cached_input"] += _to_nonneg_int(t.get("cached_input_tokens"))
@@ -653,6 +783,10 @@ def summarize_ledger(
         t_acc["reply"] += _to_nonneg_int(t.get("reply_tokens"))
         if isinstance(t.get("estimated_usd"), (int, float)):
             t_acc["estimated_usd"] = round(t_acc["estimated_usd"] + float(t["estimated_usd"]), 6)
+        if isinstance(t.get("api_equiv_uncached_usd"), (int, float)):
+            t_acc["api_equiv_uncached_usd"] = round(
+                t_acc["api_equiv_uncached_usd"] + float(t["api_equiv_uncached_usd"]), 6
+            )
 
     by_tool: dict[str, dict[str, Any]] = {}
     for x in tools:
@@ -677,6 +811,8 @@ def summarize_ledger(
             "tab_id": t.get("tab_id"),
             "model": t.get("model"),
             "exact": t.get("exact"),
+            "context_window": _row_context_window_tokens(t),
+            "turn_delta": _row_turn_delta(t),
             "prompt": t.get("prompt_tokens"),
             "uncached_in": t.get("uncached_input_tokens"),
             "cached_in": t.get("cached_input_tokens"),
@@ -688,6 +824,7 @@ def summarize_ledger(
             "duration_ms": t.get("duration_ms"),
             "cost_tier": t.get("cost_tier"),
             "usd": t.get("estimated_usd"),
+            "api_equiv_usd": t.get("api_equiv_uncached_usd"),
         }
         for t in turns[-recent_n:]
     ] if recent_n else []
@@ -696,10 +833,14 @@ def summarize_ledger(
         "ok": True,
         "ledgerPath": str(target),
         "since": cutoff or None,
+        "exact_summary": exact_summary,
+        "estimated_summary": estimated_summary,
+        "combined_volume": combined_volume,
         "totals": {
             "model_turns": len(turns),
             "exact_turns": exact_turns,
             "estimated_turns": len(turns) - exact_turns,
+            "max_ctx": tot_max_ctx,
             "uncached_input_tokens": tot_uncached,
             "cached_input_tokens": tot_cached,
             "total_prompt_tokens": tot_prompt,
@@ -708,6 +849,7 @@ def summarize_ledger(
             "thoughts_tokens": tot_thoughts,
             "reply_tokens": tot_reply,
             "estimated_usd": tot_usd,
+            "api_equiv_uncached_usd": tot_api_equiv_usd,
             "tool_calls": len(tools),
             "tool_errors": tot_tool_errs,
             "tool_arg_tokens_est": tot_tool_arg,
@@ -719,4 +861,59 @@ def summarize_ledger(
         "byTab": by_tab,
         "byTool": dict(sorted(by_tool.items(), key=lambda kv: -(kv[1]["arg_tokens_est"] + kv[1]["resp_tokens_est"]))),
         "recentTurns": recent_turns,
+    }
+
+
+def summarize_recent_gemini_5h(
+    *,
+    ledger_path: Path | None = None,
+    window_sec: float = 18000.0,
+    now_utc: datetime | None = None,
+    managed_tab_ids: set[int] | None = None,
+) -> dict[str, Any]:
+    """Summarize Gemini Web 5-hour rolling window input tokens and turn deltas for pessimistic quota circuit breaking."""
+    target = ledger_path or get_ledger_path()
+    ref_now = now_utc.astimezone(timezone.utc) if now_utc is not None else datetime.now(timezone.utc)
+    cutoff_dt = ref_now - timedelta(seconds=max(60.0, float(window_sec)))
+
+    raw_rows: list[dict[str, Any]] = []
+    replaced_uids: set[str] = set()
+    if target.is_file():
+        try:
+            for line in target.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(row, dict) or row.get("kind") != "model_turn":
+                    continue
+                site = str(row.get("site") or "").strip().lower()
+                if site != "gemini":
+                    continue
+                row_dt = _parse_iso_utc(str(row.get("ts") or ""))
+                if row_dt is None or row_dt < cutoff_dt:
+                    continue
+                if managed_tab_ids is not None:
+                    tid = _to_nonneg_int(row.get("tab_id"))
+                    if tid not in managed_tab_ids:
+                        continue
+                rep = str(row.get("replaces_turn_uid") or "").strip()
+                if rep:
+                    replaced_uids.add(rep)
+                raw_rows.append(row)
+        except Exception:
+            pass
+
+    active_rows = [r for r in raw_rows if str(r.get("turn_uid") or "") not in replaced_uids]
+    sum_input = sum(_to_nonneg_int(r.get("prompt_tokens")) for r in active_rows)
+    sum_turns = sum(_row_turn_delta(r) for r in active_rows)
+    max_ctx = max((_row_context_window_tokens(r) for r in active_rows), default=0)
+    return {
+        "gemini_sum_input_tokens": sum_input,
+        "gemini_managed_turns": sum_turns,
+        "row_count": len(active_rows),
+        "max_ctx": max_ctx,
+        "window_sec": float(window_sec),
     }

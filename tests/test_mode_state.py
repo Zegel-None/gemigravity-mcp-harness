@@ -273,7 +273,46 @@ def main() -> int:
         # Host caller can run host-only governance actions
         assert mode_state.check_caller_permission("web_governance", {"action": "approve_cr"}, caller="host", state=st_with_mid)["allowed"] is True
 
-    print("ALL MODE STATE & GUARD TESTS PASSED (13/13)!")
+        # 14. v0.5 agentManaged strict isolation, protectedTabIds/App IDs, missionEpoch/turnSeqByTab watermarks & caller_role_scope
+        v05_file = Path(tmp) / "v05-mode.json"
+        st_v05 = mode_state.update_mode_state(
+            mode="direct",
+            director_tab_id=101,
+            worker_tab_id=202,
+            path=v05_file,
+        )
+        st_v05["protectedTabIds"] = [777]
+        st_v05 = mode_state.save_mode_state(st_v05, v05_file)
+
+        # Bound worker tab is agentManaged=True; human unbound tab 888 and protectedTabIds 777 are agentManaged=False
+        assert mode_state.is_tab_agent_managed(st_v05, 202) is True
+        assert mode_state.is_tab_agent_managed(st_v05, 888) is False
+        assert mode_state.is_tab_agent_managed(st_v05, 777) is False
+        # Protected AI Studio App IDs c076e051 & 96f9ea4b are NEVER agentManaged even if tab_id==202!
+        assert mode_state.is_tab_agent_managed(st_v05, 202, app_id="https://aistudio.google.com/apps/c076e051-877b-48c8") is False
+        assert mode_state.is_tab_agent_managed(st_v05, 202, app_id="96f9ea4b-bad0-4d6e") is False
+        # Disabled mode turns all tabs unmanaged
+        st_dis = dict(st_v05, mode="disabled")
+        assert mode_state.is_tab_agent_managed(st_dis, 202) is False
+
+        # Epoch & turnSeq watermarks advance monotonically and persist atomically
+        wm0 = mode_state.get_tab_watermarks(st_v05, 202)
+        assert wm0 == {"missionEpoch": 1, "turnSeq": 0}
+        ep2 = mode_state.bump_mission_epoch(path=v05_file)
+        assert ep2 == 2
+        ts1 = mode_state.advance_tab_turn_seq(202, path=v05_file)
+        assert ts1["missionEpoch"] == 2 and ts1["turnSeq"] == 1
+        wm1 = mode_state.get_tab_watermarks(mode_state.load_mode_state(v05_file), 202)
+        assert wm1 == {"missionEpoch": 2, "turnSeq": 1}
+
+        # ContextVar caller_role_scope isolates concurrent host/browser caller roles without mutating os.environ
+        with mock.patch.dict(os.environ, {"WEB_SUPERVISOR_CALLER": "host"}):
+            assert mode_state.get_caller_role() == "host"
+            with mode_state.caller_role_scope("browser"):
+                assert mode_state.get_caller_role() == "browser"
+            assert mode_state.get_caller_role() == "host"
+
+    print("ALL MODE STATE & GUARD TESTS PASSED (14/14)!")
     return 0
 
 

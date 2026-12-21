@@ -13,9 +13,13 @@ if str(MCP_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_DIR))
 
 from transport.quota_policy import (  # noqa: E402
+    PROTECTED_APP_IDS,
     CooldownState,
+    GeminiQuotaEffectiveState,
     _us_pacific_offset,
+    check_session_rotation_policy,
     classify_quota_cooldown,
+    evaluate_effective_gemini_quota,
     next_pacific_midnight_utc,
 )
 
@@ -177,6 +181,103 @@ def test_quota_kind_hint_and_daily_never_shortened_by_retry_after() -> None:
     assert cd_daily_ra.until == "2026-01-16T08:00:00Z"
 
 
+def test_v05_effective_gemini_quota_pessimistic_circuit() -> None:
+    now_ts = 10_000.0
+    # Stale /usage snapshot (captured 48h ago at 0%) + 4.2M 5h ledger input tokens -> pessimistic circuit opens!
+    eff_tok = evaluate_effective_gemini_quota(
+        {"fiveHourPct": 0, "weeklyPct": 12, "capturedAt": now_ts - 172_800},
+        {"gemini_sum_input_tokens": 4_200_000, "gemini_managed_turns": 18},
+        now_ts=now_ts,
+    )
+    assert isinstance(eff_tok, GeminiQuotaEffectiveState)
+    assert eff_tok.is_stale is True
+    assert eff_tok.throttle_gemini_pool is True
+    assert eff_tok.require_usage_refresh is True
+    assert eff_tok.effective_five_hour_pct >= 85.0
+
+    # Stale /usage snapshot + >=40 Gemini turns in 5h window also trips circuit
+    eff_turns = evaluate_effective_gemini_quota(
+        {"fiveHourPct": 10, "capturedAt": now_ts - 600.0},
+        {"gemini_sum_input_tokens": 900_000, "gemini_managed_turns": 40},
+        now_ts=now_ts,
+    )
+    assert eff_turns.is_stale is True and eff_turns.throttle_gemini_pool is True and eff_turns.require_usage_refresh is True
+
+    # Fresh /usage snapshot (<300s) + moderate ledger usage stays healthy without refresh
+    eff_fresh = evaluate_effective_gemini_quota(
+        {"fiveHourPct": 42, "weeklyPct": 30, "capturedAt": now_ts - 60.0},
+        {"gemini_sum_input_tokens": 1_200_000, "gemini_managed_turns": 10},
+        now_ts=now_ts,
+    )
+    assert eff_fresh.is_stale is False
+    assert eff_fresh.throttle_gemini_pool is False
+    assert eff_fresh.require_usage_refresh is False
+    assert eff_fresh.effective_five_hour_pct == 42.0
+
+
+def test_v05_session_rotation_policy_human_vs_managed_and_protected() -> None:
+    import os
+
+    # 1. Human chat tab (agent_managed=False) at 150K tokens & 55 turns MUST NEVER rotate, only advisory=True
+    res_human = check_session_rotation_policy(
+        agent_managed=False,
+        tab_id=888,
+        app_id="https://gemini.google.com/app/human_chat",
+        current_ctx_tokens=150_000,
+        turn_count=55,
+    )
+    assert res_human["action"] == "none" and res_human["advisory"] is True
+
+    # 2. Protected AI Studio Build App IDs c076e051 and 96f9ea4b MUST NEVER rotate even if agent_managed=True
+    assert "c076e051" in PROTECTED_APP_IDS and "96f9ea4b" in PROTECTED_APP_IDS
+    for pid in ("c076e051", "96f9ea4b"):
+        res_prot = check_session_rotation_policy(
+            agent_managed=True,
+            tab_id=202,
+            app_id=f"https://aistudio.google.com/apps/{pid}-1234",
+            current_ctx_tokens=180_000,
+            turn_count=60,
+        )
+        assert res_prot["action"] == "none", (pid, res_prot)
+
+    # 3. Managed worker tab >= 80K tokens or >= 30 turns triggers rotate_handoff
+    res_tok = check_session_rotation_policy(
+        agent_managed=True,
+        tab_id=202,
+        app_id="https://gemini.google.com/app/worker_1",
+        current_ctx_tokens=80_000,
+        turn_count=12,
+    )
+    assert res_tok["action"] == "rotate_handoff" and "80000" in res_tok["reason"]
+
+    res_turn = check_session_rotation_policy(
+        agent_managed=True,
+        tab_id=202,
+        app_id="https://gemini.google.com/app/worker_1",
+        current_ctx_tokens=35_000,
+        turn_count=30,
+    )
+    assert res_turn["action"] == "rotate_handoff" and "30" in res_turn["reason"]
+
+    # 4. Rollback kill-switch HARNESS_DISABLE_AUTO_ROTATION=1 disables rotation cleanly
+    prev_env = os.environ.get("HARNESS_DISABLE_AUTO_ROTATION")
+    try:
+        os.environ["HARNESS_DISABLE_AUTO_ROTATION"] = "1"
+        res_off = check_session_rotation_policy(
+            agent_managed=True,
+            tab_id=202,
+            app_id="https://gemini.google.com/app/worker_1",
+            current_ctx_tokens=140_000,
+            turn_count=40,
+        )
+        assert res_off["action"] == "none" and res_off["advisory"] is False
+    finally:
+        if prev_env is None:
+            os.environ.pop("HARNESS_DISABLE_AUTO_ROTATION", None)
+        else:
+            os.environ["HARNESS_DISABLE_AUTO_ROTATION"] = prev_env
+
+
 if __name__ == "__main__":
     tests = [
         test_pacific_midnight_pst_and_pdt,
@@ -187,7 +288,10 @@ if __name__ == "__main__":
         test_rejected_size_aware_filtering_and_roundtrip,
         test_403_and_503_classification,
         test_quota_kind_hint_and_daily_never_shortened_by_retry_after,
+        test_v05_effective_gemini_quota_pessimistic_circuit,
+        test_v05_session_rotation_policy_human_vs_managed_and_protected,
     ]
     for fn in tests:
         fn()
     print(f"ALL QUOTA POLICY TESTS PASSED ({len(tests)}/{len(tests)})!")
+

@@ -106,6 +106,12 @@ class PoolSnapshot:
     gemini_weekly_pct: float = 0.0
     cli_pi_available: bool = False
     cli_monthly_remaining_pct: float = 0.0
+    gemini_quota_captured_at: float | str | None = None
+    gemini_5h_sum_input_tokens: int = 0
+    gemini_5h_managed_turns: int = 0
+    gemini_usage_tab_id: int | None = None
+    raw_gemini_quota_state: dict[str, Any] | None = None
+    idle_managed_build_tab_ids: tuple[int, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -264,6 +270,33 @@ def is_solo_ultra_mode(snap: PoolSnapshot) -> bool:
     return (not build_ok) and (not cli_ok) and snap.gemini_available
 
 
+def trigger_silent_usage_refresh(
+    usage_tab_id: int | None = None,
+    *,
+    http_json_fn: Callable[..., dict[str, Any]] | None = None,
+    rpc_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Silently refresh an existing background /usage tab via bridge:17755 without touching foreground user tabs."""
+    try:
+        if http_json_fn is None or rpc_fn is None:
+            import supervisor_mcp as sup
+
+            http_cb = http_json_fn or sup._http_json
+            rpc_cb = rpc_fn or sup._rpc
+        else:
+            http_cb = http_json_fn
+            rpc_cb = rpc_fn
+
+        if usage_tab_id is not None and int(usage_tab_id) > 0:
+            res = rpc_cb("reload_worker", tab_id=int(usage_tab_id), payload={"silent": True}, timeout_sec=8.0)
+            return {"ok": bool(res.get("ok")), "tabId": int(usage_tab_id), "via": "reload_existing_usage_tab"}
+
+        res = http_cb("POST", "/supervisor/refresh_usage", {"silent": True}, timeout=4.0)
+        return res if isinstance(res, dict) else {"ok": False, "error": "invalid_refresh_response"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def select_85_15_route_detail(
     task_type: str,
     snap: PoolSnapshot,
@@ -272,22 +305,70 @@ def select_85_15_route_detail(
     exclude_pools: set[str] | None = None,
     now_utc: datetime.datetime | None = None,
     hydrogen_downgrade_streak: int = 0,
+    raw_quota_state: dict[str, Any] | None = None,
+    recent_5h_ledger_stats: dict[str, Any] | None = None,
+    usage_refresh_fn: Callable[[], Any] | None = None,
 ) -> quota_policy.Route8515Decision:
     """Build-First 85/15 (batch) & 70/30 (interactive) dynamic quota router with 00:10 PT drain sprint."""
-    return quota_policy.select_85_15_route(
+    eff_now_ts = now_utc.timestamp() if now_utc is not None else time.time()
+    has_live_quota_ctx = (
+        raw_quota_state is not None
+        or recent_5h_ledger_stats is not None
+        or snap.raw_gemini_quota_state is not None
+        or snap.gemini_quota_captured_at is not None
+        or snap.gemini_5h_sum_input_tokens > 0
+        or snap.gemini_5h_managed_turns > 0
+        or snap.gemini_usage_tab_id is not None
+    )
+    q_input: dict[str, Any] = dict(raw_quota_state or snap.raw_gemini_quota_state or {})
+    if "fiveHourPct" not in q_input:
+        q_input["fiveHourPct"] = snap.gemini_5h_pct
+    if "capturedAt" not in q_input and snap.gemini_quota_captured_at is not None:
+        q_input["capturedAt"] = snap.gemini_quota_captured_at
+    elif "capturedAt" not in q_input and not has_live_quota_ctx:
+        q_input["capturedAt"] = eff_now_ts
+
+    l_input: dict[str, Any] = dict(recent_5h_ledger_stats or {})
+    l_input.setdefault("gemini_sum_input_tokens", int(snap.gemini_5h_sum_input_tokens or 0))
+    l_input.setdefault("gemini_managed_turns", int(snap.gemini_5h_managed_turns or 0))
+
+    eff_q = quota_policy.evaluate_effective_gemini_quota(q_input, l_input, now_ts=eff_now_ts)
+    if eff_q.require_usage_refresh and (usage_refresh_fn is not None or has_live_quota_ctx):
+        try:
+            if usage_refresh_fn is not None:
+                usage_refresh_fn()
+            elif snap.raw_gemini_quota_state is not None or snap.gemini_usage_tab_id is not None:
+                trigger_silent_usage_refresh(snap.gemini_usage_tab_id)
+        except Exception:
+            pass
+
+    eff_5h_pct = eff_q.effective_five_hour_pct
+    eff_excluded = set(exclude_pools or set())
+    if eff_q.throttle_gemini_pool and str(mode).strip().lower() != "interactive":
+        eff_5h_pct = max(eff_5h_pct, 85.0)
+        if snap.build_available and not snap.build_exhausted_today:
+            eff_excluded.add("gemini_web")
+
+    dec = quota_policy.select_85_15_route(
         task_type,
         build_available=snap.build_available,
         build_exhausted_today=snap.build_exhausted_today,
         gemini_available=snap.gemini_available,
-        gemini_5h_pct=snap.gemini_5h_pct,
+        gemini_5h_pct=eff_5h_pct,
         gemini_weekly_pct=snap.gemini_weekly_pct,
         cli_pi_available=snap.cli_pi_available,
         cli_monthly_remaining_pct=snap.cli_monthly_remaining_pct,
         mode=mode,
-        exclude_pools=exclude_pools,
+        exclude_pools=eff_excluded,
         hydrogen_downgrade_streak=hydrogen_downgrade_streak,
         now_utc=now_utc,
     )
+    if eff_q.throttle_gemini_pool and "gemini_5h_pessimistic_circuit_open" not in dec.reason:
+        dec = dataclasses.replace(
+            dec,
+            reason=f"{dec.reason} [gemini_5h_pessimistic_circuit_open: {eff_q.reason}]",
+        )
+    return dec
 
 
 def select_85_15_execution_pool(
@@ -977,19 +1058,31 @@ def probe_live_pool_snapshot(
 
     build_tab: int | None = build_tab_override
     gemini_tab: int | None = gemini_tab_override
+    usage_tab: int | None = None
+    idle_managed_build_tabs: list[int] = []
     five_h = 0.0
     weekly = 0.0
+    gq_raw: dict[str, Any] | None = None
+    gq_captured_at: float | str | None = None
+    managed_gemini_tabs: set[int] = set()
     try:
         listing = sup._handle_tool_call("web_list_workers", {})
         if isinstance(listing, str):
             listing = json.loads(listing)
         for w in (listing.get("workers") or []):
             url = str(w.get("url") or "")
+            tid_val = w.get("tabId")
+            tid_int = int(tid_val) if isinstance(tid_val, int) and not isinstance(tid_val, bool) else None
+            if tid_int is not None and "/usage" in url.lower() and not _is_protected_url(url):
+                usage_tab = tid_int
             if _is_protected_url(url):
                 continue
             state = str(w.get("state") or "")
             diag = str(w.get("diagnosis") or "")
-            if w.get("quotaExhausted") and str(w.get("channelMode") or "").startswith("aistudio"):
+            cm = str(w.get("channelMode") or "")
+            if tid_int is not None and cm == "gemini" and mode_state.is_tab_agent_managed(mstate, tid_int, app_id=url):
+                managed_gemini_tabs.add(tid_int)
+            if w.get("quotaExhausted") and cm.startswith("aistudio"):
                 build_exhausted = True
             if (
                 not w.get("ok")
@@ -999,20 +1092,39 @@ def probe_live_pool_snapshot(
                 or diag in UNHEALTHY_WORKER_STATES
             ):
                 continue
-            cm = str(w.get("channelMode") or "")
-            if cm == "aistudio_build_app" and build_tab is None:
-                build_tab = int(w["tabId"])
-            elif cm == "gemini" and gemini_tab is None:
-                gemini_tab = int(w["tabId"])
-        gq = listing.get("geminiQuota") or {}
-        if gq.get("available") and gq.get("fresh", True):
-            five_h = float(gq.get("fiveHourPct") or 0.0)
-            weekly = float(gq.get("weeklyPct") or 0.0)
+            if cm == "aistudio_build_app":
+                if build_tab is None and tid_int is not None:
+                    build_tab = tid_int
+                if tid_int is not None and mode_state.is_tab_agent_managed(mstate, tid_int, app_id=url):
+                    idle_managed_build_tabs.append(tid_int)
+            elif cm == "gemini" and gemini_tab is None and tid_int is not None:
+                gemini_tab = tid_int
+        gq = listing.get("geminiQuota")
+        if isinstance(gq, dict):
+            gq_raw = dict(gq)
+            gq_captured_at = gq.get("capturedAt") or gq.get("updatedAt")
+            if gq.get("available"):
+                five_h = float(gq.get("fiveHourPct") or 0.0)
+                weekly = float(gq.get("weeklyPct") or 0.0)
     except Exception as exc:
         print(f"[bd_dispatcher] probe_live_pool_snapshot warning: {exc}", file=sys.stderr)
 
+    gem_5h_in = 0
+    gem_5h_turns = 0
+    try:
+        import token_ledger as tl
+
+        stats_5h = tl.summarize_recent_gemini_5h(
+            managed_tab_ids=managed_gemini_tabs if managed_gemini_tabs else None
+        )
+        gem_5h_in = int(stats_5h.get("gemini_sum_input_tokens") or 0)
+        gem_5h_turns = int(stats_5h.get("gemini_managed_turns") or 0)
+    except Exception:
+        pass
+
     cli_pct = float(os.environ.get("DHS_POOL2_REMAINING_PCT") or "3.0")
-    pi_ok = subprocess.run(["where", "pi"], capture_output=True).returncode == 0
+    where_bin = "where" if os.name == "nt" else "which"
+    pi_ok = subprocess.run([where_bin, "pi"], capture_output=True).returncode == 0
     return PoolSnapshot(
         build_available=(build_tab is not None) and not build_exhausted,
         build_exhausted_today=build_exhausted,
@@ -1023,6 +1135,12 @@ def probe_live_pool_snapshot(
         gemini_weekly_pct=weekly,
         cli_pi_available=pi_ok,
         cli_monthly_remaining_pct=cli_pct,
+        gemini_quota_captured_at=gq_captured_at,
+        gemini_5h_sum_input_tokens=gem_5h_in,
+        gemini_5h_managed_turns=gem_5h_turns,
+        gemini_usage_tab_id=usage_tab,
+        raw_gemini_quota_state=gq_raw,
+        idle_managed_build_tab_ids=tuple(idle_managed_build_tabs),
     )
 
 
@@ -1197,6 +1315,127 @@ def execute_single_task(
     }
 
 
+def build_structured_handoff_packet(
+    *,
+    mission_id: str,
+    epoch: int,
+    goal: str,
+    modified_files: list[dict[str, str]] | None = None,
+    key_symbols: list[str] | None = None,
+    pending_verifications: list[str] | None = None,
+    max_bytes: int = 3900,
+) -> dict[str, Any]:
+    """Build compact (<4 KB) structured handoff packet for 80K/30-turn managed session rotation."""
+    clean_files: list[dict[str, str]] = []
+    for item in (modified_files or [])[:24]:
+        if isinstance(item, dict) and item.get("path"):
+            clean_files.append(
+                {
+                    "path": str(item.get("path"))[:160],
+                    "sha8": str(item.get("sha8") or "00000000")[:8],
+                }
+            )
+    packet: dict[str, Any] = {
+        "missionId": str(mission_id or "default-mission")[:80],
+        "epoch": max(1, int(epoch or 1)),
+        "goal": str(goal or "").strip()[:900],
+        "modifiedFiles": clean_files,
+        "keySymbols": [str(s)[:96] for s in (key_symbols or [])[:20] if str(s).strip()],
+        "pendingVerifications": [str(v)[:160] for v in (pending_verifications or [])[:12] if str(v).strip()],
+    }
+    while len(json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > max_bytes:
+        if len(packet["modifiedFiles"]) > 4:
+            packet["modifiedFiles"] = packet["modifiedFiles"][:-2]
+        elif len(packet["keySymbols"]) > 4:
+            packet["keySymbols"] = packet["keySymbols"][:-2]
+        elif len(packet["pendingVerifications"]) > 2:
+            packet["pendingVerifications"] = packet["pendingVerifications"][:-1]
+        elif len(packet["goal"]) > 200:
+            packet["goal"] = packet["goal"][: max(120, len(packet["goal"]) // 2)]
+        else:
+            break
+    return packet
+
+
+def prepare_managed_tab_for_subtask(
+    *,
+    tab_id: int,
+    worker_snap: dict[str, Any],
+    mode_state_obj: dict[str, Any] | None = None,
+    goal: str = "",
+    modified_files: list[dict[str, str]] | None = None,
+    key_symbols: list[str] | None = None,
+    pending_verifications: list[str] | None = None,
+    idle_managed_build_tabs: tuple[int, ...] = (),
+    intervene_fn: Callable[[str, int], Any] | None = None,
+) -> dict[str, Any]:
+    """Check 80K/30-turn session rotation policy strictly on agentManaged tabs; NEVER create new Build apps."""
+    import mode_state
+
+    eff_state = mode_state_obj if isinstance(mode_state_obj, dict) else mode_state.load_mode_state()
+    url_or_app = str(worker_snap.get("appletId") or worker_snap.get("url") or "")
+    channel_mode = str(worker_snap.get("channelMode") or "")
+    ctx_tokens = int(worker_snap.get("contextTokens") or 0)
+    turn_count = int(worker_snap.get("turnCount") or 0)
+
+    agent_managed = mode_state.is_tab_agent_managed(eff_state, tab_id, app_id=url_or_app)
+    pol = quota_policy.check_session_rotation_policy(
+        agent_managed=agent_managed,
+        tab_id=tab_id,
+        app_id=url_or_app,
+        current_ctx_tokens=ctx_tokens,
+        turn_count=turn_count,
+    )
+    if pol.get("action") != "rotate_handoff":
+        return {
+            "rotated": False,
+            "targetTabId": tab_id,
+            "rotationMethod": "none",
+            "agentManaged": agent_managed,
+            "policy": pol,
+            "handoffPacket": None,
+        }
+
+    watermarks = mode_state.get_tab_watermarks(eff_state, tab_id)
+    packet = build_structured_handoff_packet(
+        mission_id=str(eff_state.get("missionId") or "auto-mission"),
+        epoch=watermarks["missionEpoch"],
+        goal=goal,
+        modified_files=modified_files,
+        key_symbols=key_symbols,
+        pending_verifications=pending_verifications,
+    )
+
+    target_tab = tab_id
+    method = "gemini_new_session"
+    if channel_mode.startswith("aistudio"):
+        alt_tabs = [
+            t
+            for t in idle_managed_build_tabs
+            if t != tab_id and mode_state.is_tab_agent_managed(eff_state, t)
+        ]
+        if alt_tabs:
+            target_tab = alt_tabs[0]
+            method = "aistudio_switch_idle_managed_slot"
+        else:
+            # Strictly clear in-app chat thread only; NEVER invoke new_app (10 apps/day hard cap)
+            method = "aistudio_in_app_clear_chat_only"
+            if intervene_fn is not None:
+                intervene_fn("new_session", tab_id)
+    else:
+        if intervene_fn is not None:
+            intervene_fn("new_session", tab_id)
+
+    return {
+        "rotated": True,
+        "targetTabId": target_tab,
+        "rotationMethod": method,
+        "agentManaged": True,
+        "policy": pol,
+        "handoffPacket": packet,
+    }
+
+
 def _dispatch_to_edge_tab(
     tab_id: int,
     prompt: str,
@@ -1208,12 +1447,20 @@ def _dispatch_to_edge_tab(
     expected_turns: int = 3,
 ) -> tuple[str, str]:
     """Send prompt to a visible Edge tab via supervisor_mcp._handle_tool_call + 0-token watch_worker."""
+    import mode_state
     import supervisor_mcp as sup
     import watch_worker
 
+    _ = (relation, expected_turns)
+    mstate = mode_state.load_mode_state()
+    eff_prompt = prompt
+
     if reset_session:
-        sup._handle_tool_call("web_intervene", {"action": "new_session", "tab_id": tab_id})
-        time.sleep(2.0)
+        probe_check = sup._rpc("inspect", tab_id=tab_id, payload={"summaryOnly": True}, timeout_sec=10.0)
+        app_or_url = str(probe_check.get("appletId") or probe_check.get("url") or "")
+        if mode_state.is_tab_agent_managed(mstate, tab_id, app_id=app_or_url):
+            sup._handle_tool_call("web_intervene", {"action": "new_session", "tab_id": tab_id})
+            time.sleep(2.0)
     else:
         try:
             probe_res = sup._handle_tool_call("web_supervise_worker", {"tab_id": tab_id, "recent_turns": 1})
@@ -1221,14 +1468,19 @@ def _dispatch_to_edge_tab(
                 probe_res = json.loads(probe_res)
             if isinstance(probe_res, dict):
                 w_snap = probe_res.get("worker") if isinstance(probe_res.get("worker"), dict) else probe_res
-                rotate_needed, _ = should_rotate_before_dispatch(w_snap)
-                route_action = decide_session_routing(
-                    session_state_from_worker_snap(w_snap),
-                    relation=relation,
-                    expected_turns=expected_turns,
+                rot = prepare_managed_tab_for_subtask(
+                    tab_id=tab_id,
+                    worker_snap=w_snap,
+                    mode_state_obj=mstate,
+                    goal=prompt[:600],
+                    intervene_fn=lambda act, tid: sup._handle_tool_call(
+                        "web_intervene", {"action": act, "tab_id": tid}
+                    ),
                 )
-                if rotate_needed or route_action != "REUSE_HOT":
-                    sup._handle_tool_call("web_intervene", {"action": "new_session", "tab_id": tab_id})
+                if rot.get("rotated"):
+                    tab_id = int(rot.get("targetTabId") or tab_id)
+                    pkt_json = json.dumps(rot["handoffPacket"], ensure_ascii=False, separators=(",", ":"))
+                    eff_prompt = f"[STRUCTURED_HANDOFF_PACKET]\n{pkt_json}\n[/STRUCTURED_HANDOFF_PACKET]\n\n{prompt}"
                     time.sleep(2.0)
         except Exception:
             pass
@@ -1238,6 +1490,7 @@ def _dispatch_to_edge_tab(
 
     pre = sup._rpc("inspect", tab_id=tab_id, payload={"recentTurns": 1}, timeout_sec=15.0)
     before_turns = int(pre.get("turnCount") or 0)
+    prompt = eff_prompt
 
     dres = sup._handle_tool_call(
         "web_dispatch_task",

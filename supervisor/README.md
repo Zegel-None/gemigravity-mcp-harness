@@ -92,10 +92,10 @@ flowchart LR
 
 ## 完整安装指南（手把手 6 步）
 
-### 第 1 步：克隆仓库
+### 第 1 步：克隆统一仓库并进入 `supervisor/` 目录
 ```powershell
-git clone https://github.com/Zegel-None/antigravity-web-supervisor.git
-cd antigravity-web-supervisor
+git clone https://github.com/Zegel-None/gemigravity-mcp-harness.git
+cd gemigravity-mcp-harness\supervisor
 ```
 
 ### 第 2 步：安装上游浏览器扩展（MCP-SuperAssistant-G v0.3.0）

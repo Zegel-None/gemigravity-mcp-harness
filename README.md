@@ -62,6 +62,10 @@ gemigravity-mcp-harness/
 ├── README.md
 ├── skills/
 │   └── gemigravity-harness/        # 跨宿主统一 Skill (Antigravity / DSH / Codex，0 error 校验)
+├── supervisor/                     # 核心浏览器调度与扩展补丁 (原 antigravity-web-supervisor v1.5.0，96 pytest 全绿)
+│   ├── extension/                  # MCP-SuperAssistant-G 补丁器、Plan B v3、网络流监控与 download_zip
+│   ├── mcp/                        # 常驻 :17755 Bridge、0-Token watch_worker.py、额度刹车与账单引擎
+│   └── tests/                      # 96 项自动化 Python 回归测试
 ├── local-runtime/                  # 已通过全量单测与实盘 E2E 验收的本机运行时底座
 │   ├── lean-fs-mcp.mjs             # 精简无状态文件编辑/小文件写入 MCP (防整文件重写 + 零 structuredContent)
 │   ├── harness-stdio-shim.mjs      # 5s 幂等去重 (修复 ISS-019) + tool-telemetry.jsonl 遥测垫片
@@ -140,7 +144,7 @@ powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Pr
 ```
 - **8KB/4KB Head+Tail Spill + 防盲读 + 防死循环 + AST 骨架切片**：由 [local-runtime/harness-stdio-shim.mjs](local-runtime/harness-stdio-shim.mjs)、[local-runtime/lean-fs-mcp.mjs](local-runtime/lean-fs-mcp.mjs) 与 [local-runtime/ast-skeleton.mjs](local-runtime/ast-skeleton.mjs) 本地 0-Token 强约束执行。
 - **零信任油猴自动确认（`v6.1.0`）**：安装 [local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js](local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js)（仅放行 Harness 白名单工具，一票否决 Gmail/Drive/Calendar/支付/发信/删除，支持 Shadow DOM 穿透与后台防冻结保活，`Alt+Shift+A` 一键暂停/恢复）。
-- **配套核心调度仓**：[antigravity-web-supervisor (v1.5.0+)](https://github.com/Zegel-None/antigravity-web-supervisor)。
+- **内置浏览器调度与扩展补丁**：已完整并入本仓 [supervisor/](supervisor/)（原 `antigravity-web-supervisor v1.5.0`，完整说明见 [supervisor/README.md](supervisor/README.md)），克隆这**一个仓库**即可运行全套系统。
 
 ### 6. 跨宿主 Skill 安装（Antigravity / DSH）
 将 [skills/gemigravity-harness/SKILL.md](skills/gemigravity-harness/SKILL.md) 复制到对应宿主目录即可在任意新会话直接调用全套工作流：

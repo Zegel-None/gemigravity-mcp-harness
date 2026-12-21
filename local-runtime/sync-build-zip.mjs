@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,7 +78,7 @@ export async function triggerBuildDownloadZip({
     body: JSON.stringify({
       action: 'intervene',
       tabId,
-      payload: { interveneAction: 'download_zip' },
+      payload: { interveneAction: 'download_zip', preferDirectCapture: process.env.HARNESS_DISABLE_MAIN_ZIP_TAP !== '1' },
     }),
   });
   const data = await res.json().catch(() => ({ ok: false, error: `http_${res.status}` }));
@@ -85,6 +86,49 @@ export async function triggerBuildDownloadZip({
     throw new Error(`download_zip RPC failed (${res.status}): ${JSON.stringify(data)}`);
   }
   return data;
+}
+
+export function materializeCapturedZip({
+  triggerData,
+  downloadsDir = path.join(os.homedir(), 'Downloads'),
+  savePath = '',
+  existingNames = new Set(),
+} = {}) {
+  if (!triggerData || typeof triggerData !== "object") return null;
+  if (typeof triggerData.savedPath === "string" && triggerData.savedPath && fs.existsSync(triggerData.savedPath)) {
+    const buf = fs.readFileSync(triggerData.savedPath);
+    if (buf.length >= 22 && buf[0] === 0x50 && buf[1] === 0x4b) return triggerData.savedPath;
+  }
+  if (typeof triggerData.dataBase64 !== "string" || !triggerData.dataBase64.trim()) return null;
+  const buf = Buffer.from(triggerData.dataBase64.trim(), "base64");
+  if (buf.length < 22 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+    throw new Error(`Captured ZIP payload failed PK magic header check (${buf.length} bytes)`);
+  }
+  let targetPath = savePath ? path.resolve(savePath) : "";
+  if (!targetPath) {
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    const rawName = path.basename(String(triggerData.fileName || "aistudio-build-export.zip"));
+    let safeName = rawName.replace(/[^A-Za-z0-9._ -]+/g, "_").trim() || "aistudio-build-export.zip";
+    if (!safeName.toLowerCase().endsWith(".zip")) safeName += ".zip";
+    let cand = path.join(downloadsDir, safeName);
+    const existing = existingNames instanceof Set ? existingNames : new Set(existingNames || []);
+    if (fs.existsSync(cand) || existing.has(safeName)) {
+      const ext = path.extname(safeName);
+      const stem = safeName.slice(0, safeName.length - ext.length);
+      cand = path.join(downloadsDir, `${stem}-${Date.now()}.zip`);
+    }
+    targetPath = cand;
+  } else {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  }
+  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, buf);
+  fs.renameSync(tmpPath, targetPath);
+  triggerData.savedPath = targetPath;
+  triggerData.byteLength = buf.length;
+  triggerData.sha256 = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
+  delete triggerData.dataBase64;
+  return targetPath;
 }
 
 export async function waitForNewZip({
@@ -329,12 +373,15 @@ async function main() {
       tabId: opts.tabId,
       bridgeUrl: opts.bridgeUrl,
     });
-    zipPath = await waitForNewZip({
-      downloadsDir: opts.downloadsDir,
-      sinceMs,
-      existingNames,
-      timeoutMs: opts.timeoutSec * 1000,
-    });
+    zipPath = materializeCapturedZip({ triggerData: triggerResult, downloadsDir: opts.downloadsDir, existingNames });
+    if (!zipPath) {
+      zipPath = await waitForNewZip({
+        downloadsDir: opts.downloadsDir,
+        sinceMs,
+        existingNames,
+        timeoutMs: opts.timeoutSec * 1000,
+      });
+    }
   }
 
   const mergeResult = mergeExtractedBuild({

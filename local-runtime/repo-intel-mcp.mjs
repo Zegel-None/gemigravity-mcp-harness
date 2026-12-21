@@ -11,10 +11,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HARD_MAX_BYTES = 4096;
 const SAFE_TARGET_BYTES = 3920;
 const DEFAULT_ROOTS = [
-  'D:/Agent-Studio/antigravity-web-supervisor',
   'D:/Agent-Studio/gemigravity-mcp-harness',
 ];
-const DEFAULT_MAP_PATH = 'D:/Agent-Studio/_harness/blackboard/REPO_MAP_LIVE.md';
+const DEFAULT_MAP_PATH = 'D:/Agent-Studio/gemigravity-mcp-harness/.runtime/blackboard/REPO_MAP_LIVE.md';
 const IGNORE_DIRS = new Set([
   'node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build',
   '.pytest_cache', '.archify', '.srclight', '.codegraph', 'logs', 'coverage', '.vite',
@@ -991,7 +990,7 @@ async function loadMcpSdk() {
     ]);
     return { ...srv, ...stdio, ...types };
   } catch {
-    const hubSdk = 'D:/Agent-Studio/_harness/node_modules/@modelcontextprotocol/sdk';
+    const hubSdk = 'D:/Agent-Studio/gemigravity-mcp-harness/local-runtime/node_modules/@modelcontextprotocol/sdk';
     if (fs.existsSync(hubSdk)) {
       const [srv, stdio, types] = await Promise.all([
         import(pathToFileURL(path.join(hubSdk, 'dist/esm/server/index.js')).href).catch(() =>

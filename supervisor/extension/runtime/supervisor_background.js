@@ -415,7 +415,7 @@
           await postSupAck({ requestId: reqId, ok: false, error: "tab_not_allowed_ai_worker", tabId });
           return;
         }
-        const timeoutMs = action === "extract_media" ? 42000 : (action === "dispatch" ? 26000 : (action === "intervene" ? ((payload && payload.interveneAction === "select_model") ? 40000 : 22000) : 14000));
+        const timeoutMs = action === "extract_media" ? 42000 : (action === "dispatch" ? 26000 : (action === "intervene" ? ((payload && (payload.interveneAction === "select_model" || payload.interveneAction === "download_zip")) ? 40000 : 22000) : 14000));
         const resp = await sendTabMsgTimeout(tabId, {
           type: "supervisor:cmd",
           expectResponse: true,

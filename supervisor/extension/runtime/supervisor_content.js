@@ -1,6 +1,6 @@
 const __mcpSupervisorHandleCmd=async(action,payload)=>{
   const pl=payload&&typeof payload==="object"?payload:{};
-  const getAdapter=async()=>{
+  const getAdapterOnce=async()=>{
     try{
       const ad=typeof Rn<"u"&&Rn&&Rn.getState?Rn.getState().getActiveAdapter():null;
       const p=ad&&(ad.plugin||ad.instance);
@@ -12,6 +12,19 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         if(st&&st.plugin)return st.plugin;
       }
     }catch{}
+    return null;
+  };
+  const getAdapter=async(waitMs)=>{
+    let p=await getAdapterOnce();
+    if(p)return p;
+    const budget=typeof waitMs==="number"?waitMs:((action==="dispatch"||action==="intervene")?1800:0);
+    if(budget<=0)return null;
+    const end=Date.now()+budget;
+    while(Date.now()<end){
+      await new Promise(r=>setTimeout(r,120));
+      p=await getAdapterOnce();
+      if(p)return p;
+    }
     return null;
   };
   const getChannelMode=()=>{
@@ -1000,8 +1013,17 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     try{inserted=await adapter.insertText(effectivePrompt)!==!1;}finally{if(typeof ve<"u"&&ve)ve.flushing=prevFlushing;}
     if(!inserted)return {ok:!1,error:"insert_text_failed",channelMode:pre.channelMode};
     let attachedCount=0;
+    let attachDiagnostics=null;
     const rawAttachments=Array.isArray(pl.files)&&pl.files.length>0?pl.files:(Array.isArray(pl.images)?pl.images:[]);
     if(rawAttachments.length>0){
+      try{if(typeof window<"u")window.__mcpLastAttachDiag=null;if(adapter)adapter._lastAttachDiagnostics=null;}catch{}
+      const normMime=(fn,mt)=>{
+        const s=String(mt||"").trim();
+        if(/\.(?:[cm]?[jt]sx?|py|sh|ps1|rb|go|rs|java|kt|c|cpp|h|hpp|sql|ya?ml|toml)$/i.test(String(fn||""))){
+          if(!s||s==="application/octet-stream"||/javascript|ecmascript|typescript|x-python|x-sh/i.test(s))return "text/plain";
+        }
+        return s||"application/octet-stream";
+      };
       const files=[];
       for(const im of rawAttachments){
         if(!im||!im.dataBase64)continue;
@@ -1009,7 +1031,8 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
           const bin=atob(String(im.dataBase64).replace(/\s+/g,""));
           const bytes=new Uint8Array(bin.length);
           for(let k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);
-          files.push(new File([bytes],im.fileName||"supervisor_attachment.bin",{type:im.mimeType||"application/octet-stream",lastModified:Date.now()}));
+          const fn=im.fileName||"supervisor_attachment.bin";
+          files.push(new File([bytes],fn,{type:normMime(fn,im.mimeType),lastModified:Date.now()}));
         }catch{}
       }
       if(files.length>0){
@@ -1019,8 +1042,9 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
           for(const f of files){if(await adapter.attachFile(f))attachedCount++;}
         }
       }
-      if(attachedCount===0){
-        return {ok:!1,error:"attachment_inject_failed",requestedAttachments:rawAttachments.length,channelMode:pre.channelMode};
+      attachDiagnostics=(adapter&&adapter._lastAttachDiagnostics)||(typeof window<"u"&&window.__mcpLastAttachDiag)||null;
+      if(attachedCount<rawAttachments.length){
+        return {ok:!1,error:"attachment_inject_failed",requestedAttachments:rawAttachments.length,decodedFiles:files.length,attachedCount,attachmentDiagnostics:attachDiagnostics||{ok:!1,reason:files.length===0?"no_valid_base64_attachments":"attach_returned_false"},channelMode:pre.channelMode};
       }
     }
     let submitted=!1;
@@ -1093,6 +1117,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       tabEpoch:Number(window.__mcpTabEpoch||0),
       tabTurnSeq:Number(window.__mcpTabTurnSeq||0),
       attachedCount,
+      attachmentDiagnostics:attachDiagnostics,
       geminiToolSelected,
       geminiToolWarning,
       thinkingLevelChanged,
@@ -1636,17 +1661,43 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         switchedToCodeView=!0;
         await waitFor(()=>!!findExportBtn(),1500,90);
       }
+      const dismissOpenMenus=async()=>{
+        const openPanels=Array.from(document.querySelectorAll('.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]')).filter(isVis);
+        if(openPanels.length>0){
+          try{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:!0}));}catch{}
+          const bd=document.querySelector('.cdk-overlay-container .cdk-overlay-backdrop');
+          if(bd){try{bd.click();}catch{}}
+          await sleep(90);
+        }
+      };
+      await dismissOpenMenus();
       const expTarget=await waitFor(()=>findExportBtn(),2400,100);
       if(!expTarget){
         return {ok:!1,action:"download_zip",error:"export_options_button_not_found",switchedToCodeView};
       }
-      triggerClick(expTarget.el);
-      if(expTarget.direct){
-        await sleep(150);
-        if(window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function")window.__mcpWatchdog.markActivity("download-zip");
-        return {ok:!0,action:"download_zip",clicked:!0,direct:!0,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel:expTarget.label};
+      const zipTapReady=!!(document.documentElement&&document.documentElement.dataset&&document.documentElement.dataset.mcpZipTapReady==="1"&&pl.disableBlobCapture!==!0);
+      const capTimeoutMs=typeof pl.blobCaptureTimeoutMs==="number"&&pl.blobCaptureTimeoutMs>500?pl.blobCaptureTimeoutMs:18000;
+      let zipCapPromise=null;
+      let cleanupZipCap=()=>{};
+      if(zipTapReady){
+        const reqId="zip_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
+        zipCapPromise=new Promise((resolve)=>{
+          let settled=!1;
+          const timer=setTimeout(()=>{if(!settled){settled=!0;window.removeEventListener("__mcp_zip_blob_captured",onCap);resolve({ok:!1,timedOut:!0,error:"zip_blob_capture_timeout"});}},capTimeoutMs);
+          function onCap(ev){
+            const d=ev&&ev.detail;
+            if(!d||d.requestId!==reqId||settled)return;
+            settled=!0;
+            clearTimeout(timer);
+            window.removeEventListener("__mcp_zip_blob_captured",onCap);
+            resolve(d);
+          }
+          cleanupZipCap=()=>{if(!settled){settled=!0;clearTimeout(timer);window.removeEventListener("__mcp_zip_blob_captured",onCap);resolve(null);}};
+          window.addEventListener("__mcp_zip_blob_captured",onCap);
+          try{window.dispatchEvent(new CustomEvent("__mcp_arm_zip_capture",{detail:{requestId:reqId,timeoutMs:capTimeoutMs,suppressNativeDownload:pl.suppressNativeDownload!==!1}}));}catch{}
+        });
       }
-      const zipMenuItem=await waitFor(()=>{
+      const findZipMenuItem=()=>{
         const scopes=Array.from(document.querySelectorAll('.cdk-overlay-container, .cdk-overlay-pane, .mat-mdc-menu-panel, [role="menu"]'));
         const pool=scopes.length>0
           ?scopes.flatMap(s=>Array.from(s.querySelectorAll('[role="menuitem"], button.mat-mdc-menu-item, .mat-mdc-menu-item, a[download], button, a')))
@@ -1659,21 +1710,40 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
           }
         }
         return null;
-      },3000,90);
-      if(!zipMenuItem){
-        return {ok:!1,action:"download_zip",error:"download_zip_menu_item_not_found",switchedToCodeView,exportButtonLabel:expTarget.label};
+      };
+      let menuItemLabel=expTarget.label;
+      triggerClick(expTarget.el);
+      if(!expTarget.direct){
+        let zipMenuItem=await waitFor(findZipMenuItem,1600,80);
+        if(!zipMenuItem){
+          triggerClick(expTarget.el);
+          zipMenuItem=await waitFor(findZipMenuItem,2000,80);
+        }
+        if(!zipMenuItem){
+          cleanupZipCap();
+          return {ok:!1,action:"download_zip",error:"download_zip_menu_item_not_found",switchedToCodeView,exportButtonLabel:expTarget.label};
+        }
+        menuItemLabel=zipMenuItem.label;
+        triggerClick(zipMenuItem.el);
       }
-      triggerClick(zipMenuItem.el);
+      if(zipCapPromise){
+        const cap=await zipCapPromise;
+        await dismissOpenMenus();
+        if(window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function")window.__mcpWatchdog.markActivity("download-zip");
+        if(cap&&cap.ok&&cap.dataBase64){
+          return {ok:!0,action:"download_zip",clicked:!0,direct:!!expTarget.direct,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel,captureMode:"main_world_blob_tap",blobCaptured:!0,fileName:cap.fileName||"aistudio-build-export.zip",byteLength:cap.byteLength||0,magicHex:cap.magicHex||"",mimeType:cap.mimeType||"application/zip",dataBase64:cap.dataBase64,tabHidden:!!document.hidden};
+        }
+        if(cap&&!cap.timedOut){
+          return {ok:!1,action:"download_zip",clicked:!0,direct:!!expTarget.direct,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel,blobCaptured:!1,error:cap.error||"zip_blob_capture_failed",captureDiagnostics:cap,tabHidden:!!document.hidden};
+        }
+        if(pl.requireBlobCapture===!0){
+          return {ok:!1,action:"download_zip",clicked:!0,direct:!!expTarget.direct,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel,blobCaptured:!1,error:"zip_blob_capture_timeout",tabHidden:!!document.hidden};
+        }
+        return {ok:!0,action:"download_zip",clicked:!0,direct:!!expTarget.direct,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel,blobCaptured:!1,captureWarning:"blob_tap_timeout_fallback_to_disk_poll",tabHidden:!!document.hidden};
+      }
       await sleep(150);
       if(window.__mcpWatchdog&&typeof window.__mcpWatchdog.markActivity==="function")window.__mcpWatchdog.markActivity("download-zip");
-      return {
-        ok:!0,
-        action:"download_zip",
-        clicked:!0,
-        switchedToCodeView,
-        exportButtonLabel:expTarget.label,
-        menuItemLabel:zipMenuItem.label
-      };
+      return {ok:!0,action:"download_zip",clicked:!0,direct:!!expTarget.direct,blobCaptured:!1,switchedToCodeView,exportButtonLabel:expTarget.label,menuItemLabel};
     }
     return {ok:!1,error:"unknown_intervene_action:"+sub};
   }

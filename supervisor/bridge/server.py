@@ -1143,7 +1143,7 @@ def _ensure_mcp_sys_path() -> None:
     mcp_candidates = [
         Path(__file__).resolve().parent.parent / "mcp",
         Path(os.environ.get("WEB_SUPERVISOR_REPO_DIR", "") or "") / "mcp",
-        Path(r"D:\Agent-Studio\antigravity-web-supervisor\mcp"),
+        Path(r"D:\Agent-Studio\gemigravity-mcp-harness\supervisor\mcp"),
     ]
     for cand in mcp_candidates:
         if cand.is_dir() and ((cand / "token_ledger.py").is_file() or (cand / "supervisor_mcp.py").is_file()):
@@ -2607,7 +2607,7 @@ def _check_patch_file_governance(abs_path: Path) -> dict[str, Any]:
     mcp_candidates = [
         Path(__file__).resolve().parent.parent / "mcp",
         Path(os.environ.get("WEB_SUPERVISOR_REPO_DIR", "") or "") / "mcp",
-        Path(r"D:\Agent-Studio\antigravity-web-supervisor\mcp"),
+        Path(r"D:\Agent-Studio\gemigravity-mcp-harness\supervisor\mcp"),
     ]
     for cand in mcp_candidates:
         if cand.is_dir() and (cand / "governance_guard.py").is_file():

@@ -5,8 +5,10 @@ import path from 'node:path';
 import readline from 'node:readline';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const SHIM = path.resolve('D:/Agent-Studio/_harness/harness-stdio-shim.mjs');
+const __DIR = path.dirname(fileURLToPath(import.meta.url));
+const SHIM = path.join(__DIR, 'harness-stdio-shim.mjs');
 
 test('harness-stdio-shim deduplicates rapid identical calls (ISS-019) and writes telemetry with errorPreview', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-test-'));

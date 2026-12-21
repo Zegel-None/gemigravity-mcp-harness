@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ADAPTER_VERSION = '0.1.0';
-export const DEFAULT_DISPATCHER_SCRIPT = 'D:\\Agent-Studio\\antigravity-web-supervisor\\mcp\\bd_dispatcher.py';
-export const DEFAULT_SANDBOX_REPO = 'D:\\Agent-Studio\\_harness\\e2e-sandbox-repo';
+export const DEFAULT_DISPATCHER_SCRIPT = 'D:\\Agent-Studio\\gemigravity-mcp-harness\\supervisor\\mcp\\bd_dispatcher.py';
+export const DEFAULT_SANDBOX_REPO = 'D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\e2e-sandbox-repo';
 
 const PYTHON_CANDIDATES = [
   { command: 'py', prefixArgs: ['-3.14'], label: 'py -3.14' },

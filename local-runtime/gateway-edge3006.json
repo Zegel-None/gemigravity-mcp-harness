@@ -1,0 +1,94 @@
+{
+  "host": "127.0.0.1",
+  "port": 3006,
+  "healthEndpoint": [
+    "/healthz"
+  ],
+  "mcpServers": {
+    "edge": {
+      "path": "/",
+      "outputTransport": "sse",
+      "ssePath": "/sse",
+      "messagePath": "/message",
+      "cors": true,
+      "requestTimeout": 90000,
+      "mcpServers": {
+        "ctx": {
+          "command": "node",
+          "args": [
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\harness-stdio-shim.mjs",
+            "--server-name",
+            "edge3006-ctx",
+            "--dedup-ms",
+            "5000",
+            "--",
+            "node",
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\node_modules\\context-mode\\cli.mjs",
+            "server",
+            "--agent",
+            "codex"
+          ],
+          "cwd": "D:\\Agent-Studio\\gemigravity-mcp-harness",
+          "env": {
+            "CONTEXT_MODE_DATA_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\data\\edge-3006",
+            "HARNESS_IGNORE_DIRS": "node_modules,.git,.venv,.train-venv,__pycache__,dist,build,.archify,output_corpus_v1,.srclight,.codegraph,.runtime",
+            "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
+          },
+          "tools": [
+            "ctx_execute",
+            "ctx_search"
+          ]
+        },
+        "fs": {
+          "command": "node",
+          "args": [
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\harness-stdio-shim.mjs",
+            "--server-name",
+            "edge3006-fs",
+            "--dedup-ms",
+            "5000",
+            "--",
+            "node",
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\lean-fs-mcp.mjs",
+            "D:\\Agent-Studio\\gemigravity-mcp-harness"
+          ],
+          "cwd": "D:\\Agent-Studio\\gemigravity-mcp-harness",
+          "env": {
+            "HARNESS_ALLOWED_ROOTS": "D:\\Agent-Studio\\gemigravity-mcp-harness,D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
+            "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
+          },
+          "tools": [
+            "read_lines",
+            "edit_file",
+            "write_file"
+          ]
+        },
+        "repo-intel": {
+          "command": "node",
+          "args": [
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\harness-stdio-shim.mjs",
+            "--server-name",
+            "edge3006-repo-intel",
+            "--dedup-ms",
+            "5000",
+            "--",
+            "node",
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\repo-intel-mcp.mjs"
+          ],
+          "cwd": "D:\\Agent-Studio\\gemigravity-mcp-harness",
+          "env": {
+            "REPO_INTEL_ROOTS": "D:\\Agent-Studio\\gemigravity-mcp-harness,D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\.worktrees\\exp-b2-domain-data",
+            "REPO_INTEL_MAP_PATH": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\blackboard\\REPO_MAP_LIVE.md",
+            "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
+          },
+          "tools": [
+            "codebase_map",
+            "locate_symbol",
+            "inspect_symbol_and_callers",
+            "file_skeleton"
+          ]
+        }
+      }
+    }
+  }
+}

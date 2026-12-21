@@ -10,7 +10,7 @@ import {
 } from '../local-runtime/repo-intel-mcp.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
-const DEFAULT_MAP_OUT = 'D:/Agent-Studio/_harness/blackboard/REPO_MAP_LIVE.md';
+const DEFAULT_MAP_OUT = 'D:/Agent-Studio/gemigravity-mcp-harness/.runtime/blackboard/REPO_MAP_LIVE.md';
 const HOOK_MARKER = '# [HARNESS-REPO-INTEL-POST-COMMIT]';
 
 function parseArgs(argv) {

@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Gemini Native MCP Auto-Allow (Harness Scoped v6.1)
+// @name         Gemini Native MCP Auto-Allow (Harness Scoped v6.3)
 // @namespace    https://agent-studio.local/gemigravity-harness
-// @version      6.1.0
-// @description  Deep fusion of allow-background-5.6.3 battle-tested mechanisms (Shadow DOM traversal, background tab visibility/rAF/WebLock anti-sleep, bilingual PHRASE_RE+TTL state machine, GM_addValueChangeListener cross-tab sync) with v6 Zero-Trust Harness MCP scope lock.
+// @version      6.3.1
+// @description  Language-independent structural DOM control locator (lm_task_permissions + Material action-button group) with CSP-safe scheduler, Shadow DOM traversal, background visibility/rAF keepalive, cross-tab sync, and v6 Zero-Trust Harness MCP scope lock.
 // @author       Gemigravity MCP Harness v0.5
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -23,7 +23,7 @@
 })(function (globalRoot) {
   'use strict';
 
-  const SCRIPT_VERSION = '6.1.0';
+  const SCRIPT_VERSION = '6.3.1';
   const STORAGE_KEY_PAUSED = 'harness_mcp_v6_paused';
   const STORAGE_KEY_PREFER_ALWAYS = 'harness_mcp_v6_prefer_always_allow';
   const STORAGE_KEY_BG_SPOOF = 'harness_mcp_v6_bg_visibility_keepalive';
@@ -35,11 +35,11 @@
   const PHRASE_TTL_MS = 18000;
   const BG_RAF_TICK_MS = 50;
   const AUDIT_RING_CAPACITY = 140;
-  const MAX_SHADOW_WALK_NODES = 6500;
+  const MAX_SHADOW_WALK_NODES = 50000;
 
-  // Bilingual "waiting for your confirmation" phrase state-machine regex (absorbed from allow-background-5.6.3)
+  // Bilingual "waiting for your confirmation" phrase state-machine regex (absorbed from allow-background-5.6.3 + live Gemini Native MCP UI)
   const PHRASE_RE =
-    /正在等待(?:您的|你的)?确认|等待(?:您的|你的)?确认|需要(?:您的|你的)?确认|请确认是否(?:允许|运行|执行|继续)|请求(?:您的|你的)?(?:确认|许可|授权)|确认后(?:继续|执行|运行)|waiting\s+for\s+(?:your\s+)?confirmation|awaiting\s+(?:your\s+)?confirmation|needs?\s+your\s+(?:confirmation|approval|permission)|requires?\s+(?:your\s+)?confirmation|confirm\s+to\s+(?:run|continue|allow|execute)|review\s+and\s+(?:confirm|allow)|allow\s+gemini\s+to\s+(?:use|run|call)|允许\s*gemini\s*(?:使用|调用|运行)/i;
+    /正在等待(?:您的|你的)?确认|等待(?:您的|你的)?确认|需要(?:您的|你的)?确认|请确认是否(?:允许|运行|执行|继续)|请求(?:您的|你的)?(?:确认|许可|授权)|确认后(?:继续|执行|运行)|waiting\s+for\s+(?:your\s+)?confirmation|awaiting\s+(?:your\s+)?confirmation|needs?\s+your\s+(?:confirmation|approval|permission)|requires?\s+(?:your\s+)?confirmation|confirm\s+to\s+(?:run|continue|allow|execute)|review\s+and\s+(?:confirm|allow)|(?:allow|let)\s+gemini\s+(?:to\s+)?(?:use|run|call|access)|(?:允许|让)\s*gemini\s*(?:使用|调用|运行|访问)/i;
 
   // Built-in positive allowlist for local Gemigravity / Agent-Studio Harness MCP apps & servers
   const DEFAULT_ALLOWED_APP_TOKENS = [
@@ -138,7 +138,7 @@
 
   // Contextual cue proving the dialog/card is an MCP / tool execution prompt (not a random modal)
   const MCP_CONTEXT_CUE_RE =
-    /\b(?:mcp|tool|server|extension|connected\s+app|connector|function|action|permission|wants\s+to\s+(?:use|call|run)|allow\s+gemini\s+to)\b|工具|扩展|连接的应用|服务器|调用|请求运行|允许\s*Gemini/i;
+    /\b(?:mcp|tool|server|extension|connected\s+app|connector|function|action|permission|wants\s+to\s+(?:use|call|run)|(?:allow|let)\s+gemini\s+(?:to\s+)?(?:use|run|call|access))\b|工具|扩展|连接的应用|服务器|调用|请求运行|(?:允许|让)\s*Gemini/i;
 
   function normalizeSpace(val) {
     return String(val || '').replace(/\s+/g, ' ').trim();
@@ -297,17 +297,62 @@
     return normalizeSpace(chunks.join(' ')).slice(0, maxChars);
   }
 
+  const INTERACTIVE_QUERY_SELECTOR =
+    'button, [role="button"], md-filled-button, md-tonal-button, md-outlined-button, md-text-button, mat-button-toggle';
+
   /**
    * Mechanism 1D: Deep interactive element & ShadowRoot collector across light DOM + nested open `shadowRoot`s.
+   * Uses native `querySelectorAll` fast-path on real browser DOMs so buttons at the bottom of 50k-node Canvas chats
+   * are NEVER starved by tree-walk node budgets, while falling back to full recursive walk for mock/unit-test DOMs.
    */
   function collectDeepInteractiveElements(rootNode, options = {}) {
     const maxNodes = options.maxNodes || MAX_SHADOW_WALK_NODES;
     const onShadowRoot = typeof options.onShadowRoot === 'function' ? options.onShadowRoot : null;
+    const extraShadowRoots = Array.isArray(options.extraShadowRoots) ? options.extraShadowRoots : [];
     const buttons = [];
+    const buttonSet = new Set();
     const shadowRoots = [];
     const phraseHits = [];
     const visited = new Set();
     let inspected = 0;
+
+    function addButton(el) {
+      if (!el || buttonSet.has(el)) return;
+      if (typeof el.matches === 'function') {
+        try {
+          if (el.matches(EDGE_EXTENSION_SELECTOR)) return;
+        } catch {
+          // ignore
+        }
+      }
+      buttonSet.add(el);
+      buttons.push(el);
+    }
+
+    // Fast native querySelectorAll pass on real DOM + known shadowRoots so bottom-of-page buttons are guaranteed found
+    const scannedQueryRoots = new Set();
+    function scanButtonsViaQuery(qRoot) {
+      if (!qRoot || scannedQueryRoots.has(qRoot) || typeof qRoot.querySelectorAll !== 'function') return;
+      scannedQueryRoots.add(qRoot);
+      try {
+        const list = qRoot.querySelectorAll(INTERACTIVE_QUERY_SELECTOR);
+        for (let i = 0; i < list.length; i++) {
+          const el = list[i];
+          addButton(el);
+          if (el && el.shadowRoot) {
+            if (onShadowRoot) onShadowRoot(el.shadowRoot, el);
+            scanButtonsViaQuery(el.shadowRoot);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    scanButtonsViaQuery(rootNode);
+    for (const sr of extraShadowRoots) {
+      if (sr) scanButtonsViaQuery(sr);
+    }
 
     function visit(node) {
       if (!node || inspected >= maxNodes || visited.has(node)) return;
@@ -327,14 +372,13 @@
 
         const role = String((node.getAttribute && node.getAttribute('role')) || '').toLowerCase();
         if (INTERACTIVE_TAG_SET.has(tag) || role === 'button') {
-          // If a custom Material wrapper (<md-filled-button>) has an inner <button> in its shadowRoot,
-          // both will be visited; shadow <button> will be preferred if actionable, or host if inner is absent.
-          buttons.push(node);
+          addButton(node);
         }
 
         if (node.shadowRoot) {
           shadowRoots.push(node.shadowRoot);
           if (onShadowRoot) onShadowRoot(node.shadowRoot, node);
+          scanButtonsViaQuery(node.shadowRoot);
           visit(node.shadowRoot);
         }
       } else if (node.nodeType === 3) {
@@ -349,7 +393,8 @@
 
       const kids = node.childNodes || node.children;
       if (kids && typeof kids.length === 'number') {
-        for (let i = 0; i < kids.length && inspected < maxNodes; i++) {
+        // Walk from bottom to top so newest chat turns & CDK overlays at the end of <body> are visited first
+        for (let i = kids.length - 1; i >= 0 && inspected < maxNodes; i--) {
           visit(kids[i]);
         }
       }
@@ -475,8 +520,306 @@
     };
   }
 
+  // Language-independent structural anchors for Gemini Native MCP permission cards
+  const TASK_PERMISSIONS_LINK_SELECTOR = 'a[href*="lm_task_permissions"]';
+  const MATERIAL_ACTION_BTN_CLASS_RE =
+    /\b(?:mdc-button|mat-mdc-button-base|mat-tonal-button|mat-filled-button|mat-outlined-button|mat-flat-button|mat-raised-button)\b/i;
+  const ICON_ONLY_BTN_CLASS_RE =
+    /\b(?:mat-mdc-icon-button|mdc-icon-button|mat-icon-button|icon-button)\b/i;
+  const RESPONSE_OR_MODAL_CONTAINER_SELECTOR =
+    '[id^="model-response-message-content"], model-response, message-content, [role="dialog"], .cdk-overlay-pane, mat-dialog-container';
+
+  function isDisclosureOrIconButton(el) {
+    if (!el || el.nodeType !== 1) return true;
+    try {
+      if (
+        (typeof el.hasAttribute === 'function' &&
+          (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup'))) ||
+        (el.getAttribute &&
+          (el.getAttribute('aria-expanded') !== null || el.getAttribute('aria-haspopup') !== null))
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (ICON_ONLY_BTN_CLASS_RE.test(cls)) return true;
+    if (typeof el.getBoundingClientRect === 'function') {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0 && r.width < 52 && r.height < 52 && Math.abs(r.width - r.height) <= 10) {
+          return true;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+
+  function isMaterialActionButton(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (isDisclosureOrIconButton(el)) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (
+      tag === 'MD-FILLED-BUTTON' ||
+      tag === 'MD-TONAL-BUTTON' ||
+      tag === 'MD-OUTLINED-BUTTON' ||
+      tag === 'MD-TEXT-BUTTON'
+    ) {
+      return true;
+    }
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (MATERIAL_ACTION_BTN_CLASS_RE.test(cls)) return true;
+    return false;
+  }
+
+  function sortElementsInVisualOrder(elements) {
+    if (!Array.isArray(elements) || elements.length <= 1) return elements ? elements.slice() : [];
+    return elements.slice().sort((a, b) => {
+      if (a === b) return 0;
+      try {
+        if (typeof a.compareDocumentPosition === 'function') {
+          const pos = a.compareDocumentPosition(b);
+          if (pos & 4) return -1; // DOCUMENT_POSITION_FOLLOWING
+          if (pos & 2) return 1; // DOCUMENT_POSITION_PRECEDING
+        }
+      } catch {
+        // ignore cross-shadow compareDocumentPosition fallback
+      }
+      try {
+        if (typeof a.getBoundingClientRect === 'function' && typeof b.getBoundingClientRect === 'function') {
+          const ra = a.getBoundingClientRect();
+          const rb = b.getBoundingClientRect();
+          if (Math.abs(ra.top - rb.top) > 6) return ra.top - rb.top;
+          if (Math.abs(ra.left - rb.left) > 4) return ra.left - rb.left;
+        }
+      } catch {
+        // ignore
+      }
+      return 0;
+    });
+  }
+
   /**
-   * Pure Zero-Trust Scope + Phrase Gate Evaluator (exported for deterministic Node unit testing).
+   * Language-independent positional button selector for Gemini's consent cards:
+   * - 3-button card (e.g. [Deny, Allow once, Always allow]): index 2 (always_allow, default) or index 1 (allow_once)
+   * - 2-button card (e.g. [Deny, Allow]): index 1 (allow)
+   * Never depends on localized Chinese/English button wording.
+   */
+  function selectStructuralActionButton(actionButtons, preferAlwaysAllow = true) {
+    if (!Array.isArray(actionButtons)) return null;
+    const ordered = sortElementsInVisualOrder(actionButtons);
+    if (ordered.length === 3) {
+      const idx = preferAlwaysAllow ? 2 : 1;
+      return {
+        btn: ordered[idx],
+        slot: preferAlwaysAllow ? 'always_allow' : 'allow_once',
+        slotIndex: idx,
+        actionButtonCount: 3,
+      };
+    }
+    if (ordered.length === 2) {
+      return {
+        btn: ordered[1],
+        slot: 'allow',
+        slotIndex: 1,
+        actionButtonCount: 2,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Finds all Gemini Native MCP permission cards structurally (zero reliance on Chinese/English text).
+   * Anchor 1: `a[href*="lm_task_permissions"]` -> walks up to smallest container holding 2 or 3 action buttons.
+   * Anchor 2: 2 or 3 peer Material action buttons grouped inside a response/dialog card.
+   */
+  function findStructuralConsentCards(rootNode, actionableButtons, options = {}) {
+    const preferAlwaysAllow = options.preferAlwaysAllow !== undefined ? Boolean(options.preferAlwaysAllow) : true;
+    const extraShadowRoots = Array.isArray(options.extraShadowRoots) ? options.extraShadowRoots : [];
+    const results = [];
+    const seenContainers = new Set();
+
+    function collectLinks(qRoot, out) {
+      if (!qRoot || typeof qRoot.querySelectorAll !== 'function') return;
+      try {
+        const list = qRoot.querySelectorAll(TASK_PERMISSIONS_LINK_SELECTOR);
+        for (let i = 0; i < list.length; i++) {
+          out.push(list[i]);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    function collectLinksRecursive(node, out, visited = new Set(), budget = { left: 15000 }) {
+      if (!node || budget.left <= 0 || visited.has(node)) return;
+      visited.add(node);
+      budget.left--;
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'A') {
+          const href = String((node.getAttribute && node.getAttribute('href')) || node.href || '');
+          if (href.includes('lm_task_permissions')) {
+            out.push(node);
+          }
+        }
+        if (node.shadowRoot) {
+          collectLinks(node.shadowRoot, out);
+          collectLinksRecursive(node.shadowRoot, out, visited, budget);
+        }
+      }
+      const kids = node.childNodes || node.children;
+      if (kids && typeof kids.length === 'number') {
+        for (let i = kids.length - 1; i >= 0 && budget.left > 0; i--) {
+          collectLinksRecursive(kids[i], out, visited, budget);
+        }
+      }
+    }
+
+    // 1) Anchor A: Official Google Task Permissions link (`a[href*="lm_task_permissions"]`)
+    const permLinks = [];
+    const permLinkSet = new Set();
+    const rawLinks = [];
+    collectLinks(rootNode, rawLinks);
+    for (const sr of extraShadowRoots) collectLinks(sr, rawLinks);
+    if (rawLinks.length === 0) {
+      collectLinksRecursive(rootNode, rawLinks);
+    }
+    for (const link of rawLinks) {
+      if (link && !permLinkSet.has(link)) {
+        permLinkSet.add(link);
+        permLinks.push(link);
+      }
+    }
+
+    for (const link of permLinks) {
+      if (closestAcrossShadow(link, EDGE_EXTENSION_SELECTOR)) continue;
+      if (closestAcrossShadow(link, COMPOSER_SURFACE_SELECTOR)) continue;
+      let cur = getParentAcrossShadow(link);
+      for (let depth = 0; cur && depth < 8; depth++) {
+        const curTag = String(cur.tagName || '').toUpperCase();
+        if (curTag === 'BODY' || curTag === 'HTML') break;
+        if (closestAcrossShadow(cur, EDGE_EXTENSION_SELECTOR)) break;
+        const cardText = extractDeepText(cur, 3400);
+        if (cardText.length > 3300) break;
+
+        let insideActionBtns = actionableButtons.filter(
+          (b) =>
+            !isDisclosureOrIconButton(b) &&
+            !closestAcrossShadow(b, COMPOSER_SURFACE_SELECTOR) &&
+            isDescendantAcrossShadow(b, cur)
+        );
+        // If card also contains non-Material header/expand buttons without aria-expanded, prefer Material action buttons
+        if (insideActionBtns.length > 3) {
+          const onlyMat = insideActionBtns.filter(isMaterialActionButton);
+          if (onlyMat.length === 2 || onlyMat.length === 3) {
+            insideActionBtns = onlyMat;
+          }
+        }
+        insideActionBtns = sortElementsInVisualOrder(insideActionBtns);
+        if (insideActionBtns.length === 2 || insideActionBtns.length === 3) {
+          const picked = selectStructuralActionButton(insideActionBtns, preferAlwaysAllow);
+          if (picked && !seenContainers.has(cur)) {
+            seenContainers.add(cur);
+            results.push({
+              container: cur,
+              cardText,
+              actionButtons: insideActionBtns,
+              btn: picked.btn,
+              selectedSlot: picked.slot,
+              slotIndex: picked.slotIndex,
+              actionButtonCount: picked.actionButtonCount,
+              structuralAnchor: 'lm_task_permissions',
+              structuralVerified: true,
+              hasRejectSibling: true,
+            });
+          }
+          break;
+        }
+        cur = getParentAcrossShadow(cur);
+      }
+    }
+
+    // 2) Anchor B: Compact 2-button or 3-button Material action group inside a response turn or dialog
+    const materialBtns = actionableButtons.filter(
+      (b) =>
+        isMaterialActionButton(b) &&
+        !closestAcrossShadow(b, EDGE_EXTENSION_SELECTOR) &&
+        !closestAcrossShadow(b, COMPOSER_SURFACE_SELECTOR) &&
+        Boolean(closestAcrossShadow(b, RESPONSE_OR_MODAL_CONTAINER_SELECTOR))
+    );
+
+    const groupBuckets = new Map();
+    for (const btn of materialBtns) {
+      const p1 = getParentAcrossShadow(btn);
+      const p2 = p1 ? getParentAcrossShadow(p1) : null;
+      // Group either by direct parent (horizontal action bar) or grandparent (wrapped vertical button rows)
+      for (const anchor of [p1, p2]) {
+        if (!anchor) continue;
+        const tag = String(anchor.tagName || '').toUpperCase();
+        if (tag === 'BODY' || tag === 'HTML') continue;
+        if (!groupBuckets.has(anchor)) groupBuckets.set(anchor, []);
+        const arr = groupBuckets.get(anchor);
+        if (!arr.includes(btn)) arr.push(btn);
+      }
+    }
+
+    for (const [groupEl, btns] of groupBuckets.entries()) {
+      if (btns.length !== 2 && btns.length !== 3) continue;
+      // Walk up from the button group to the smallest card containing header + server/tool name
+      let cardEl = groupEl;
+      for (let depth = 0; cardEl && depth < 5; depth++) {
+        const tag = String(cardEl.tagName || '').toUpperCase();
+        if (tag === 'BODY' || tag === 'HTML') break;
+        if (seenContainers.has(cardEl)) {
+          cardEl = null;
+          break;
+        }
+        const cardText = extractDeepText(cardEl, 3400);
+        if (cardText.length > 3300) {
+          cardEl = null;
+          break;
+        }
+        const allActionBtnsInCard = actionableButtons.filter(
+          (b) => !isDisclosureOrIconButton(b) && isDescendantAcrossShadow(b, cardEl)
+        );
+        if (allActionBtnsInCard.length > 3) {
+          cardEl = null;
+          break;
+        }
+        // Once container holds meaningful card text beyond just the button labels themselves, accept it as the card
+        const buttonsTextLen = btns.reduce((acc, b) => acc + extractDeepText(b, 80).length, 0);
+        if (cardText.length >= buttonsTextLen + 10) {
+          const picked = selectStructuralActionButton(btns, preferAlwaysAllow);
+          if (picked) {
+            seenContainers.add(cardEl);
+            results.push({
+              container: cardEl,
+              cardText,
+              actionButtons: btns,
+              btn: picked.btn,
+              selectedSlot: picked.slot,
+              slotIndex: picked.slotIndex,
+              actionButtonCount: picked.actionButtonCount,
+              structuralAnchor: 'material_action_group',
+              structuralVerified: true,
+              hasRejectSibling: true,
+            });
+          }
+          break;
+        }
+        cardEl = getParentAcrossShadow(cardEl);
+      }
+    }
+
+    return results;
+  }
+
+  /**
+   * Pure Zero-Trust Scope + Structural / Phrase Gate Evaluator (exported for deterministic Node unit testing).
    */
   function evaluateConsentCardScope(cardInfo, userConfig = {}) {
     if (!cardInfo || typeof cardInfo !== 'object') {
@@ -514,10 +857,30 @@
     }
 
     const btnLabel = normalizeSpace(cardInfo.buttonLabel);
+    const isStructuralVerified =
+      Boolean(cardInfo.structuralVerified) &&
+      (cardInfo.actionButtonCount === 2 || cardInfo.actionButtonCount === 3) &&
+      (cardInfo.selectedSlot === 'allow_once' ||
+        cardInfo.selectedSlot === 'always_allow' ||
+        cardInfo.selectedSlot === 'allow');
+
+    // Defensive safety guard: NEVER click a button whose visible text is an explicit Reject/Deny label, even on structural mode
+    if (isStructuralVerified && btnLabel && REJECT_SIBLING_LABEL_RE.test(btnLabel)) {
+      return {
+        allow: false,
+        reason: 'STRUCTURAL_ORDER_SAFETY_ABORT',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+
     const isAllowOnceBtn = ALLOW_ONCE_LABEL_RE.test(btnLabel);
     const isAllowGenericBtn = ALLOW_GENERIC_LABEL_RE.test(btnLabel);
     const isAllowAlwaysBtn = ALLOW_ALWAYS_LABEL_RE.test(btnLabel);
-    const isAllowBtn = isAllowOnceBtn || isAllowGenericBtn || isAllowAlwaysBtn;
+    const isAllowBtn = isStructuralVerified || isAllowOnceBtn || isAllowGenericBtn || isAllowAlwaysBtn;
     if (!isAllowBtn) {
       return {
         allow: false,
@@ -530,8 +893,8 @@
       };
     }
 
-    // Gate 1: Must be an actual consent card with a reject/cancel sibling
-    if (!cardInfo.hasRejectSibling) {
+    // Gate 1: Must be an actual consent card with a reject/cancel sibling (always satisfied for verified 2/3-button structural cards)
+    if (!isStructuralVerified && !cardInfo.hasRejectSibling) {
       return {
         allow: false,
         reason: 'MISSING_REJECT_SIBLING',
@@ -571,7 +934,7 @@
       }
     }
 
-    // Gate 3: Positive Harness / Gemigravity MCP Allowlist Lock
+    // Gate 3: Positive Harness / Gemigravity MCP Allowlist Lock (language-independent: server & tool identifiers are never translated)
     const allowedApps = [
       ...DEFAULT_ALLOWED_APP_TOKENS,
       ...parseCsvList(userConfig.extraAllowedApps),
@@ -595,7 +958,9 @@
     let matchedTool = null;
     for (const toolName of allowedTools) {
       if (!toolName) continue;
-      const toolRe = new RegExp(`(?:^|[^a-z0-9_])${escapeRegex(toolName)}(?:[^a-z0-9_]|$)`, 'i');
+      // Gemini Web renders snake_case MCP tool names with spaces (e.g. `ctx_execute` -> `"ctx execute"`)
+      const flexibleToolPat = escapeRegex(toolName).replace(/_/g, '[_\\s-]+');
+      const toolRe = new RegExp(`(?:^|[^a-z0-9_])${flexibleToolPat}(?:[^a-z0-9_]|$)`, 'i');
       if (toolRe.test(cardText)) {
         matchedTool = toolName;
         break;
@@ -614,16 +979,27 @@
       };
     }
 
-    // Gate 4: Bilingual Waiting-Confirmation Phrase State Machine (`PHRASE_RE` + `PHRASE_TTL_MS`)
+    // Structural fast-path: Verified DOM permission card (e.g. `lm_task_permissions` or Material 2/3-button consent group)
+    // + passed Hard Denylist + matched Harness/Gemigravity MCP app/tool -> approve WITHOUT requiring localized UI wording!
+    if (isStructuralVerified) {
+      return {
+        allow: true,
+        reason: 'APPROVED_HARNESS_MCP_STRUCTURAL',
+        matchedApp,
+        matchedTool,
+        matchedPhrase: cardInfo.structuralAnchor || 'structural',
+        phraseArmed: true,
+        blockedBy: null,
+      };
+    }
+
+    // Gate 4 (Legacy text-fallback path): Bilingual Waiting-Confirmation Phrase State Machine (`PHRASE_RE` + `PHRASE_TTL_MS`)
     const inlinePhraseMatch = PHRASE_RE.exec(cardText);
     const matchedPhrase = inlinePhraseMatch
       ? normalizeSpace(inlinePhraseMatch[0])
       : cardInfo.lastMatchedPhrase || null;
     const phraseArmed = Boolean(inlinePhraseMatch || cardInfo.phraseArmed);
 
-    // If userConfig.requirePhraseGate === true, strictly require PHRASE_RE within PHRASE_TTL_MS;
-    // by default, generic buttons ("Allow"/"允许"/"Confirm") without an exact MCP tool signature
-    // MUST have an active PHRASE_RE confirmation state within PHRASE_TTL_MS to prevent accidental modal clicks!
     if (userConfig.requirePhraseGate === true && !phraseArmed) {
       return {
         allow: false,
@@ -862,6 +1238,10 @@
       isDescendantAcrossShadow,
       extractDeepText,
       collectDeepInteractiveElements,
+      isDisclosureOrIconButton,
+      isMaterialActionButton,
+      selectStructuralActionButton,
+      findStructuralConsentCards,
       createPhraseGateState,
       createCrossTabSyncController,
       installBackgroundVisibilityController,
@@ -920,7 +1300,7 @@
 
   const state = {
     paused: Boolean(gmRead(STORAGE_KEY_PAUSED, false)),
-    preferAlwaysAllow: Boolean(gmRead(STORAGE_KEY_PREFER_ALWAYS, false)),
+    preferAlwaysAllow: Boolean(gmRead(STORAGE_KEY_PREFER_ALWAYS, true)),
     bgVisibilitySpoof: Boolean(gmRead(STORAGE_KEY_BG_SPOOF, true)),
     extraAllowedApps: String(gmRead(STORAGE_KEY_EXTRA_APPS, '') || ''),
     extraAllowedTools: String(gmRead(STORAGE_KEY_EXTRA_TOOLS, '') || ''),
@@ -994,6 +1374,7 @@
 
   // Hook Element.prototype.attachShadow at document-start so dynamically created open Shadow DOMs are observed immediately
   const observedShadowRoots = new WeakSet();
+  const trackedShadowRoots = new Set();
   let mutationScheduled = false;
 
   function scheduleMutationScan() {
@@ -1008,6 +1389,7 @@
   function observeShadowRootIfNeeded(sr) {
     if (!sr || typeof sr !== 'object' || observedShadowRoots.has(sr)) return;
     observedShadowRoots.add(sr);
+    trackedShadowRoots.add(sr);
     state.shadowRootsObserved += 1;
     try {
       const mo = new MutationObserver(scheduleMutationScan);
@@ -1133,13 +1515,13 @@
     if (!badge) return;
     const phraseSnap = phraseGate.getSnapshot();
     if (state.paused) {
-      badge.textContent = 'MCP Allow v6.1: PAUSED (Alt+Shift+A)';
+      badge.textContent = `MCP Allow v${SCRIPT_VERSION}: PAUSED (Alt+Shift+A)`;
       badge.style.background = 'rgba(120, 53, 15, 0.88)';
       badge.style.borderColor = 'rgba(245, 158, 11, 0.65)';
       badge.style.color = '#fef3c7';
     } else {
       const armedTag = phraseSnap.armed ? ' [ARMED]' : '';
-      badge.textContent = `MCP Allow v6.1: Harness (${state.approvedCount})${armedTag}`;
+      badge.textContent = `MCP Allow v${SCRIPT_VERSION}: Harness (${state.approvedCount})${armedTag}`;
       badge.style.background = 'rgba(6, 78, 59, 0.86)';
       badge.style.borderColor = 'rgba(16, 185, 129, 0.55)';
       badge.style.color = '#d1fae5';
@@ -1158,7 +1540,7 @@
     const badge = doc.createElement('button');
     badge.id = 'harness-mcp-v6-badge';
     badge.type = 'button';
-    badge.setAttribute('aria-label', 'Toggle Gemini Harness MCP Auto-Allow v6.1');
+    badge.setAttribute('aria-label', `Toggle Gemini Harness MCP Auto-Allow v${SCRIPT_VERSION}`);
     Object.assign(badge.style, {
       position: 'fixed',
       left: '12px',
@@ -1242,10 +1624,20 @@
     const now = Date.now();
     pruneMaps(now);
 
+    // Prune disconnected shadowRoots before scanning
+    const liveShadowRoots = [];
+    for (const sr of trackedShadowRoots) {
+      if (sr && sr.host && sr.host.isConnected === false) {
+        trackedShadowRoots.delete(sr);
+      } else if (sr) {
+        liveShadowRoots.push(sr);
+      }
+    }
+
     // Deep Shadow DOM traversal: collects buttons across all open shadowRoots AND detects PHRASE_RE text nodes
     const { buttons: rawButtons, phraseHits } = collectDeepInteractiveElements(
       doc.body || doc.documentElement,
-      { onShadowRoot: observeShadowRootIfNeeded }
+      { onShadowRoot: observeShadowRootIfNeeded, extraShadowRoots: liveShadowRoots }
     );
 
     for (const hit of phraseHits) {
@@ -1257,8 +1649,36 @@
     const actionableButtons = rawButtons.filter((b) => isElementActionable(b));
     const candidatesByContainer = new Map();
 
+    // Path 1 (PRIMARY — 100% Language-Independent Structural Control Locator):
+    // Detects `lm_task_permissions` 2/3-button cards & Material action-button groups by DOM control structure.
+    const structuralCards = findStructuralConsentCards(
+      doc.body || doc.documentElement,
+      actionableButtons,
+      {
+        preferAlwaysAllow: state.preferAlwaysAllow,
+        extraShadowRoots: liveShadowRoots,
+      }
+    );
+    for (const sc of structuralCards) {
+      if (!sc || !sc.btn || clickedButtons.has(sc.btn)) continue;
+      candidatesByContainer.set(sc.container, {
+        btn: sc.btn,
+        label: getButtonLabel(sc.btn) || sc.selectedSlot,
+        rank: 100,
+        container: sc.container,
+        cardText: sc.cardText,
+        hasRejectSibling: true,
+        structuralVerified: true,
+        structuralAnchor: sc.structuralAnchor,
+        selectedSlot: sc.selectedSlot,
+        actionButtonCount: sc.actionButtonCount,
+      });
+    }
+
+    // Path 2 (FALLBACK — Bilingual text-based matcher for non-Material/custom consent modals):
     for (const btn of actionableButtons) {
       if (clickedButtons.has(btn)) continue;
+      if (isDisclosureOrIconButton(btn)) continue;
       const label = getButtonLabel(btn);
       const rank = rankConfirmButton(label, state.preferAlwaysAllow);
       if (rank <= 0) continue;
@@ -1277,6 +1697,10 @@
           container: found.container,
           cardText: found.cardText,
           hasRejectSibling: found.hasRejectSibling,
+          structuralVerified: false,
+          structuralAnchor: null,
+          selectedSlot: null,
+          actionButtonCount: 0,
         });
       }
     }
@@ -1290,7 +1714,7 @@
       }
       const latestPhraseSnap = phraseGate.getSnapshot(now);
 
-      const cardSig = `${cand.label}::${cardText.slice(0, 320)}`;
+      const cardSig = `${cand.structuralVerified ? cand.selectedSlot : cand.label}::${cardText.slice(0, 320)}`;
       if ((signatureCooldownMap.get(cardSig) || 0) > now) continue;
 
       const verdict = evaluateConsentCardScope(
@@ -1298,6 +1722,10 @@
           cardText,
           buttonLabel: cand.label,
           hasRejectSibling: cand.hasRejectSibling,
+          structuralVerified: cand.structuralVerified,
+          structuralAnchor: cand.structuralAnchor,
+          selectedSlot: cand.selectedSlot,
+          actionButtonCount: cand.actionButtonCount,
           phraseArmed: latestPhraseSnap.armed || phraseSnap.armed,
           lastMatchedPhrase: latestPhraseSnap.lastPhrase || phraseSnap.lastPhrase,
           isInsideExtensionDom: Boolean(closestAcrossShadow(cand.btn, EDGE_EXTENSION_SELECTOR)),
@@ -1380,29 +1808,43 @@
     }
   }
 
-  // Unthrottled background-tab ticker: Web Worker drives both 420ms DOM/Shadow scan AND 50ms background rAF flush
+  // CSP-Resilient Unthrottled Ticker:
+  // `gemini.google.com` strict CSP (`worker-src`) may kill `blob:` Workers asynchronously (firing `onerror` without throwing).
+  // We ALWAYS run a real `setInterval` heartbeat + real `setTimeout` fast-recheck so 2-tick stability NEVER deadlocks!
   let workerTicker = null;
+  let workerAlive = false;
+  let lastWorkerTickAt = 0;
   let fastRecheckPending = false;
 
   function scheduleFastRecheck() {
     if (fastRecheckPending) return;
     fastRecheckPending = true;
-    if (workerTicker) {
-      try {
-        workerTicker.postMessage({ cmd: 'oneshot', delayMs: 150 });
-        return;
-      } catch {
-        // fall through to setTimeout
-      }
-    }
-    win.setTimeout(() => {
+    const runFast = (source) => {
+      if (!fastRecheckPending) return;
       fastRecheckPending = false;
       bgController.flushBackgroundRaf();
-      scanOnce('fast_recheck');
-    }, 150);
+      scanOnce(source);
+    };
+    if (workerTicker && workerAlive) {
+      try {
+        workerTicker.postMessage({ cmd: 'oneshot', delayMs: 150 });
+      } catch {
+        // safety timer below still guarantees execution
+      }
+    }
+    // Always arm real setTimeout safety net so dead/CSP-blocked Worker can NEVER stall 2-tick stability
+    win.setTimeout(() => runFast('fast_recheck'), 160);
   }
 
   function startUnthrottledEngine() {
+    // Always-live main-thread interval heartbeat (deduped when healthy Worker is actively ticking)
+    win.setInterval(() => {
+      const now = Date.now();
+      if (workerAlive && now - lastWorkerTickAt < SCAN_INTERVAL_MS * 1.5) return;
+      bgController.flushBackgroundRaf();
+      scanOnce(workerAlive ? 'interval_watchdog' : 'interval_heartbeat');
+    }, SCAN_INTERVAL_MS);
+
     try {
       const workerCode = [
         'let scanIv = null;',
@@ -1412,6 +1854,7 @@
         '  if (d.cmd === "start") {',
         '    if (scanIv) clearInterval(scanIv);',
         '    if (rafIv) clearInterval(rafIv);',
+        '    self.postMessage({ type: "ready" });',
         '    scanIv = setInterval(() => self.postMessage({ type: "tick" }), d.intervalMs || 420);',
         '    rafIv = setInterval(() => self.postMessage({ type: "raf" }), d.rafMs || 50);',
         '  } else if (d.cmd === "oneshot") {',
@@ -1425,15 +1868,28 @@
       const blob = new Blob([workerCode], { type: 'application/javascript' });
       const blobUrl = URL.createObjectURL(blob);
       workerTicker = new Worker(blobUrl);
+      workerTicker.onerror = () => {
+        workerAlive = false;
+        try {
+          if (workerTicker) workerTicker.terminate();
+        } catch {
+          // ignore
+        }
+        workerTicker = null;
+      };
       workerTicker.onmessage = (e) => {
         const msgType = e && e.data && e.data.type;
+        workerAlive = true;
+        if (msgType === 'ready') return;
         if (msgType === 'raf') {
           if (!state.paused && state.bgVisibilitySpoof && bgController.readRealHidden()) {
             bgController.flushBackgroundRaf();
           }
           return;
         }
+        lastWorkerTickAt = Date.now();
         if (msgType === 'oneshot') {
+          if (!fastRecheckPending) return;
           fastRecheckPending = false;
           bgController.flushBackgroundRaf();
           scanOnce('worker_oneshot');
@@ -1448,12 +1904,8 @@
         rafMs: BG_RAF_TICK_MS,
       });
     } catch {
-      // Fallback if strict CSP blocks blob: Worker
+      workerAlive = false;
       workerTicker = null;
-      win.setInterval(() => {
-        bgController.flushBackgroundRaf();
-        scanOnce('interval_fallback');
-      }, SCAN_INTERVAL_MS);
     }
 
     const attachRootObserver = () => {

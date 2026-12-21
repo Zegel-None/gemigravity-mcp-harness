@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const localServerScript = path.join(__dirname, 'repo-intel-mcp.mjs');
-const hubServerScript = path.resolve('D:/Agent-Studio/_harness/repo-intel-mcp.mjs');
+const MONOREPO_ROOT = path.resolve(__dirname, '..');
 
 function createMcpClient(scriptPath, extraEnv = {}, cliArgs = []) {
   const proc = spawn(process.execPath, [scriptPath, ...cliArgs], {
@@ -69,17 +69,9 @@ function createMcpClient(scriptPath, extraEnv = {}, cliArgs = []) {
   };
 }
 
-test('repo-intel-mcp SHA-256 parity between local-runtime and _harness', () => {
-  assert.ok(fs.existsSync(localServerScript), 'local-runtime/repo-intel-mcp.mjs must exist');
-  assert.ok(fs.existsSync(hubServerScript), '_harness/repo-intel-mcp.mjs must exist');
-  const h1 = crypto.createHash('sha256').update(fs.readFileSync(localServerScript)).digest('hex');
-  const h2 = crypto.createHash('sha256').update(fs.readFileSync(hubServerScript)).digest('hex');
-  assert.equal(h1, h2, 'local-runtime and _harness copies must be byte-identical');
-});
-
-test('repo-intel-mcp live dual-repo stdio handshake, tools/list, codebase_map, and parseSentinel AST + callers', async (t) => {
+test('repo-intel-mcp live monorepo stdio handshake, tools/list, codebase_map, file_skeleton, and parseSentinel AST + callers', async (t) => {
   const client = createMcpClient(localServerScript, {
-    REPO_INTEL_ROOTS: 'D:/Agent-Studio/antigravity-web-supervisor,D:/Agent-Studio/gemigravity-mcp-harness',
+    REPO_INTEL_ROOTS: MONOREPO_ROOT,
   });
   t.after(() => client.close());
 
@@ -93,7 +85,7 @@ test('repo-intel-mcp live dual-repo stdio handshake, tools/list, codebase_map, a
 
   const listRes = await client.request('tools/list', {});
   const toolNames = listRes.tools.map((x) => x.name);
-  assert.deepEqual(toolNames, ['codebase_map', 'locate_symbol', 'inspect_symbol_and_callers']);
+  assert.deepEqual(toolNames, ['codebase_map', 'locate_symbol', 'inspect_symbol_and_callers', 'file_skeleton']);
   for (const tool of listRes.tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
   }
@@ -101,7 +93,6 @@ test('repo-intel-mcp live dual-repo stdio handshake, tools/list, codebase_map, a
   const mapRes = await client.request('tools/call', { name: 'codebase_map', arguments: {} });
   const mapText = mapRes.content[0].text;
   assert.ok(Buffer.byteLength(mapText, 'utf8') < 4096, 'codebase_map must be strictly < 4096 bytes');
-  assert.match(mapText, /antigravity-web-supervisor/);
   assert.match(mapText, /gemigravity-mcp-harness/);
   assert.match(mapText, /parseSentinel/);
 
@@ -112,7 +103,7 @@ test('repo-intel-mcp live dual-repo stdio handshake, tools/list, codebase_map, a
   const locText = locRes.content[0].text;
   assert.ok(Buffer.byteLength(locText, 'utf8') < 4096);
   assert.match(locText, /\[FRESH @ /);
-  assert.match(locText, /extension\/runtime\/supervisor_content\.js:L\d+-L\d+/);
+  assert.match(locText, /supervisor\/extension\/runtime\/supervisor_content\.js:L\d+-L\d+/);
 
   const inspRes = await client.request('tools/call', {
     name: 'inspect_symbol_and_callers',
@@ -155,7 +146,7 @@ test('repo-intel-mcp dirty-file Lazy Sync-on-Read and <4KB giant symbol structur
   execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
 
   const tmpMap = path.join(tmpRepo, 'LIVE_MAP.md');
-  const client = createMcpClient(hubServerScript, {
+  const client = createMcpClient(localServerScript, {
     REPO_INTEL_ROOTS: tmpRepo,
     REPO_INTEL_MAP_PATH: tmpMap,
   });

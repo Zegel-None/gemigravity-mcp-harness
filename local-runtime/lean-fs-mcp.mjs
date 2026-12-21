@@ -40,7 +40,7 @@ const sha256_8 = (buf) => crypto.createHash('sha256').update(buf).digest('hex').
 
 const SPILL_FILE_RE = /^tool_spill_[A-Za-z0-9_.-]+\.txt$/i;
 function getSpillDirPrefix() {
-  const raw = (process.env.HARNESS_SPILL_DIR || 'D:/Agent-Studio/_harness/artifacts').trim();
+  const raw = (process.env.HARNESS_SPILL_DIR || 'D:/Agent-Studio/gemigravity-mcp-harness/.runtime/artifacts').trim();
   const resolved = path.resolve(raw).toLowerCase();
   return resolved.endsWith(path.sep) ? resolved : resolved + path.sep;
 }

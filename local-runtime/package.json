@@ -1,0 +1,17 @@
+{
+  "name": "agent-studio-harness-hub",
+  "version": "1.5.0",
+  "private": true,
+  "description": "Gemigravity MCP Harness v0.5 hub (Streamable HTTP :3008 + supergateway + context-mode + lean-fs-mcp)",
+  "type": "module",
+  "scripts": {
+    "start:streamable-hub": "node streamable-mcp-hub.mjs",
+    "test:v05": "node test-lean-fs-mcp.mjs && node test-shim-v05-guards.mjs && node test-streamable-mcp-hub.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "@modelcontextprotocol/server-filesystem": "latest",
+    "context-mode": "^2.2.22",
+    "supergateway": "^4.5.0"
+  }
+}

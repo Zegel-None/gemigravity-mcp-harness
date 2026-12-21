@@ -378,7 +378,22 @@ test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Sco
   const v6 =
     (importedMod && importedMod.default && importedMod.default.SCRIPT_VERSION ? importedMod.default : null) ||
     globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.1.0');
+  assert.equal(v6.SCRIPT_VERSION, '6.3.1');
+  assert.match(userscriptSrc, /workerTicker\.onerror\s*=/, 'Must handle async CSP Worker kill via onerror');
+  assert.match(userscriptSrc, /interval_heartbeat/, 'Must keep unconditional setInterval heartbeat');
+
+  // 0) Exact live Gemini Web card captured 2026-12-21: "Let Gemini use \"ctx execute\" from Gemigravity Streamable Mcp Hub" + "允许"/"拒绝"
+  const okLiveGeminiCard = v6.evaluateConsentCardScope({
+    cardText: 'Gemigravity Streamable Mcp Hub Let Gemini use "ctx execute" from Gemigravity Streamable Mcp Hub 拒绝 允许',
+    buttonLabel: '允许',
+    hasRejectSibling: true,
+    phraseArmed: false,
+  });
+  assert.equal(okLiveGeminiCard.allow, true, 'Live Gemini card with space-separated tool name & "Let Gemini use" must be approved');
+  assert.equal(okLiveGeminiCard.reason, 'APPROVED_HARNESS_MCP');
+  assert.equal(okLiveGeminiCard.matchedApp, 'gemigravity');
+  assert.equal(okLiveGeminiCard.matchedTool, 'ctx_execute');
+  assert.equal(okLiveGeminiCard.phraseArmed, true);
 
   // 1) Positive Harness MCP cards are approved
   const okReadLines = v6.evaluateConsentCardScope({
@@ -466,7 +481,7 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.1.0');
+  assert.equal(v6.SCRIPT_VERSION, '6.3.1');
 
   // --- Mechanism 1: Deep Open Shadow DOM Traversal & Ancestor Piercing ---
   function makeText(val, parent) {
@@ -658,4 +673,140 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
 
   syncCtrl.dispose();
   assert.equal(removedIds.length, 5);
+});
+
+test('v0.5 Gate 2g: Userscript v6.3 structural DOM control locator clicks by control position (language-independent) while preserving Zero-Trust scope lock', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+
+  function makeText(val, parent) {
+    return { nodeType: 3, nodeValue: val, parentElement: parent, getRootNode: () => parent.getRootNode() };
+  }
+  function makeElem(tag, attrs = {}, parent = null, rootObj = null, rect = null) {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className: attrs.class || '',
+      parentElement: parent,
+      childNodes: [],
+      shadowRoot: null,
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      hasAttribute: (k) => k in attrs,
+      matches: (sel) => {
+        if (attrs._matchSelectors) {
+          return attrs._matchSelectors.some((s) => sel.includes(s));
+        }
+        return false;
+      },
+      closest: (sel) => {
+        let cur = el;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect: () => rect || { top: 0, left: 0, width: 825, height: 60 },
+      getRootNode: () => rootObj || el,
+    };
+    return el;
+  }
+
+  // 1) 3-button Task Permissions card (exact live Gemini DOM shape, rendered in Japanese — ZERO Chinese/English button text!)
+  const docRoot = { nodeType: 9, childNodes: [] };
+  const respContainer = makeElem('DIV', { _matchSelectors: ['model-response-message-content'] }, null, docRoot);
+  docRoot.childNodes.push(respContainer);
+  const card = makeElem('DIV', {}, respContainer, docRoot);
+  respContainer.childNodes.push(card);
+  card.childNodes.push(makeText('Gemigravity Streamable Mcp Hub', card));
+  const expandBtn = makeElem('BUTTON', { 'aria-expanded': 'false' }, card, docRoot, { top: 820, left: 0, width: 600, height: 40 });
+  expandBtn.childNodes.push(makeText('Gemini に ctx execute の使用を許可しますか？', expandBtn));
+  const helpLink = makeElem('A', { href: 'https://support.google.com/gemini?p=lm_task_permissions' }, card, docRoot);
+  helpLink.childNodes.push(makeText('権限を表示', helpLink));
+
+  const w0 = makeElem('DIV', {}, card, docRoot);
+  const btnDeny = makeElem('BUTTON', { class: 'mdc-button mat-mdc-button-base mat-tonal-button' }, w0, docRoot, { top: 933, left: 0, width: 825, height: 60 });
+  btnDeny.childNodes.push(makeText('許可しない', btnDeny));
+  w0.childNodes.push(btnDeny);
+
+  const w1 = makeElem('DIV', {}, card, docRoot);
+  const btnOnce = makeElem('BUTTON', { class: 'mdc-button mat-mdc-button-base mat-tonal-button' }, w1, docRoot, { top: 1003, left: 0, width: 825, height: 60 });
+  btnOnce.childNodes.push(makeText('今回のみ許可', btnOnce));
+  w1.childNodes.push(btnOnce);
+
+  const w2 = makeElem('DIV', {}, card, docRoot);
+  const btnAlways = makeElem('BUTTON', { class: 'mdc-button mat-mdc-button-base mat-tonal-button' }, w2, docRoot, { top: 1073, left: 0, width: 825, height: 60 });
+  btnAlways.childNodes.push(makeText('常に許可', btnAlways));
+  w2.childNodes.push(btnAlways);
+
+  card.childNodes.push(expandBtn, helpLink, w0, w1, w2);
+
+  // Pass buttons intentionally shuffled to prove visual/document-order sorting defaults to ① (`always_allow`) and supports ② (`allow_once`)
+  const allBtns = [btnAlways, expandBtn, btnDeny, btnOnce];
+  const cardsDefault = v6.findStructuralConsentCards(docRoot, allBtns);
+  assert.equal(cardsDefault.length, 1);
+  assert.equal(cardsDefault[0].structuralAnchor, 'lm_task_permissions');
+  assert.equal(cardsDefault[0].btn, btnAlways, 'Default must pick slot #2 (Always Allow) purely by control order');
+  assert.equal(cardsDefault[0].selectedSlot, 'always_allow');
+
+  const cardsOnce = v6.findStructuralConsentCards(docRoot, allBtns, { preferAlwaysAllow: false });
+  assert.equal(cardsOnce[0].btn, btnOnce, 'preferAlwaysAllow=false must pick slot #1 (Allow Once) purely by control order');
+  assert.equal(cardsOnce[0].selectedSlot, 'allow_once');
+
+  // Evaluate scope on unknown-language button label: approved structurally WITHOUT needing Japanese regex!
+  const jpVerdict = v6.evaluateConsentCardScope({
+    cardText: cardsOnce[0].cardText,
+    buttonLabel: '今回のみ許可',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: 'lm_task_permissions',
+    selectedSlot: 'allow_once',
+    actionButtonCount: 3,
+    phraseArmed: false,
+  });
+  assert.equal(jpVerdict.allow, true);
+  assert.equal(jpVerdict.reason, 'APPROVED_HARNESS_MCP_STRUCTURAL');
+  assert.equal(jpVerdict.matchedApp, 'gemigravity');
+  assert.equal(jpVerdict.matchedTool, 'ctx_execute');
+
+  // 2) Hard Denylist STILL vetoes Gmail/Drive even on structurally verified lm_task_permissions cards!
+  const gmailStructural = v6.evaluateConsentCardScope({
+    cardText: 'Google Gmail 権限を表示 許可しない 今回のみ許可 常に許可',
+    buttonLabel: '今回のみ許可',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: 'lm_task_permissions',
+    selectedSlot: 'allow_once',
+    actionButtonCount: 3,
+  });
+  assert.equal(gmailStructural.allow, false);
+  assert.equal(gmailStructural.reason, 'BLOCKED_BY_DENYLIST');
+  assert.equal(gmailStructural.blockedBy, 'google_gmail');
+
+  // 3) Unscoped 3rd-party app STILL skipped even on structurally verified lm_task_permissions cards!
+  const thirdPartyStructural = v6.evaluateConsentCardScope({
+    cardText: 'Random External App 権限を表示 許可しない 今回のみ許可 常に許可',
+    buttonLabel: '今回のみ許可',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: 'lm_task_permissions',
+    selectedSlot: 'allow_once',
+    actionButtonCount: 3,
+  });
+  assert.equal(thirdPartyStructural.allow, false);
+  assert.equal(thirdPartyStructural.reason, 'SKIPPED_UNSCOPED_APP');
+
+  // 4) Defensive order guard refuses to click if selected button explicitly carries a Reject label!
+  const safetyAbort = v6.evaluateConsentCardScope({
+    cardText: 'Gemigravity Streamable Mcp Hub ctx execute',
+    buttonLabel: '不允许',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: 'lm_task_permissions',
+    selectedSlot: 'allow_once',
+    actionButtonCount: 3,
+  });
+  assert.equal(safetyAbort.allow, false);
+  assert.equal(safetyAbort.reason, 'STRUCTURAL_ORDER_SAFETY_ABORT');
 });

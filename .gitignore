@@ -6,6 +6,7 @@ coverage/
 .vite/
 
 # Local runtime state & databases
+.runtime/
 data/
 *.db
 *.db-wal

@@ -13,8 +13,8 @@ const BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || "http://127.0.0.1:1775
 const BRIDGE_TOKEN_PATH =
   process.env.SUPERVISOR_BRIDGE_TOKEN_PATH ||
   "C:/Users/Zegel/mcp-superassistant/supervisor-bridge.token";
-const DEFAULT_GROUP = "D:/Agent-Studio/_harness/blackboard/mission-group.json";
-const LOG_PATH = "D:/Agent-Studio/_harness/blackboard/peer-chat-log.jsonl";
+const DEFAULT_GROUP = "D:/Agent-Studio/gemigravity-mcp-harness/.runtime/blackboard/mission-group.json";
+const LOG_PATH = "D:/Agent-Studio/gemigravity-mcp-harness/.runtime/blackboard/peer-chat-log.jsonl";
 const MAX_SUMMARY_CHARS = 600;
 
 function readBridgeToken() {
@@ -165,9 +165,9 @@ async function main() {
       `对方摘要：${summary}`,
       ``,
       `协作指令（当前运行域为本机 MCP 网关，直接调工具读写本地文件；避免把已落盘正文在聊天框重复输出一遍）：`,
-      `- 若需把施工结果或复核意见回传给 \`${from}\`：用 \`ctx_execute\` 跑 \`node D:/Agent-Studio/_harness/peer-msg.mjs send --group "${groupPath}" --from ${to} --to ${from} --file "${file}" --summary "<=600字摘要"\` 直接回信（无需等总控中转）；`,
+      `- 若需把施工结果或复核意见回传给 \`${from}\`：用 \`ctx_execute\` 跑 \`node D:/Agent-Studio/gemigravity-mcp-harness/local-runtime/peer-msg.mjs send --group "${groupPath}" --from ${to} --to ${from} --file "${file}" --summary "<=600字摘要"\` 直接回信（无需等总控中转）；`,
       `- **Write-Once & JSONL 防截断硬规**：凡已落盘内容，聊天框严禁复述正文或贴大段代码，仅输出 <=8 行指针回执；JSONL 字符串参数内严禁裸含字面三反引号，写长文档用 write_file(append=true) 或 Python chr(96)*3。`,
-      `- 若已全部验收通过达成终局：跑 \`node D:/Agent-Studio/_harness/peer-msg.mjs done --group "${groupPath}" --from ${to} --verdict PASS --summary "<=400字终验摘要"\` 并独占一行输出 \`[[SUPERVISOR_DONE]]\` 唤醒总控终验。`,
+      `- 若已全部验收通过达成终局：跑 \`node D:/Agent-Studio/gemigravity-mcp-harness/local-runtime/peer-msg.mjs done --group "${groupPath}" --from ${to} --verdict PASS --summary "<=400字终验摘要"\` 并独占一行输出 \`[[SUPERVISOR_DONE]]\` 唤醒总控终验。`,
     ].filter(Boolean).join("\n");
 
     if (dryRun) {

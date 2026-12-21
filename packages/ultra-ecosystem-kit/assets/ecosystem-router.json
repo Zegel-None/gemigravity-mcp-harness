@@ -166,7 +166,7 @@
       "fallback": "third-party-cli (Pool C: pi / opencode / Amp / Vercel fx, 仅剩余额度 >15% 启用；人工攻坚回退锁死主驾 antigravity)",
       "triggerThreshold": "独立功能模块、跨文件新增代码或已拆解进 Beads (bd ready) 的确定性子任务（非人工即时交互热修）",
       "localEntrypoints": [
-        "py -3.14 D:\\Agent-Studio\\antigravity-web-supervisor\\mcp\\bd_dispatcher.py --repo <repo>",
+        "py -3.14 D:\\Agent-Studio\\gemigravity-mcp-harness\\supervisor\\mcp\\bd_dispatcher.py --repo <repo>",
         "bd --no-daemon ready --json",
         "agy-powertools-mods-harness-dispatch (mod:harness-dispatch)",
         "http://127.0.0.1:17881/mcp (supergateway 6-tool slot-1)"

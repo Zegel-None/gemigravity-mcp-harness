@@ -13,15 +13,15 @@
         "--agent",
         "codex"
       ],
-      "cwd": "${STUDIO_ROOT}/antigravity-web-supervisor",
+      "cwd": "${STUDIO_ROOT}",
       "tools": [
         "ctx_execute",
         "ctx_search"
       ],
       "env": {
-        "CONTEXT_MODE_DATA_DIR": "${HARNESS_DIR}/data/streamable-3008",
-        "HARNESS_IGNORE_DIRS": "node_modules,.git,.venv,__pycache__,dist,build,.archify",
-        "HARNESS_SPILL_DIR": "${HARNESS_DIR}/artifacts"
+        "CONTEXT_MODE_DATA_DIR": "${STUDIO_ROOT}/.runtime/data/streamable-3008",
+        "HARNESS_IGNORE_DIRS": "node_modules,.git,.venv,__pycache__,dist,build,.archify,.runtime",
+        "HARNESS_SPILL_DIR": "${STUDIO_ROOT}/.runtime/artifacts"
       }
     },
     {
@@ -31,16 +31,17 @@
       "args": [
         "${HARNESS_DIR}/repo-intel-mcp.mjs"
       ],
-      "cwd": "${STUDIO_ROOT}/antigravity-web-supervisor",
+      "cwd": "${STUDIO_ROOT}",
       "tools": [
         "codebase_map",
         "locate_symbol",
-        "inspect_symbol_and_callers"
+        "inspect_symbol_and_callers",
+        "file_skeleton"
       ],
       "env": {
-        "REPO_INTEL_ROOTS": "${STUDIO_ROOT}/antigravity-web-supervisor,${STUDIO_ROOT}/gemigravity-mcp-harness",
-        "REPO_INTEL_MAP_PATH": "${HARNESS_DIR}/blackboard/REPO_MAP_LIVE.md",
-        "HARNESS_SPILL_DIR": "${HARNESS_DIR}/artifacts"
+        "REPO_INTEL_ROOTS": "${STUDIO_ROOT}",
+        "REPO_INTEL_MAP_PATH": "${STUDIO_ROOT}/.runtime/blackboard/REPO_MAP_LIVE.md",
+        "HARNESS_SPILL_DIR": "${STUDIO_ROOT}/.runtime/artifacts"
       }
     }
   ]

@@ -4,9 +4,9 @@
   Manages 5 local background daemons (bridge :17755, slot1 :17881, edge :3006, streamable :3008, dashboard :3000)
   outside any IDE/Agent terminal so they never block chat turns or die on session close.
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 start
-  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 status
-  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 stop
+  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\harness-services.ps1 start
+  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\harness-services.ps1 status
+  powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\harness-services.ps1 stop
 #>
 param(
   [ValidateSet('start', 'stop', 'restart', 'status')]
@@ -22,13 +22,13 @@ try {
 } catch {}
 
 $HarnessRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$LogDir = Join-Path $HarnessRoot 'logs'
-$PidFile = Join-Path $HarnessRoot 'services.pid.json'
+$RepoRoot = Split-Path -Parent $HarnessRoot
+$RuntimeDir = Join-Path $RepoRoot '.runtime'
+$LogDir = Join-Path $RuntimeDir 'logs'
+$PidFile = Join-Path $RuntimeDir 'services.pid.json'
 if (-not (Test-Path $LogDir)) {
   New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 }
-
-$RepoRoot = 'D:\Agent-Studio\gemigravity-mcp-harness'
 $NodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $NodeExe) { $NodeExe = 'C:\Program Files\nodejs\node.exe' }
 $PwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source

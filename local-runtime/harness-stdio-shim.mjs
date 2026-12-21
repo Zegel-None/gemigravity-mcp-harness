@@ -27,7 +27,7 @@ const BLIND_READ_EXEMPT_EXT_RE = /\.(?:md|markdown|json|txt|rst|csv|tsv)$/i;
 const SPILL_FILENAME_RE = /^tool_spill_[A-Za-z0-9_.-]+\.txt$/i;
 
 const DEFAULT_SPILL_DIR = process.platform === 'win32'
-  ? 'D:/Agent-Studio/_harness/artifacts'
+  ? 'D:/Agent-Studio/gemigravity-mcp-harness/.runtime/artifacts'
   : path.join(os.tmpdir(), 'harness-tool-spills');
 
 function parseExplicitNonNegInt(rawVal) {

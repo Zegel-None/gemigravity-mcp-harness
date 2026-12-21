@@ -199,12 +199,12 @@ function Write-StreamableMetadata(
 ## 1. Mounting Native `/mcp` in Gemini Web
 1. Ensure local hub `streamable-3008` (`:3008`) is running:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\harness-services.ps1 start -Services streamable-3008
+   powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\harness-services.ps1 start -Services streamable-3008
    ```
 2. Expose `:3008` via **Cloudflare Named Tunnel** (`-Provider named-cf`, immune to `trycloudflare.com` `429`) or **Tailscale Funnel** (`-Provider tailscale-funnel`):
    ```powershell
    $env:CLOUDFLARE_TUNNEL_TOKEN = "<YOUR_CF_NAMED_TUNNEL_TOKEN>"
-   powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\_harness\manage-mcp-tunnel.ps1 -Provider named-cf -NamedPublicBaseUrl "https://mcp.yourdomain.com"
+   powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\manage-mcp-tunnel.ps1 -Provider named-cf -NamedPublicBaseUrl "https://mcp.yourdomain.com"
    ```
 3. In Gemini Web MCP / Connected Apps settings, add the Streamable HTTP Server URL:
    - **Path-Key Mode (zero header UI required)**: `<PUBLIC_HTTPS_BASE>/mcp/{{SECRET_KEY}}`

@@ -1,0 +1,66 @@
+{
+  "host": "127.0.0.1",
+  "port": 17881,
+  "healthEndpoint": [
+    "/healthz"
+  ],
+  "mcpServers": {
+    "slot1": {
+      "path": "/",
+      "outputTransport": "streamableHttp",
+      "stateful": true,
+      "cors": true,
+      "requestTimeout": 90000,
+      "mcpServers": {
+        "ctx": {
+          "command": "node",
+          "args": [
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\harness-stdio-shim.mjs",
+            "--server-name",
+            "slot1-ctx",
+            "--dedup-ms",
+            "5000",
+            "--",
+            "node",
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\node_modules\\context-mode\\cli.mjs",
+            "server",
+            "--agent",
+            "codex"
+          ],
+          "cwd": "D:\\Agent-Studio\\_slots\\dhs-slot-1",
+          "env": {
+            "CONTEXT_MODE_DATA_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\data\\slot1",
+            "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
+          },
+          "tools": [
+            "ctx_execute",
+            "ctx_search"
+          ]
+        },
+        "fs": {
+          "command": "node",
+          "args": [
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\harness-stdio-shim.mjs",
+            "--server-name",
+            "slot1-fs",
+            "--dedup-ms",
+            "5000",
+            "--",
+            "node",
+            "D:\\Agent-Studio\\gemigravity-mcp-harness\\local-runtime\\lean-fs-mcp.mjs",
+            "D:\\Agent-Studio\\_slots\\dhs-slot-1"
+          ],
+          "cwd": "D:\\Agent-Studio\\_slots\\dhs-slot-1",
+          "env": {
+            "CONTEXT_MODE_DATA_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\data\\slot1",
+            "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
+          },
+          "tools": [
+            "edit_file",
+            "write_file"
+          ]
+        }
+      }
+    }
+  }
+}

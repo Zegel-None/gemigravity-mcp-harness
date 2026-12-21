@@ -716,4 +716,153 @@
       }
     } catch {}
   });
+
+  // --- v0.5.1 MAIN-World Armed ZIP Blob Tap + Background Export Unfreeze (AI Studio Build) ---
+  try {
+    const _zipBlobRegistry = new Map(); // blobUrl -> { blob, createdAt }
+    const _pruneZipBlobs = () => {
+      const now = Date.now();
+      for (const [k, v] of _zipBlobRegistry.entries()) {
+        if (now - v.createdAt > 45000 || _zipBlobRegistry.size > 16) _zipBlobRegistry.delete(k);
+      }
+    };
+    let _zipArm = { active: false, requestId: "", armedUntil: 0, suppressNativeDownload: true, timer: null };
+    const _isZipArmed = () => Boolean(_zipArm.active && Date.now() <= _zipArm.armedUntil);
+    const _disarmZip = () => {
+      _zipArm.active = false;
+      _zipArm.armedUntil = 0;
+      if (_zipArm.timer) { clearTimeout(_zipArm.timer); _zipArm.timer = null; }
+    };
+
+    // Temporary visibility/rAF unfreeze ONLY during an armed <=16s export window on backgrounded tabs
+    try {
+      const docProto = Object.getPrototypeOf(document) || Document.prototype;
+      const hidDesc = Object.getOwnPropertyDescriptor(docProto, "hidden") || Object.getOwnPropertyDescriptor(document, "hidden");
+      const visDesc = Object.getOwnPropertyDescriptor(docProto, "visibilityState") || Object.getOwnPropertyDescriptor(document, "visibilityState");
+      if (hidDesc && typeof hidDesc.get === "function") {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          get() { return _isZipArmed() ? false : Boolean(hidDesc.get.call(document)); },
+        });
+      }
+      if (visDesc && typeof visDesc.get === "function") {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get() { return _isZipArmed() ? "visible" : visDesc.get.call(document); },
+        });
+      }
+      const origRaf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : null;
+      if (origRaf) {
+        window.requestAnimationFrame = function(cb) {
+          if (_isZipArmed() && hidDesc && typeof hidDesc.get === "function" && hidDesc.get.call(document)) {
+            return setTimeout(() => { try { cb(performance.now()); } catch {} }, 16);
+          }
+          return origRaf(cb);
+        };
+      }
+    } catch {}
+
+    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      const _origCreateObjUrl = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = function(obj) {
+        const url = _origCreateObjUrl(obj);
+        try {
+          if (obj && typeof Blob !== "undefined" && obj instanceof Blob) {
+            _pruneZipBlobs();
+            if (_isZipArmed() || /zip|octet-stream/i.test(String(obj.type || "")) || obj.size >= 22) {
+              _zipBlobRegistry.set(String(url), { blob: obj, createdAt: Date.now() });
+            }
+          }
+        } catch {}
+        return url;
+      };
+    }
+
+    const _uint8ToBase64 = (bytes) => {
+      const CHUNK = 0x8000;
+      const parts = [];
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+      }
+      return btoa(parts.join(""));
+    };
+
+    const _emitZipCaptured = (detail) => {
+      try {
+        window.dispatchEvent(new CustomEvent("__mcp_zip_blob_captured", { detail }));
+      } catch {}
+    };
+
+    if (typeof HTMLAnchorElement !== "undefined" && HTMLAnchorElement.prototype && typeof HTMLAnchorElement.prototype.click === "function") {
+      const _origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function() {
+        try {
+          const href = String(this.href || this.getAttribute("href") || "");
+          const dlAttr = String(this.download || this.getAttribute("download") || "").trim();
+          if (_isZipArmed() && (href.startsWith("blob:") || /.zip$/i.test(dlAttr))) {
+            const reqId = _zipArm.requestId;
+            const suppress = Boolean(_zipArm.suppressNativeDownload);
+            const rec = _zipBlobRegistry.get(href);
+            const blobPromise = rec && rec.blob
+              ? Promise.resolve(rec.blob)
+              : (href.startsWith("blob:") ? fetch(href).then((r) => r.blob()) : Promise.resolve(null));
+            _disarmZip();
+            blobPromise.then(async (blob) => {
+              if (!blob) {
+                _emitZipCaptured({ requestId: reqId, ok: false, error: "zip_blob_handle_missing", href, fileName: dlAttr });
+                return;
+              }
+              const ab = await blob.arrayBuffer();
+              const bytes = new Uint8Array(ab);
+              const magicHex = Array.from(bytes.slice(0, 4)).map((b) => b.toString(16).padStart(2, "0")).join("");
+              if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+                _emitZipCaptured({ requestId: reqId, ok: false, error: "non_zip_blob_intercepted", byteLength: bytes.length, magicHex, fileName: dlAttr });
+                return;
+              }
+              if (bytes.length > 22 * 1024 * 1024) {
+                _emitZipCaptured({ requestId: reqId, ok: false, error: "zip_blob_exceeds_22mb_rpc_cap", byteLength: bytes.length, magicHex, fileName: dlAttr });
+                return;
+              }
+              const dataBase64 = _uint8ToBase64(bytes);
+              _emitZipCaptured({
+                requestId: reqId,
+                ok: true,
+                fileName: dlAttr || "aistudio-build-export.zip",
+                byteLength: bytes.length,
+                mimeType: blob.type || "application/zip",
+                magicHex,
+                dataBase64,
+              });
+            }).catch((err) => {
+              _emitZipCaptured({ requestId: reqId, ok: false, error: "zip_blob_read_failed:" + String(err && err.message || err) });
+            });
+            if (suppress && rec && rec.blob && rec.blob.size <= 22 * 1024 * 1024) {
+              return;
+            }
+          }
+        } catch {}
+        return _origAnchorClick.apply(this, arguments);
+      };
+    }
+
+    window.addEventListener("__mcp_arm_zip_capture", (ev) => {
+      try {
+        const d = (ev && ev.detail) || {};
+        if (d.disarm) { _disarmZip(); return; }
+        const timeoutMs = Math.max(1000, Math.min(25000, Number(d.timeoutMs) || 15000));
+        if (_zipArm.timer) clearTimeout(_zipArm.timer);
+        _zipArm = {
+          active: true,
+          requestId: String(d.requestId || "zip_" + Date.now()),
+          armedUntil: Date.now() + timeoutMs,
+          suppressNativeDownload: d.suppressNativeDownload !== false,
+          timer: setTimeout(() => _disarmZip(), timeoutMs + 250),
+        };
+      } catch {}
+    });
+    try { if (document.documentElement) document.documentElement.dataset.mcpZipTapReady = "1"; } catch {}
+    document.addEventListener("DOMContentLoaded", () => {
+      try { if (document.documentElement) document.documentElement.dataset.mcpZipTapReady = "1"; } catch {}
+    }, { once: true });
+  } catch {}
 })();

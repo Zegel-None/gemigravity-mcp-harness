@@ -193,6 +193,11 @@ TOOLS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "Optional list of local file paths (.md, .pdf, .txt, .json, .csv, or images; max 6 combined with image_paths) to upload natively as web attachments.",
                 },
+                "media_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Alias of file_paths/image_paths: list of local media or code/doc file paths (.user.js, .md, .py, .ts, .pdf, .txt, .json, .csv, or images; max 6 total) to attach natively before submitting.",
+                },
                 "gemini_tool": {
                     "type": "string",
                     "enum": ["none", "deep_research", "canvas", "image", "video", "music", "search"],
@@ -375,6 +380,14 @@ TOOLS: list[dict[str, Any]] = [
                         "download_zip",
                     ],
                     "description": "Intervention action to perform (e.g. download_zip exports AI Studio Build project as .zip).", 
+                },
+                "save_dir": {
+                    "type": "string",
+                    "description": "Optional target directory when action='download_zip' (defaults to ~/Downloads).",
+                },
+                "save_path": {
+                    "type": "string",
+                    "description": "Optional exact output .zip file path when action='download_zip'.",
                 },
                 "slot_id": {
                     "type": "string",
@@ -2298,6 +2311,22 @@ EXT_MIME_MAP = {
     ".markdown": "text/markdown",
     ".txt": "text/plain",
     ".log": "text/plain",
+    ".js": "text/plain",
+    ".mjs": "text/plain",
+    ".cjs": "text/plain",
+    ".ts": "text/plain",
+    ".tsx": "text/plain",
+    ".jsx": "text/plain",
+    ".py": "text/plain",
+    ".ps1": "text/plain",
+    ".sh": "text/plain",
+    ".yaml": "text/plain",
+    ".yml": "text/plain",
+    ".toml": "text/plain",
+    ".html": "text/plain",
+    ".css": "text/plain",
+    ".sql": "text/plain",
+    ".xml": "text/plain",
     ".json": "application/json",
     ".jsonl": "application/json",
     ".csv": "text/csv",
@@ -2309,6 +2338,113 @@ EXT_MIME_MAP = {
     ".bmp": "image/bmp",
     ".gif": "image/gif",
 }
+
+
+
+def _materialize_or_verify_download_zip(
+    rpc_res: dict[str, Any],
+    *,
+    downloads_dir: Path,
+    save_path: Path | None,
+    existing_names: set[str],
+    since_ts: float,
+    poll_timeout_sec: float = 10.0,
+) -> dict[str, Any]:
+    if not isinstance(rpc_res, dict) or not rpc_res.get("ok"):
+        return rpc_res if isinstance(rpc_res, dict) else {"ok": False, "error": "download_zip_rpc_failed"}
+
+    b64_payload = rpc_res.get("dataBase64")
+    clean_res = {k: v for k, v in rpc_res.items() if k != "dataBase64"}
+
+    if isinstance(b64_payload, str) and b64_payload.strip():
+        try:
+            raw_bytes = base64.b64decode(b64_payload.strip())
+        except Exception as exc:
+            return {**clean_res, "ok": False, "error": f"invalid_zip_base64:{exc}"}
+        if len(raw_bytes) < 22 or raw_bytes[:4] not in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+            return {
+                **clean_res,
+                "ok": False,
+                "error": "invalid_zip_magic_header",
+                "byteLength": len(raw_bytes),
+                "magicHex": raw_bytes[:4].hex(),
+            }
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        if save_path is not None:
+            target_path = save_path
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            raw_name = Path(str(clean_res.get("fileName") or "aistudio-build-export.zip")).name
+            safe_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", raw_name).strip() or "aistudio-build-export.zip"
+            if not safe_name.lower().endswith(".zip"):
+                safe_name += ".zip"
+            cand = downloads_dir / safe_name
+            if cand.exists() or safe_name in existing_names:
+                stem = cand.stem
+                cand = downloads_dir / f"{stem}-{int(time.time() * 1000)}.zip"
+            target_path = cand
+
+        tmp_path = target_path.with_suffix(target_path.suffix + f".{os.getpid()}.tmp")
+        tmp_path.write_bytes(raw_bytes)
+        os.replace(tmp_path, target_path)
+        digest16 = hashlib.sha256(raw_bytes).hexdigest()[:16]
+        return {
+            **clean_res,
+            "ok": True,
+            "savedPath": str(target_path),
+            "byteLength": len(raw_bytes),
+            "sha256": digest16,
+            "verifiedOnDisk": True,
+            "captureMethod": clean_res.get("captureMethod") or "main_world_blob",
+        }
+
+    deadline = time.time() + max(0.2, float(poll_timeout_sec))
+    tracked: dict[str, tuple[int, float]] = {}
+    while time.time() < deadline:
+        if downloads_dir.is_dir():
+            for ent in downloads_dir.iterdir():
+                if not ent.is_file():
+                    continue
+                lname = ent.name.lower()
+                if lname.endswith(".crdownload") or lname.endswith(".tmp") or not lname.endswith(".zip"):
+                    continue
+                try:
+                    st = ent.stat()
+                except OSError:
+                    continue
+                if ent.name in existing_names and st.st_mtime + 0.5 < since_ts:
+                    continue
+                if st.st_mtime + 1.0 < since_ts or st.st_size < 22:
+                    continue
+                now_t = time.time()
+                prev = tracked.get(ent.name)
+                if prev is None or prev[0] != st.st_size:
+                    tracked[ent.name] = (st.st_size, now_t)
+                elif now_t - prev[1] >= 0.35:
+                    try:
+                        with ent.open("rb") as fh:
+                            hdr = fh.read(4)
+                    except OSError:
+                        continue
+                    if hdr in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+                        return {
+                            **clean_res,
+                            "ok": True,
+                            "savedPath": str(ent),
+                            "byteLength": st.st_size,
+                            "verifiedOnDisk": True,
+                            "captureMethod": "browser_downloads_poll",
+                        }
+        time.sleep(0.12)
+
+    return {
+        **clean_res,
+        "ok": False,
+        "error": "download_zip_file_not_materialized",
+        "downloadsDir": str(downloads_dir),
+        "verifiedOnDisk": False,
+        "hint": "Click succeeded in DOM but no new .zip materialized in Downloads (likely Edge multi-download or background-tab throttle). Reload extension to enable MAIN-world ZIP Blob Tap.",
+    }
 
 
 def _load_attachments(file_paths: list[str]) -> tuple[list[dict[str, str]], list[str]]:
@@ -3019,11 +3155,19 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if append_sentinel and "[[SUPERVISOR_DONE]]" not in final_prompt:
             final_prompt = final_prompt + SENTINEL_INSTRUCTION
 
-        image_paths = args.get("image_paths") if isinstance(args.get("image_paths"), list) else []
-        file_paths = args.get("file_paths") if isinstance(args.get("file_paths"), list) else []
-        all_paths = [*image_paths, *file_paths]
+        all_paths: list[str] = []
+        for _ak in ("image_paths", "file_paths", "media_paths", "imagePaths", "filePaths", "mediaPaths"):
+            _av = args.get(_ak)
+            if _av is None:
+                continue
+            if isinstance(_av, str) and _av.strip():
+                all_paths.append(_av.strip())
+            elif isinstance(_av, list):
+                all_paths.extend(str(_x) for _x in _av if str(_x or "").strip())
+            else:
+                return {"ok": False, "error": "invalid_attachment_paths", "parameter": _ak}
         encoded_files, file_errors = _load_attachments(all_paths)
-        if all_paths and file_errors:
+        if all_paths and (file_errors or not encoded_files):
             return {"ok": False, "error": "attachment_load_failed", "details": file_errors}
 
         gemini_tool = str(args.get("gemini_tool") or "none").strip().lower()
@@ -3092,7 +3236,25 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if compaction_tool_reinject and isinstance(disp, dict):
             disp["instructionsAutoUpgraded"] = "compaction_or_tool_loss"
         if not disp.get("ok"):
-            return {"ok": False, "profile": profile, "dispatch": disp}
+            return {
+                "ok": False,
+                "error": disp.get("error") or "dispatch_failed",
+                "profile": profile,
+                "attachmentDiagnostics": disp.get("attachmentDiagnostics"),
+                "dispatch": disp,
+            }
+        if encoded_files:
+            actual_attached = int(disp.get("attachedCount") or 0) if isinstance(disp, dict) else 0
+            if actual_attached < len(encoded_files):
+                return {
+                    "ok": False,
+                    "error": "attachment_count_mismatch",
+                    "requestedAttachments": len(encoded_files),
+                    "attachedCount": actual_attached,
+                    "attachmentDiagnostics": disp.get("attachmentDiagnostics") if isinstance(disp, dict) else None,
+                    "profile": profile,
+                    "dispatch": disp,
+                }
 
         req_wait = str(args.get("wait_mode") or "auto")
         wait_coerced = False
@@ -3442,7 +3604,27 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if auto_upgraded and isinstance(nres, dict):
                 nres["instructionsAutoUpgraded"] = "compaction_or_tool_loss"
             return nres
-        if action in ("rescue", "retry_error", "stop", "dismiss_alert", "start_research", "download_zip"):
+        if action == "download_zip":
+            dl_dir = Path(str(args.get("save_dir") or (Path.home() / "Downloads"))).expanduser().resolve()
+            sp_raw = str(args.get("save_path") or "").strip()
+            sp_path = Path(sp_raw).expanduser().resolve() if sp_raw else None
+            existing_zips = {p.name for p in dl_dir.iterdir() if p.is_file()} if dl_dir.is_dir() else set()
+            since_t = time.time()
+            prefer_direct = os.environ.get("HARNESS_DISABLE_MAIN_ZIP_TAP") != "1"
+            raw_zip_res = _rpc(
+                "intervene",
+                tab_id=tab_id,
+                payload={"interveneAction": "download_zip", "preferDirectCapture": prefer_direct},
+                timeout_sec=40.0,
+            )
+            return _materialize_or_verify_download_zip(
+                raw_zip_res,
+                downloads_dir=dl_dir,
+                save_path=sp_path,
+                existing_names=existing_zips,
+                since_ts=since_t,
+            )
+        if action in ("rescue", "retry_error", "stop", "dismiss_alert", "start_research"):
             return _rpc("intervene", tab_id=tab_id, payload={"interveneAction": action}, timeout_sec=26.0)
         return {"ok": False, "error": f"unsupported_action:{action}"}
 

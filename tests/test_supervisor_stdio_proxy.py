@@ -68,8 +68,14 @@ def test_thin_stdio_proxy_eliminates_cold_start_storm_and_preserves_caller_isola
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         (tmp_path / "supervisor-bridge.token").write_text("test-bridge-secret-token\n", encoding="utf-8")
+        (tmp_path / "supervisor-mode.json").write_text(
+            json.dumps({"mode": "direct", "boundTabs": {"directorTabId": 101, "workerTabId": 202}}),
+            encoding="utf-8",
+        )
         log_file = tmp_path / "web-supervisor-mcp.log"
 
+        prev_dir = os.environ.get("MCP_SUPERASSISTANT_DIR")
+        os.environ["MCP_SUPERASSISTANT_DIR"] = str(tmp_path)
         _ResidentBridgeHandler.rpc_calls = 0
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ResidentBridgeHandler)
         port = httpd.server_address[1]
@@ -136,6 +142,10 @@ def test_thin_stdio_proxy_eliminates_cold_start_storm_and_preserves_caller_isola
             ]
             assert len(cold_starts) == 0, f"Expected 0 cold starts across 5 invocations, got: {cold_starts}"
         finally:
+            if prev_dir is None:
+                os.environ.pop("MCP_SUPERASSISTANT_DIR", None)
+            else:
+                os.environ["MCP_SUPERASSISTANT_DIR"] = prev_dir
             httpd.shutdown()
             httpd.server_close()
 

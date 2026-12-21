@@ -46,7 +46,7 @@ from transport import (  # noqa: E402
     quota_policy,
 )
 
-SERVER_VERSION = "1.4.12"
+SERVER_VERSION = "1.5.0"
 BRIDGE_BASE = (
     os.environ.get("WEB_SUPERVISOR_BRIDGE_URL")
     or os.environ.get("WEB_SUPERVISOR_BRIDGE")

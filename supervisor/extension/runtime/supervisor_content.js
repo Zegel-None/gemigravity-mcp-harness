@@ -1,6 +1,17 @@
 const __mcpSupervisorHandleCmd=async(action,payload)=>{
   const pl=payload&&typeof payload==="object"?payload:{};
+  const isSilentBridgeOnly=()=>!!(typeof window<"u"&&window&&window.__mcpSilentBridgeOnly===!0);
+  const getExtChips=()=>{if(isSilentBridgeOnly())return [];try{return typeof ve<"u"&&ve&&Array.isArray(ve.chips)?ve.chips:[];}catch{return [];}};
+  const clearExtChips=()=>{if(isSilentBridgeOnly())return;try{if(typeof ve<"u"&&ve){if(typeof ve.clear==="function")ve.clear();else if(Array.isArray(ve.chips))ve.chips.length=0;}}catch{}};
+  const withExtFlushing=async(fn)=>{if(isSilentBridgeOnly()||typeof ve>"u"||!ve)return await fn();const prev=ve.flushing;ve.flushing=!0;try{return await fn();}finally{ve.flushing=prev;}};
+  const getLegacyInstructionsText=()=>{if(isSilentBridgeOnly())return "";try{return typeof yw==="function"?String(yw()||"").trim():"";}catch{return "";}};
+  const getInstructionsChipLabel=()=>{if(isSilentBridgeOnly())return "MCP Instructions";try{return typeof Ve==="function"?Ve("chips.mcpInstructions"):"MCP Instructions";}catch{return "MCP Instructions";}};
   const getAdapterOnce=async()=>{
+    try{
+      if(typeof window<"u"&&window&&window.__mcpSilentAdapter)return window.__mcpSilentAdapter;
+      if(typeof globalThis<"u"&&globalThis&&globalThis.__mcpSilentAdapter)return globalThis.__mcpSilentAdapter;
+    }catch{}
+    if(isSilentBridgeOnly())return null;
     try{
       const ad=typeof Rn<"u"&&Rn&&Rn.getState?Rn.getState().getActiveAdapter():null;
       const p=ad&&(ad.plugin||ad.instance);
@@ -29,12 +40,23 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
   };
   const getChannelMode=()=>{
     try{
-      if(typeof $e==="function"&&$e())return "gemini";
-      if(typeof pr==="function"&&pr()){
-        const p=typeof location<"u"?location.pathname:"";
-        return /^\/(?:app\/)?apps\/?$/i.test(p)?"aistudio_build_landing":"aistudio_build_app";
+      let host="",p="";
+      if(typeof location<"u"&&location){
+        host=String(location.hostname||"").toLowerCase();
+        p=String(location.pathname||"");
+        if((!host||!p)&&location.href){try{const u=new URL(String(location.href));if(!host)host=u.hostname.toLowerCase();if(!p)p=u.pathname;}catch{}}
       }
-      if(typeof Ir==="function"&&Ir())return "aistudio_prompts";
+      if(host==="gemini.google.com"||host.endsWith(".gemini.google.com"))return "gemini";
+      if(host==="aistudio.google.com"||host.endsWith(".aistudio.google.com")){
+        if(/^\/(?:app\/)?apps\/?$/i.test(p))return "aistudio_build_landing";
+        if(/^\/(?:app\/)?apps(?:\/|$)/i.test(p))return "aistudio_build_app";
+        return "aistudio_prompts";
+      }
+      if(!isSilentBridgeOnly()){
+        if(typeof $e==="function"&&$e())return "gemini";
+        if(typeof pr==="function"&&pr())return /^\/(?:app\/)?apps\/?$/i.test(p)?"aistudio_build_landing":"aistudio_build_app";
+        if(typeof Ir==="function"&&Ir())return "aistudio_prompts";
+      }
     }catch{}
     return "other";
   };
@@ -160,19 +182,144 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     if(el===lb)return!1;
     return (lb.compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)!==0;
   };
+  const CLEAN_SKIP_SELECTOR='.cdk-visually-hidden, .visually-hidden, .sr-only, [aria-hidden="true"], model-thoughts, .model-thoughts, .thought-container, .thoughts-container, .thinking-container, .response-footer, .follow-up-suggestions, .suggested-prompts, .suggestions-container, [data-test-id*="follow-up"], [data-test-id*="suggestion"], [class*="suggestion-"], [class*="follow-up"], [class*="next-step"], .function-block, .function-results-panel, .function-result-container, #mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, script, style, mat-icon, svg, button';
+  const CLEAN_SKIP_TAGS=new Set(["SCRIPT","STYLE","MAT-ICON","SVG","BUTTON","MODEL-THOUGHTS"]);
+  const CLEAN_BLOCK_TAGS=new Set(["P","DIV","LI","TR","PRE","BLOCKQUOTE","H1","H2","H3","H4","H5","H6","SECTION","ARTICLE"]);
+  const extractCleanTextWindowed=(root,hardCap)=>{
+    if(!root)return {text:"",totalLen:0};
+    // P0-3: Zero-cloneNode streaming DFS with bounded head + sliding tail ring buffer.
+    // Traverses the ENTIRE turn subtree (up to 2.4M chars / 60K nodes safety ceiling) so >64KB replies NEVER lose
+    // their true tail or terminal [[SUPERVISOR_DONE]] sentinel, while keeping allocated string memory <= hardCap.
+    const cap=Math.max(4096,hardCap||64000);
+    const headCap=Math.ceil(cap*0.4);
+    const tailCap=Math.max(2048,cap-headCap);
+    const headOut=[];
+    let headLen=0;
+    const tailQ=[];
+    let tailStart=0;
+    let tailLen=0;
+    let totalLen=0;
+    let visitedNodes=0;
+    let lastEndedNewline=!0;
+    const MAX_SCAN_CHARS=2400000;
+    const MAX_SCAN_NODES=60000;
+    const pushChunk=(s)=>{
+      if(!s)return;
+      const sl=s.length;
+      totalLen+=sl;
+      lastEndedNewline=s.charCodeAt(sl-1)===10;
+      if(headLen<headCap){
+        const rem=headCap-headLen;
+        if(sl<=rem){
+          headOut.push(s);
+          headLen+=sl;
+          return;
+        }
+        headOut.push(s.slice(0,rem));
+        headLen+=rem;
+        const rest=s.slice(rem);
+        tailQ.push(rest);
+        tailLen+=rest.length;
+      }else{
+        tailQ.push(s);
+        tailLen+=sl;
+      }
+      while(tailLen>tailCap&&tailStart<tailQ.length){
+        const first=tailQ[tailStart];
+        if(tailLen-first.length>=tailCap){
+          tailLen-=first.length;
+          tailQ[tailStart]="";
+          tailStart++;
+        }else{
+          const drop=tailLen-tailCap;
+          tailQ[tailStart]=first.slice(drop);
+          tailLen-=drop;
+          break;
+        }
+      }
+      if(tailStart>256&&tailStart*2>=tailQ.length){
+        tailQ.splice(0,tailStart);
+        tailStart=0;
+      }
+    };
+    const walk=(el)=>{
+      if(!el||totalLen>=MAX_SCAN_CHARS||visitedNodes>=MAX_SCAN_NODES)return;
+      visitedNodes++;
+      const nt=el.nodeType;
+      if(nt===3){
+        if(el.nodeValue)pushChunk(el.nodeValue);
+        return;
+      }
+      if(nt===1){
+        const tag=String(el.tagName||"").toUpperCase();
+        if(el!==root){
+          if(CLEAN_SKIP_TAGS.has(tag))return;
+          try{if(typeof el.matches==="function"&&el.matches(CLEAN_SKIP_SELECTOR))return;}catch{}
+        }
+        if(tag==="BR"){
+          pushChunk("\n");
+          return;
+        }
+        const kids=el.childNodes;
+        if(kids&&kids.length){
+          for(let i=0;i<kids.length&&totalLen<MAX_SCAN_CHARS&&visitedNodes<MAX_SCAN_NODES;i++)walk(kids[i]);
+          if(el!==root&&CLEAN_BLOCK_TAGS.has(tag)&&!lastEndedNewline)pushChunk("\n");
+          return;
+        }
+      }
+      if(el===root&&typeof el.textContent==="string"){
+        pushChunk(el.textContent);
+      }
+    };
+    walk(root);
+    const headStr=headOut.join("");
+    const tailStr=tailStart>0?tailQ.slice(tailStart).join(""):tailQ.join("");
+    if(totalLen<=headStr.length+tailStr.length){
+      return {text:headStr+tailStr,totalLen};
+    }
+    return {text:headStr+"\n"+tailStr,totalLen};
+  };
+  const extractCleanTextNoClone=(root,hardCap)=>extractCleanTextWindowed(root,hardCap).text;
   const cleanNodeText=(node,maxLen,mode)=>{
     try{
-      const clone=node.cloneNode(!0);
-      clone.querySelectorAll('.cdk-visually-hidden, .visually-hidden, .sr-only, [aria-hidden="true"], model-thoughts, .model-thoughts, .thought-container, .thoughts-container, .thinking-container, .response-footer, .follow-up-suggestions, .suggested-prompts, .suggestions-container, [data-test-id*="follow-up"], [data-test-id*="suggestion"], [class*="suggestion-"], [class*="follow-up"], [class*="next-step"], .function-block, .function-results-panel, .function-result-container, #mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, script, style, mat-icon, svg, button').forEach(n=>n.remove());
-      let raw=String((clone.textContent||"").replace(/<function_result\b[\s\S]*?<\/function_result>/gi,"").replace(/<function_result\b[\s\S]*$/gi,"").replace(/\r\n/g,"\n").replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n")).trim();
+      const effMax=Math.max(256,Number(maxLen)||1800);
+      const hasRealTree=node&&node.childNodes&&typeof node.childNodes.length==="number"&&node.childNodes.length>0;
+      let rawText="";
+      let origTotalLen=0;
+      if(hasRealTree){
+        const winRes=extractCleanTextWindowed(node,Math.max(effMax*4,64000));
+        rawText=winRes.text;
+        origTotalLen=winRes.totalLen;
+      }else if(node&&typeof node.cloneNode==="function"){
+        const clone=node.cloneNode(!0);
+        if(typeof clone.querySelectorAll==="function"){
+          clone.querySelectorAll(CLEAN_SKIP_SELECTOR).forEach(n=>n.remove());
+        }
+        rawText=String(clone.textContent||"");
+        origTotalLen=rawText.length;
+      }else{
+        rawText=String((node&&node.textContent)||"");
+        origTotalLen=rawText.length;
+      }
+      let raw=String(rawText.replace(/<function_result\b[\s\S]*?<\/function_result>/gi,"").replace(/<function_result\b[\s\S]*$/gi,"").replace(/\r\n/g,"\n").replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n")).trim();
       if(mode==="gemini"){
         raw=raw.replace(/^(?:Gemini\s*(?:说|said)\s*)+/i,"").replace(/(?:\s*[^\n。！？.!?]{0,24}(?:您可以继续|您还可以|接下来您可以)[：:]\s*|\s*[^\n.!?]{0,30}You can continue[：:]\s*)$/i,"").trim();
       }
-      if(raw.length<=maxLen)return raw;
-      return raw.slice(0,Math.floor(maxLen*0.35))+"\n...[truncated "+(raw.length-maxLen)+" chars]...\n"+raw.slice(-Math.floor(maxLen*0.6));
+      const trueLen=Math.max(raw.length,origTotalLen>rawText.length?(origTotalLen-(rawText.length-raw.length)):raw.length);
+      if(raw.length<=effMax&&trueLen<=effMax)return raw;
+      return raw.slice(0,Math.floor(effMax*0.35))+"\n...[truncated "+Math.max(1,trueLen-effMax)+" chars]...\n"+raw.slice(-Math.floor(effMax*0.6));
     }catch{return ""}
   };
-  const collectTurns=(root,mode,maxTurns)=>{
+  const getParentOrShadowHost=(node)=>{
+    if(!node)return null;
+    if(node.parentElement)return node.parentElement;
+    if(node.parentNode)return node.parentNode.host||node.parentNode;
+    if(typeof node.getRootNode==="function"){
+      try{const r=node.getRootNode();if(r&&r!==node&&r.host)return r.host;}catch{}
+    }
+    return null;
+  };
+  const collectTurns=(root,mode,maxTurns,lastAssistantMaxLen)=>{
     let rawNodes=[];
     try{
       if(mode==="gemini"){
@@ -188,15 +335,29 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         if(rawNodes.length===0)rawNodes=Array.from(root.querySelectorAll('ms-prompt-chunk, .chat-turn-container, .turn-container, [class*="user-turn"], [class*="model-turn"]'));
       }
     }catch{}
+    // W4-1 + P2-3: O(N) ancestor-set de-nesting across ShadowRoot `.host` with per-node `.contains()` fallback
+    const rawSet=new Set(rawNodes);
     const nodes=[];
     for(const n of rawNodes){
       if(!n||!n.isConnected)continue;
-      if(n.closest("#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar"))continue;
-      if(rawNodes.some(p=>p!==n&&p.contains(n)))continue;
+      if(n.closest&&n.closest("#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar"))continue;
+      const firstAnc=getParentOrShadowHost(n);
+      if(firstAnc){
+        let nested=!1,cur=firstAnc;
+        while(cur){
+          if(rawSet.has(cur)){nested=!0;break;}
+          cur=getParentOrShadowHost(cur);
+        }
+        if(nested)continue;
+      }else if(rawNodes.some(p=>p!==n&&typeof p.contains==="function"&&p.contains(n))){
+        continue;
+      }
       nodes.push(n);
     }
     const turns=[];
+    let lastAssistantNode=null;
     const slice=nodes.slice(-Math.max(1,maxTurns||3));
+    const finalMaxLen=Math.max(12000,Number(lastAssistantMaxLen)||12000);
     for(let i=0;i<slice.length;i++){
       const n=slice[i];
       const tag=(n.tagName||"").toLowerCase();
@@ -210,8 +371,9 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         ? n.classList.contains("user")
         : (tag==="user-query"||roleAttr==="user"||cls.includes("user-turn")||cls.includes("user-prompt")||n.classList.contains("function-result-container")))||isPureToolResultTurn;
       const role=isUser?"user":"assistant";
+      if(role==="assistant")lastAssistantNode=n;
       const isLast=i===slice.length-1;
-      const text=role==="assistant"&&isLast?cleanNodeText(n,12000,mode):probeClean;
+      const text=role==="assistant"&&isLast?cleanNodeText(n,finalMaxLen,mode):probeClean;
       const blocks=Array.from(n.querySelectorAll(".function-block")).filter(b=>!b.closest(".function-results-panel")).map(b=>{
         const fn=(b.querySelector(".function-name, .function-block-title")?.textContent||"").trim().slice(0,80);
         const st=b.classList.contains("exec-running")?"running":b.classList.contains("exec-success")?"success":b.classList.contains("exec-error")?"error":"pending";
@@ -219,7 +381,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       });
       turns.push({role,text,toolBlocks:blocks});
     }
-    return {totalTurnNodes:nodes.length,recentTurns:turns,allTurnNodes:nodes};
+    return {totalTurnNodes:nodes.length,recentTurns:turns,allTurnNodes:nodes,lastAssistantNode};
   };
   const readServerTokenUsage=(mode,turnCount)=>{
     if(!mode||(!mode.startsWith("aistudio_build")&&mode!=="gemini")||turnCount<=0)return null;
@@ -328,13 +490,25 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     return out;
   };
   const parseSentinel=(text)=>{
-    const raw=String(text||"");
+    const _isObj=!!(text&&typeof text==="object"),rawNode=_isObj?text.rawNode:null,mode=_isObj?text.mode:"",_txt=_isObj?text.text:text;
+  const extractRawSentinelText=(node,mode)=>{
+    if(!node||typeof node.cloneNode!=="function")return "";
+    try{
+      const clone=node.cloneNode(!0);
+      if(typeof clone.querySelectorAll==="function")clone.querySelectorAll('.cdk-visually-hidden, .visually-hidden, .sr-only, [aria-hidden="true"], [hidden], model-thoughts, .model-thoughts, .thought-container, .thoughts-container, .thinking-container, .response-footer, .follow-up-suggestions, .suggested-prompts, .suggestions-container, [data-test-id*="follow-up"], [data-test-id*="suggestion"], [class*="suggestion-"], [class*="follow-up"], [class*="next-step"], .function-block, .function-results-panel, .function-result-container, #mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, script, style, mat-icon, svg, button').forEach(n=>n.remove());
+      let raw=String((clone.textContent||"").replace(/<function_result\b[\s\S]*?<\/function_result>/gi," ").replace(/<function_result\b[\s\S]*$/gi," ").replace(/\r\n/g,"\n"));
+      if(mode==="gemini")raw=raw.replace(/(?:\s*[^\n。！？.!?]{0,24}(?:您可以继续|您还可以|接下来您可以)[：:]\s*|\s*[^\n.!?]{0,30}You can continue[：:]\s*)$/i,"");
+      return raw.trim();
+    }catch{return "";}
+  };
+
+    const rawDom=rawNode?extractRawSentinelText(rawNode,mode):"";
+    const raw=rawDom||String(_txt||"");
     if(!raw)return {sentinel:null,sentinelReason:""};
-    // Strip <function_result> blocks, Gemini UI trailing follow-up footer, fenced code blocks & inline backticks
     let cleaned=raw.replace(/<function_result\b[\s\S]*?<\/function_result>/gi," ");
     cleaned=cleaned.replace(/\n\s*(?:后续可用操作|Suggested\s+follow-?ups?)[\s\S]{0,400}$/i,"");
     cleaned=cleaned.replace(/```[\s\S]*?```/g," ").replace(/`[^`\n]+`/g," ");
-    const tail=cleaned.slice(-800);
+    const tail=cleaned.slice(-2048);
     // Match standalone-line sentinels OR tail-anchored inline sentinels (e.g. "...完成。[[SUPERVISOR_DONE]]")
     const bm=tail.match(/(?:^|\r?\n)\s*\[\[SUPERVISOR_BLOCKED(?::\s*([^\]]+))?\]\]\s*(?:\r?\n|$)/)||tail.match(/(?:[。！？.!?；;：:\)）\s])\[\[SUPERVISOR_BLOCKED(?::\s*([^\]]+))?\]\]\s*$/);
     if(bm)return {sentinel:"BLOCKED",sentinelReason:(bm[1]||"").trim()};
@@ -343,7 +517,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
   };
   const readDraft=(adapter)=>{
     try{
-      if(typeof pr==="function"&&pr()&&typeof xa==="function"){
+      if(!isSilentBridgeOnly()&&(getChannelMode().startsWith("aistudio_build")||(typeof pr==="function"&&pr()))&&typeof xa==="function"){
         const ae=xa();
         if(ae){
           const av=String("value" in ae?ae.value:(ae.innerText||ae.textContent||""));
@@ -434,7 +608,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       return b.isConnected&&isAfter(b,lastBoundary)&&!b.disabled&&!b.classList.contains("insert-success")&&isVis(b);
     }).length;
     const draft=readDraft(adapter);
-    const chipList=typeof ve<"u"&&ve&&Array.isArray(ve.chips)?ve.chips:[];
+    const chipList=getExtChips();
     const _isRealToolResultText=(txt)=>{
       if(typeof window<"u"&&window.__mcpWatchdog&&typeof window.__mcpWatchdog.hasStructuredToolResult==="function"){
         return window.__mcpWatchdog.hasStructuredToolResult(txt);
@@ -553,8 +727,11 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     else if(pendingExecCards>0)state="plan_b_recovering";
     else if(wd&&wd.consecutiveFormatNudges>=2)state="circuit_breaker";
     else if(wd&&wd.idleNotified)state="stalled";
-    let mcpStatus="unknown";
-    try{if(typeof _n<"u"&&_n&&typeof _n.getState==="function")mcpStatus=_n.getState().status||"unknown";}catch{}
+    const mcpProxyRequired=!isSilentBridgeOnly()&&mode!=="gemini";
+    let mcpStatus=mcpProxyRequired?"unknown":"not_applicable";
+    if(mcpProxyRequired){
+      try{if(typeof _n<"u"&&_n&&typeof _n.getState==="function")mcpStatus=_n.getState().status||"unknown";}catch{}
+    }
     let autoSettings=null;
     try{
       const st=typeof an<"u"&&an&&typeof an.getState==="function"?an.getState():null;
@@ -562,22 +739,34 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       autoSettings={mcpEnabled:st?st.mcpEnabled!==!1:!0,autoExecute:!!(prefs&&prefs.autoExecute),autoInsert:!!(prefs&&prefs.autoInsert),autoSubmit:!!(prefs&&prefs.autoSubmit)};
     }catch{}
     const maxTurns=opts&&opts.summaryOnly?2:Math.max(1,Math.min(12,Number(opts&&opts.recentTurns)||3));
-    const {totalTurnNodes,recentTurns,allTurnNodes}=collectTurns(root,mode,maxTurns);
+    const fullReplyCap=opts&&opts.fullReplyMaxLen?Number(opts.fullReplyMaxLen):12000;
+    const {totalTurnNodes,recentTurns,allTurnNodes,lastAssistantNode}=collectTurns(root,mode,maxTurns,fullReplyCap);
     const turnCount=Math.max(totalTurnNodes,resultCount);
     const serverTok=readServerTokenUsage(mode,turnCount);
     const uiModelInfo=readUiSelectedModel(mode);
     const ctxStats=collectContextStats(allTurnNodes,!!(opts&&opts.includeContextText));
+    // P2-2: Watermarks aligned with config/harness-policy.json (enforced by test_monorepo_ssot_invariants.py)
+    const SSOT_PRE_DISPATCH_TOKENS=140000;
     const CONTEXT_LIMIT_TOKENS=400000;
+    const SSOT_DOM_PRE_DISPATCH=25000;
+    const SSOT_DOM_MID_SOFT=40000;
+    const SSOT_DOM_HARD_ROTATE=45000;
+    const SSOT_HEAP_PRE_MB=850;
+    const SSOT_HEAP_MID_MB=1200;
+    const SSOT_HEAP_HARD_MB=1500;
+    const SSOT_MANAGED_MAX_TURNS=30;
+    const SSOT_BUILD_OOM_MEDIUM_TURNS=60;
+    const SSOT_BUILD_OOM_HIGH_TURNS=85;
     const contextTokens=serverTok?serverTok.contextTokens:null;
     const contextHighRisk=typeof contextTokens==="number"&&contextTokens>=CONTEXT_LIMIT_TOKENS;
     const domNodes=document.getElementsByTagName("*").length;
     const jsHeapUsedMB=(typeof performance!=="undefined"&&performance&&performance.memory&&typeof performance.memory.usedJSHeapSize==="number")?Math.round(performance.memory.usedJSHeapSize/1048576):null;
-    const oomRisk=((jsHeapUsedMB!==null&&jsHeapUsedMB>=1500)||(mode.startsWith("aistudio_build")&&(turnCount>=85||domNodes>=45000)))?"high":((jsHeapUsedMB!==null&&jsHeapUsedMB>=900)||(mode.startsWith("aistudio_build")&&(turnCount>=60||domNodes>=25000)))?"medium":"low";
+    const oomRisk=((jsHeapUsedMB!==null&&jsHeapUsedMB>=SSOT_HEAP_HARD_MB)||(mode.startsWith("aistudio_build")&&(turnCount>=SSOT_BUILD_OOM_HIGH_TURNS||domNodes>=SSOT_DOM_HARD_ROTATE)))?"high":((jsHeapUsedMB!==null&&jsHeapUsedMB>=SSOT_HEAP_PRE_MB)||(mode.startsWith("aistudio_build")&&(turnCount>=SSOT_BUILD_OOM_MEDIUM_TURNS||domNodes>=SSOT_DOM_MID_SOFT||domNodes>=SSOT_DOM_PRE_DISPATCH)))?"medium":"low";
     const lastTurn=recentTurns.length?recentTurns[recentTurns.length-1]:null;
     const lastTurnRole=lastTurn?lastTurn.role:null;
     const lastAsst=[...recentTurns].reverse().find(t=>t.role==="assistant")||null;
     const lastAssistantReply=lastAsst?lastAsst.text:"";
-    const {sentinel,sentinelReason}=parseSentinel(lastAssistantReply);
+    const {sentinel,sentinelReason}=parseSentinel({text:lastAssistantReply,rawNode:lastAssistantNode,mode});
     const imm=extractImmersivePanel(mode);
     const geminiUsageQuota=parseGeminiUsagePage(mode);
     const effStopVisible=(mode==="gemini"&&turnCount===0&&!(wd&&wd.hasSessionActivity))?!1:stopVisible;
@@ -589,7 +778,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const lastSubAt=typeof window.__mcpLastSubmitAt==="number"?window.__mcpLastSubmitAt:0;
     const awaitingReplyAfterSubmit=!effBusy&&!quotaExhausted&&((turnCount>0&&lastTurnRole==="user")||(lastSubAt>0&&Date.now()-lastSubAt>=3000&&!lastAssistantReply.trim()));
     const isManagedTab=!!window.__mcpAgentManagedTab;
-    const humanHighCtxAdvisory=!isManagedTab&&((typeof contextTokens==="number"&&contextTokens>=80000)||turnCount>=30);
+    const humanHighCtxAdvisory=!isManagedTab&&((typeof contextTokens==="number"&&contextTokens>=SSOT_PRE_DISPATCH_TOKENS)||turnCount>=SSOT_MANAGED_MAX_TURNS);
     const out={
       agentManaged:isManagedTab,
       human_chat_high_ctx_advisory:humanHighCtxAdvisory,
@@ -608,14 +797,17 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       state:effState,
       busy:effBusy,
       stopVisible:effStopVisible,
-      mcpConnected:mcpStatus==="connected",
+      mcpProxyRequired,
+      mcpConnected:mcpProxyRequired?(mcpStatus==="connected"):!0,
       mcpStatus,
       autoSettings,
       pendingExecCards,
       runningExecCards,
       pendingInsertButtons,
       composerHasResult,
+      composerHasPeerMsg:/\[PEER_MSG\b/.test(draft),
       composerDraftLen:draft.trim().length,
+      composerDraftPreview:draft.trim().slice(0,256),
       hasInstructionsChip,
       turnCount,
       toolResultCount:resultCount,
@@ -674,8 +866,8 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
   if(action==="inspect"){
     return await inspectNow(pl);
   }
-  if(action==="read_full_reply"){
-    const snap=await inspectNow({recentTurns:1,includeFullReply:!0});
+  if(action==="read_full_reply"||action==="extract"){
+    const snap=await inspectNow({recentTurns:1,includeFullReply:!0,fullReplyMaxLen:262144});
     const txt=String(snap.lastAssistantReply||"");
     return {ok:!0,source:"extension_dom_full",text:txt,length:txt.length,sentinel:snap.sentinel,network:snap.network||null};
   }
@@ -696,18 +888,18 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const nativeMcpMounted=detectNativeStreamableMcp(pre.channelMode)||pl.nativeMcpMounted===!0;
     const injMode=String(pl.injectInstructions||"auto").toLowerCase();
     const toolLossBlocked=!pre.hasInstructionsChip&&pre.sentinel==="BLOCKED"&&/(?:webcodex|web-supervisor|mcp|superassistant|tool|工具)[\s\S]{0,140}(?:compaction|stripped|not\s+available|unavailable|missing|lost|re-?inject|未挂载|未提供|没有注入|缺失|丢失|剥离|不可用)/i.test(String(pre.sentinelReason||"")+" "+String(pre.lastReplyTail||""));
-    const shouldInject=!nativeMcpMounted&&(injMode==="always"||(injMode==="auto"&&((pre.turnCount===0&&!pre.hasInstructionsChip)||toolLossBlocked)));
+    const shouldInject=!isSilentBridgeOnly()&&!nativeMcpMounted&&(injMode==="always"||(injMode==="auto"&&((pre.turnCount===0&&!pre.hasInstructionsChip)||toolLossBlocked)));
     let instructionsInjected=!1;
     let effectivePrompt=prompt;
-    if(shouldInject&&typeof yw==="function"){
+    if(shouldInject){
       try{
-        const insText=String(yw()||"").trim();
+        const insText=getLegacyInstructionsText();
         if(insText){
           if(pre.channelMode.startsWith("aistudio_build")){
             effectivePrompt=insText+"\n\n"+prompt;
             instructionsInjected=!0;
           }else{
-            const lbl=typeof Ve==="function"?Ve("chips.mcpInstructions"):"MCP Instructions";
+            const lbl=getInstructionsChipLabel();
             const okIns=await adapter.insertText(insText,{source:"instructions",label:lbl,chipKey:"mcp-instructions"});
             instructionsInjected=okIns!==!1;
             await new Promise(r=>setTimeout(r,120));
@@ -716,7 +908,6 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       }catch{}
     }
     let reqThink=String(pl.thinkingLevel||"auto").toLowerCase();
-    if((!reqThink||reqThink==="auto")&&pre.channelMode==="aistudio_build_landing")reqThink="max";
     let thinkingLevelChanged=!1;
     let thinkingLevelWarning="";
     let thinkingLevelCurrent="";
@@ -868,7 +1059,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const reqTool=String(pl.geminiTool||"none").toLowerCase();
     let geminiToolSelected=!1;
     let geminiToolWarning="";
-    if(reqTool&&reqTool!=="none"&&typeof $e==="function"&&$e()){
+    if(reqTool&&reqTool!=="none"&&pre.channelMode==="gemini"){
       const TOOL_PATTERNS={
         search:/在\s*Google\s*上搜索|Google\s*Search|Search\s*with\s*Google/i,
         image:/制作图片|Create\s*image|Generate\s*image|Imagen/i,
@@ -1008,9 +1199,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       }
     }
     let inserted=!1;
-    const prevFlushing=typeof ve<"u"&&ve?ve.flushing:void 0;
-    if(typeof ve<"u"&&ve)ve.flushing=!0;
-    try{inserted=await adapter.insertText(effectivePrompt)!==!1;}finally{if(typeof ve<"u"&&ve)ve.flushing=prevFlushing;}
+    inserted=await withExtFlushing(async()=>await (pl.forceOverwriteDraft?adapter.insertText(effectivePrompt,{forceOverwriteDraft:!0}):adapter.insertText(effectivePrompt))!==!1);
     if(!inserted)return {ok:!1,error:"insert_text_failed",channelMode:pre.channelMode};
     let attachedCount=0;
     let attachDiagnostics=null;
@@ -1467,7 +1656,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       }
       try{if(document.documentElement)document.documentElement.removeAttribute("data-mcp-token-usage");}catch{}
       try{window.dispatchEvent(new CustomEvent("mcp-token-tap-reset"));}catch{}
-      try{if(typeof ve<"u"&&ve){if(typeof ve.clear==="function")ve.clear();else if(Array.isArray(ve.chips))ve.chips.length=0;}}catch{}
+      clearExtChips();
       window.__mcpPendingInsertSince=0;
       return {
         ok:!0,
@@ -1510,7 +1699,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         return {ok:!0,rescueAction:"clicked_execute_buttons",count:execBtns.length};
       }
       const draft=readDraft(adapter);
-      const chipList=typeof ve<"u"&&ve&&Array.isArray(ve.chips)?ve.chips:[];
+      const chipList=getExtChips();
       const _hasResFn=(window.__mcpWatchdog&&typeof window.__mcpWatchdog.hasStructuredToolResult==="function")?window.__mcpWatchdog.hasStructuredToolResult:(s)=>String(s||"").includes("<function_result");
       const hasRes=_hasResFn(draft)||chipList.some(c=>c&&(c.source==="tool-result"||_hasResFn(c.text)));
       const hasPlainStuckDraft=draft.trim().length>0&&!findStopBtn(adapter);
@@ -1575,7 +1764,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       return {ok:!1,action:"retry_error",error:"retry_button_not_found"};
     }
     if(sub==="download_zip"){
-      const isBuildPage=(typeof pr==="function"&&pr())||getChannelMode()==="aistudio_build_app"||(location.hostname.includes("aistudio.google.com")&&/\/apps\//i.test(location.pathname));
+      const isBuildPage=getChannelMode()==="aistudio_build_app"||(!isSilentBridgeOnly()&&typeof pr==="function"&&pr());
       if(!isBuildPage){
         return {ok:!1,action:"download_zip",error:"only_supported_on_aistudio_build",channelMode:getChannelMode()};
       }
@@ -1748,7 +1937,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     return {ok:!1,error:"unknown_intervene_action:"+sub};
   }
   if(action==="custom_instructions"){
-    if(!(typeof pr==="function"&&pr())){
+    if(!getChannelMode().startsWith("aistudio_build")&&!(!isSilentBridgeOnly()&&typeof pr==="function"&&pr())){
       return {ok:!1,error:"only_supported_on_aistudio_build",channelMode:getChannelMode()};
     }
     const mode=String(pl.mode||"get").toLowerCase();
@@ -2029,6 +2218,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
   return {ok:!1,error:"unknown_supervisor_action:"+action};
 };
 try{
+  if(typeof window<"u"&&window)window.__mcpSupervisorHandleCmd=__mcpSupervisorHandleCmd;
   if(!window.__mcpNetRelayInstalled){
     window.__mcpNetRelayInstalled=!0;
     let _lastNetRelayAt=0;
@@ -2075,7 +2265,7 @@ try{
       setInterval(_pushUsageHb,60000);
     }
   }
-  if(!window.__mcpSseNoiseGuard){
+  if(!(typeof window<"u"&&window&&window.__mcpSilentBridgeOnly===!0)&&!window.__mcpSseNoiseGuard){
     const SWR_TTL_MS=300000;
     const SWR_MAX_STALE_MS=900000;
     const HIDDEN_IDLE_BACKOFF_MS=60000;

@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import {
+  GAS_MIN_JITTER_MARGIN_MINUTES,
+  GAS_TRIGGER_INTERVAL_MINUTES,
+} from '@harness/shared-contracts';
 
 export interface GasDryRunInput {
   heartbeatIso: string;
@@ -70,8 +74,11 @@ export function validateAndRunGasDeadMansSwitch(input: GasDryRunInput): GasDryRu
   };
 
   const maxStaleMinutes = Number(sandbox.MAX_STALE_MINUTES ?? 0);
-  if (maxStaleMinutes !== 40) {
-    throw new Error(`Expected MAX_STALE_MINUTES to equal 40, got ${maxStaleMinutes}`);
+  const minRequiredStaleMinutes = GAS_TRIGGER_INTERVAL_MINUTES + GAS_MIN_JITTER_MARGIN_MINUTES;
+  if (!Number.isFinite(maxStaleMinutes) || maxStaleMinutes < minRequiredStaleMinutes) {
+    throw new Error(
+      `Expected MAX_STALE_MINUTES >= ${minRequiredStaleMinutes} (trigger ${GAS_TRIGGER_INTERVAL_MINUTES}m + jitter ${GAS_MIN_JITTER_MARGIN_MINUTES}m), got ${maxStaleMinutes}`,
+    );
   }
 
   return {

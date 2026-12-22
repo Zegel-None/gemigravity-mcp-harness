@@ -1,15 +1,20 @@
-import {isPostPricingSwitch, type TokenLedgerRecord} from '@harness/shared-contracts';
+import {
+  CREU_WEIGHTS_POST_2027,
+  CREU_WEIGHTS_PRE_2027,
+  isPostPricingSwitch,
+  type TokenLedgerRecord,
+} from '@harness/shared-contracts';
 
 export const PRE_2027_WEIGHTS = {
-  cachedInput: 1,
-  uncachedInput: 20,
-  output: 100,
+  cachedInput: CREU_WEIGHTS_PRE_2027.cachedInput,
+  uncachedInput: CREU_WEIGHTS_PRE_2027.uncachedInput,
+  output: CREU_WEIGHTS_PRE_2027.output,
 } as const;
 
 export const POST_2027_WEIGHTS = {
-  cachedInput: 1,
-  uncachedInput: 25,
-  output: 100,
+  cachedInput: CREU_WEIGHTS_POST_2027.cachedInput,
+  uncachedInput: CREU_WEIGHTS_POST_2027.uncachedInput,
+  output: CREU_WEIGHTS_POST_2027.output,
 } as const;
 
 /**

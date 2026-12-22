@@ -6,12 +6,33 @@
  * currently active recipient without ever waking Antigravity for mechanical clicks.
  */
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __DIR = path.dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = path.resolve(__DIR, "..");
+export const DEFAULT_GROUP_PATH = path.join(REPO_ROOT, ".runtime", "blackboard", "mission-group.json");
 
 const BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || "http://127.0.0.1:17755";
 const BRIDGE_TOKEN_PATH =
   process.env.SUPERVISOR_BRIDGE_TOKEN_PATH ||
   "C:/Users/Zegel/mcp-superassistant/supervisor-bridge.token";
-const GROUP_PATH = process.argv[2] || "D:/Agent-Studio/_harness/blackboard/mission-group.json";
+const GROUP_PATH = process.argv[2] || DEFAULT_GROUP_PATH;
+
+export function isAutoRescuableStuckComposer(insp) {
+  if (!insp || typeof insp !== "object" || insp.state !== "idle") return false;
+  if (insp.composerHeldByUserEdit === true) return false;
+  const draftLen = Number(insp.composerDraftLen || 0);
+  const idleMs = Number(insp?.watchdog?.idleMs || 0);
+  if (draftLen <= 20 || idleMs < 22000) return false;
+  const sample = String(insp.composerDraftPreview || insp.composerDraft || "");
+  const hasProtocolFingerprint =
+    insp.composerHasResult === true ||
+    insp.composerHasPeerMsg === true ||
+    sample.includes("<function_result") ||
+    sample.includes("[PEER_MSG");
+  return hasProtocolFingerprint;
+}
 const MAX_MIN = Number(process.argv[3] || 90);
 const POLL_MS = 10000;
 
@@ -76,7 +97,7 @@ const idleReminded = new Map();
       const insp = await rpc("inspect", peer.tabId);
       if (insp?.ok) {
         const idleMs = Number(insp?.watchdog?.idleMs || 0);
-        const stuckComposer = insp.state === "idle" && Number(insp.composerDraftLen || 0) > 20 && idleMs >= 22000;
+        const stuckComposer = isAutoRescuableStuckComposer(insp);
         const stuckCards = (insp.state === "waiting_insert" || insp.state === "plan_b_recovering" || Number(insp.pendingInsertButtons || 0) > 0 || Number(insp.pendingExecCards || 0) > 0) && idleMs >= 16000;
         if (stuckComposer || stuckCards) {
           const lastAt = rescueCooldown.get(peer.tabId) || 0;
@@ -181,7 +202,14 @@ const idleReminded = new Map();
   process.exit(2);
 }
 
-main().catch((e) => {
-  console.error(String(e?.message || e));
-  process.exit(1);
-});
+const isMainModule = Boolean(
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+);
+
+if (isMainModule) {
+  main().catch((e) => {
+    console.error(String(e?.message || e));
+    process.exit(1);
+  });
+}

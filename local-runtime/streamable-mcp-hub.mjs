@@ -26,6 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { PEER_SEND_TOOL_DEF, computeBridgeCallTimeoutMs, executeNativePeerSend } from './peer-send-tool.mjs';
+export { computeBridgeCallTimeoutMs };
 
 const __FILENAME = fileURLToPath(import.meta.url);
 const __DIR = path.dirname(__FILENAME);
@@ -247,7 +249,7 @@ class ShimProtectedStdioBridge {
     await this._rawRequest('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'harness-streamable-mcp-hub', version: '0.5.1' },
+      clientInfo: { name: 'harness-streamable-mcp-hub', version: '0.5.2' },
     });
     this._rawNotify('notifications/initialized', {});
     this.lastError = null;
@@ -268,6 +270,7 @@ class ShimProtectedStdioBridge {
       const timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
+          this._rawNotify('notifications/cancelled', { requestId: id, reason: `Bridge request '${method}' timed out after ${timeoutMs}ms` });
           reject(new Error(`Downstream MCP '${this.name}' request '${method}' timed out after ${timeoutMs}ms`));
         }
       }, timeoutMs);
@@ -453,10 +456,11 @@ function buildDownstreamBridges({ workspaceRoot, superDir = SUPER_DIR, serversCo
 }
 
 class ToolAggregatorWithSwrCache {
-  constructor(bridges, skippedServers = [], configFileUsed = null) {
+  constructor(bridges, skippedServers = [], configFileUsed = null, peerSendOptions = {}) {
     this.bridges = bridges;
     this.skippedServers = skippedServers;
     this.configFileUsed = configFileUsed;
+    this.peerSendOptions = peerSendOptions;
     this.cachedTools = null;
     this.toolOwnerMap = new Map();
     this.serverStatuses = [];
@@ -503,6 +507,9 @@ class ToolAggregatorWithSwrCache {
       statuses.push({ name: bridge.name, ok: true, toolsCount: mountedCount });
     }
 
+    if (!ownerMap.has(PEER_SEND_TOOL_DEF.name)) {
+      merged.push({ ...PEER_SEND_TOOL_DEF });
+    }
     this.cachedTools = merged;
     this.toolOwnerMap = ownerMap;
     this.serverStatuses = statuses;
@@ -539,6 +546,10 @@ class ToolAggregatorWithSwrCache {
   }
 
   async callTool(name, args) {
+    const safeArgs = args && typeof args === 'object' ? args : {};
+    if (name === PEER_SEND_TOOL_DEF.name) {
+      return executeNativePeerSend(safeArgs, this.peerSendOptions);
+    }
     if (!this.cachedTools) {
       await this.listTools();
     }
@@ -549,10 +560,12 @@ class ToolAggregatorWithSwrCache {
         isError: true,
       };
     }
-    return route.bridge.request('tools/call', {
-      name: route.upstreamName,
-      arguments: args && typeof args === 'object' ? args : {},
-    });
+    const callTimeoutMs = computeBridgeCallTimeoutMs(safeArgs);
+    return route.bridge.request(
+      'tools/call',
+      { name: route.upstreamName, arguments: safeArgs },
+      callTimeoutMs
+    );
   }
 
   closeAll() {
@@ -562,7 +575,7 @@ class ToolAggregatorWithSwrCache {
 
 function createPerRequestMcpServer(aggregator, onCacheHeader) {
   const server = new Server(
-    { name: 'gemigravity-streamable-mcp-hub', version: '0.5.1' },
+    { name: 'gemigravity-streamable-mcp-hub', version: '0.5.2' },
     { capabilities: { tools: {} } }
   );
 
@@ -601,6 +614,9 @@ export async function startStreamableMcpHub({
   superDir = SUPER_DIR,
   secretFile = SECRET_FILE,
   serversConfigFile = undefined,
+  bridgeUrl = undefined,
+  bridgeTokenPath = undefined,
+  peerGroupPath = undefined,
 } = {}) {
   const secretKey = loadOrCreateSecret(secretFile, port, host);
   const { bridges, skippedServers, configFileUsed } = buildDownstreamBridges({
@@ -608,7 +624,12 @@ export async function startStreamableMcpHub({
     superDir,
     serversConfigFile,
   });
-  const aggregator = new ToolAggregatorWithSwrCache(bridges, skippedServers, configFileUsed);
+  const aggregator = new ToolAggregatorWithSwrCache(bridges, skippedServers, configFileUsed, {
+    workspaceRoot,
+    bridgeUrl,
+    bridgeTokenPath,
+    defaultGroupPath: peerGroupPath,
+  });
 
   // Warm downstream tool schema cache once at startup so /healthz reports accurate toolsCount immediately
   try {

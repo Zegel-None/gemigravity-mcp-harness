@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { startStreamableMcpHub } from './streamable-mcp-hub.mjs';
+import { startStreamableMcpHub, computeBridgeCallTimeoutMs } from './streamable-mcp-hub.mjs';
 
 async function pickPortPrefer3008() {
   return new Promise((resolve) => {
@@ -271,6 +272,7 @@ test('v0.5 Fix1 Gate 3b: Config-driven streamable-servers.json bridges ctx + rep
     'edit_file',
     'inspect_symbol_and_callers',
     'locate_symbol',
+    'peer_send',
     'read_lines',
     'write_file',
   ]);
@@ -293,7 +295,117 @@ test('v0.5 Fix1 Gate 3b: Config-driven streamable-servers.json bridges ctx + rep
     health.servers.filter((s) => s.ok).map((s) => s.name).sort(),
     ['ctx', 'lean-fs', 'repo-intel']
   );
-  assert.equal(health.toolsCount, 8);
+  assert.equal(health.toolsCount, 9);
   assert.equal(health.skippedServers.length, 1);
   assert.equal(health.skippedServers[0].name, 'optional-missing');
+});
+
+test('Wave 2 Gate 3c (I-03 + Issue #24): Dynamic tools/call timeoutMs ceiling (60s..550s) and native peer_send (:3008 -> :17755 zero-relay envelope)', async (t) => {
+  assert.equal(computeBridgeCallTimeoutMs({}), 60_000);
+  assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 15_000 }), 60_000);
+  assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 120_000 }), 130_000);
+  assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 600_000 }), 550_000);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamable-hub-peer-'));
+  const superDir = path.join(tmpDir, 'super');
+  fs.mkdirSync(superDir, { recursive: true });
+  const tokenFile = path.join(superDir, 'bridge.token');
+  fs.writeFileSync(tokenFile, 'test-bridge-token-17755', 'utf8');
+
+  const artifactFile = path.join(tmpDir, 'wave2-blackboard.md');
+  fs.writeFileSync(artifactFile, '# Wave 2 Blackboard\nStatus: READY\n', 'utf8');
+  const groupFile = path.join(tmpDir, 'mission-group.json');
+  fs.writeFileSync(
+    groupFile,
+    JSON.stringify({
+      missionId: 'w2-direct-peer',
+      hopCount: 0,
+      maxHops: 6,
+      blackboard: artifactFile,
+      peers: {
+        gemini: { tabId: 101, role: 'auditor' },
+        build: { tabId: 202, role: 'builder' },
+      },
+    }, null, 2),
+    'utf8'
+  );
+
+  const rpcLog = [];
+  let mockPeerState = 'idle';
+  const mockBridge = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}');
+      rpcLog.push({ url: req.url, token: req.headers['x-supervisor-token'], ...parsed });
+      res.setHeader('Content-Type', 'application/json');
+      if (parsed.action === 'inspect') {
+        res.end(JSON.stringify({ ok: true, state: mockPeerState, busy: mockPeerState !== 'idle', turnCount: 2, toolResultCount: 1 }));
+      } else if (parsed.action === 'focus_worker') {
+        res.end(JSON.stringify({ ok: true }));
+      } else if (parsed.action === 'dispatch') {
+        res.end(JSON.stringify({ ok: true, inserted: true, submitted: true }));
+      } else {
+        res.end(JSON.stringify({ ok: false, error: 'unexpected_action' }));
+      }
+    });
+  });
+  await new Promise((r) => mockBridge.listen(0, '127.0.0.1', r));
+  const bridgePort = mockBridge.address().port;
+
+  const hub = await startStreamableMcpHub({
+    port: 0,
+    host: '127.0.0.1',
+    workspaceRoot: tmpDir,
+    superDir,
+    secretFile: path.join(superDir, 'secret.json'),
+    serversConfigFile: false,
+    bridgeUrl: `http://127.0.0.1:${bridgePort}`,
+    bridgeTokenPath: tokenFile,
+    peerGroupPath: groupFile,
+  });
+
+  let client = null;
+  t.after(async () => {
+    if (client) await client.close().catch(() => {});
+    await hub.close();
+    await new Promise((r) => mockBridge.close(r));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  });
+
+  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${hub.port}/mcp/${hub.secretKey}`));
+  client = new Client({ name: 'gate3c-peer-client', version: '0.5.1' }, { capabilities: {} });
+  await client.connect(transport);
+
+  const res = await client.callTool({
+    name: 'peer_send',
+    arguments: { to: 'build', summary: 'Wave 2 review complete; check blackboard pointer.', artifactPath: artifactFile },
+  });
+  assert.equal(Boolean(res.isError), false, res.content?.[0]?.text);
+  const payload = JSON.parse(res.content[0].text);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.delivered, true);
+  assert.equal(payload.hop, 1);
+  assert.equal(payload.tabId, 202);
+
+  const dispCall = rpcLog.find((c) => c.action === 'dispatch');
+  assert.ok(dispCall, 'Expected :17755 dispatch RPC');
+  assert.equal(dispCall.token, 'test-bridge-token-17755');
+  assert.equal(dispCall.tabId, 202);
+  assert.match(dispCall.payload.prompt, /\[PEER_MSG mission=w2-direct-peer runtime=local-mcp hop=1\/6 from=gemini -> to=build\]/);
+  assert.match(dispCall.payload.prompt, /sha256=[0-9a-f]{8}/);
+
+  const updatedGroup = JSON.parse(fs.readFileSync(groupFile, 'utf8'));
+  assert.equal(updatedGroup.hopCount, 1);
+  assert.equal(updatedGroup.lastSender, 'gemini');
+  assert.equal(updatedGroup.lastRecipient, 'build');
+
+  // Busy peer guard refuses interrupting active generation
+  mockPeerState = 'generating';
+  const busyRes = await client.callTool({
+    name: 'peer_send',
+    arguments: { to: 'build', summary: 'Should wait when busy' },
+  });
+  assert.equal(Boolean(busyRes.isError), true);
+  assert.match(busyRes.content[0].text, /is busy \(generating\)/);
 });

@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_SIBLING_EXT_DIR = path.resolve(__TEST_DIR, '..', '..', '..', '_tools', 'mcp-superassistant-g');
 
 function parseArg(flag) {
   const idx = process.argv.indexOf(flag);
@@ -11,7 +15,7 @@ function parseArg(flag) {
   return eq ? eq.slice(prefix.length) : '';
 }
 
-const extDir = parseArg('--ext-dir') || process.env.MCP_EXT_DIR || '';
+const extDir = parseArg('--ext-dir') || process.env.MCP_EXT_DIR || (fs.existsSync(path.join(DEFAULT_SIBLING_EXT_DIR, 'content', 'index.iife.js')) ? DEFAULT_SIBLING_EXT_DIR : '');
 if (!extDir) {
   console.error('Usage: node tests/test_supervisor_bridge.mjs --ext-dir <path-to-patched-MCP-SuperAssistant-G>');
   console.error('   or: MCP_EXT_DIR=<path> node tests/test_supervisor_bridge.mjs');
@@ -150,7 +154,7 @@ class MockEl {
 
 function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stopBtn = null, pendingCards = [] }) {
   const root = new MockEl('div', { id: 'root' });
-  const chat = new MockEl(siteMode === 'gemini' ? 'chat-window' : 'ms-code-assistant-chat');
+  const chat = new MockEl(siteMode === 'gemini' ? 'chat-window' : (siteMode === 'aistudio_prompts' ? 'ms-autoscroll-container' : 'ms-code-assistant-chat'));
   root.appendChild(chat);
   for (const t of turns) chat.appendChild(t);
   for (const c of pendingCards) chat.appendChild(c);
@@ -167,8 +171,8 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   const sandbox = {
     Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
     location: {
-      href: siteMode === 'gemini' ? 'https://gemini.google.com/app/abc' : 'https://aistudio.google.com/apps/test123',
-      pathname: siteMode === 'gemini' ? '/app/abc' : '/apps/test123',
+      href: siteMode === 'gemini' ? 'https://gemini.google.com/app/abc' : (siteMode === 'aistudio_prompts' ? 'https://aistudio.google.com/prompts/new_chat' : 'https://aistudio.google.com/apps/test123'),
+      pathname: siteMode === 'gemini' ? '/app/abc' : (siteMode === 'aistudio_prompts' ? '/prompts/new_chat' : '/apps/test123'),
     },
     document: {
       title: siteMode === 'gemini' ? 'Gemini Test' : 'Build Test',
@@ -235,19 +239,34 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   assert.equal(calls.insertText.length, 0);
 }
 
-// Test C: Fresh AI Studio Build dispatch auto-injects yw() instructions, calls od() and submitForm()
+// Test C: Fresh AI Studio Build dispatch atomically merges yw() instructions + prompt into 1 insertText call, calls od() and submitForm()
 {
   const { handle, calls } = makeSandbox({ siteMode: 'aistudio_build', turns: [] });
   const res = await handle('dispatch', { prompt: 'Build end to end', injectInstructions: 'auto' });
   assert.equal(res.ok, true);
   assert.equal(res.instructionsInjected, true);
   assert.equal(res.submitted, true);
-  assert.equal(calls.insertText.length, 2);
-  assert.equal(calls.insertText[0].opts.source, 'instructions');
-  assert.equal(calls.insertText[1].text, 'Build end to end');
+  assert.equal(calls.insertText.length, 1);
+  assert.ok(calls.insertText[0].text.includes('<system>MOCK MCP INSTRUCTIONS</system>'));
+  assert.ok(calls.insertText[0].text.includes('Build end to end'));
   assert.equal(calls.od, 1);
   assert.equal(calls.submitForm.length, 1);
   assert.deepEqual(calls.markActivity, ['supervisor-dispatch']);
+}
+
+// Test C2: Fresh AI Studio Prompts dispatch uses 2 insertText calls (chip instructions + prompt body)
+{
+  const { handle, calls } = makeSandbox({ siteMode: 'aistudio_prompts', turns: [] });
+  const res = await handle('dispatch', { prompt: 'Analyze prompt flow', injectInstructions: 'auto' });
+  assert.equal(res.ok, true);
+  assert.equal(res.instructionsInjected, true);
+  assert.equal(res.submitted, true);
+  assert.equal(calls.insertText.length, 2);
+  assert.equal(calls.insertText[0].opts.source, 'instructions');
+  assert.equal(calls.insertText[0].text, '<system>MOCK MCP INSTRUCTIONS</system>');
+  assert.equal(calls.insertText[1].text, 'Analyze prompt flow');
+  assert.equal(calls.od, 0);
+  assert.equal(calls.submitForm.length, 1);
 }
 
 // Test D: Intervene rescue clicks stalled execute button & stop clicks native Stop button
@@ -475,7 +494,9 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   };
   vm.createContext(sbB);
   vm.runInContext(fnSource, sbB);
-  const bRes = await sbB.__testHandle('dispatch', { prompt: 'Heavy refactor', thinkingLevel: 'auto', injectInstructions: 'never' });
+  const bAutoRes = await sbB.__testHandle('dispatch', { prompt: 'Light edit', thinkingLevel: 'auto', injectInstructions: 'never', autoSubmit: false });
+  assert.equal(bAutoRes.thinkingLevelChanged, false, 'I-08: thinkingLevel=auto must preserve current page level');
+  const bRes = await sbB.__testHandle('dispatch', { prompt: 'Heavy refactor', thinkingLevel: 'max', injectInstructions: 'never', forceOverwriteDraft: true });
   assert.equal(bRes.ok, true);
   assert.equal(bRes.thinkingLevelChanged, true);
   assert.equal(maxBtn.clicked, 1);
@@ -887,8 +908,9 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   const rBlk = await hBlk('dispatch', { prompt: 'Resume Exp-B2 from checkpoint', injectInstructions: 'auto' });
   assert.equal(rBlk.ok, true);
   assert.equal(rBlk.instructionsInjected, true);
-  assert.equal(cBlk.insertText.length, 2);
-  assert.equal(cBlk.insertText[0].opts.source, 'instructions');
+  assert.equal(cBlk.insertText.length, 1);
+  assert.ok(cBlk.insertText[0].text.includes('<system>MOCK MCP INSTRUCTIONS</system>'));
+  assert.ok(cBlk.insertText[0].text.includes('Resume Exp-B2 from checkpoint'));
 }
 // Test 21 (v1.4.8 DBG-15): Gemini select_model('carbon') matches bare 'Carbon — 代码和复杂工作' menuitem without 'Gemini 4' prefix
 {
@@ -1040,4 +1062,318 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   assert.equal(snap.contextTokens, 54000);
   assert.equal(snap.contextCachedTokens, 42000);
 }
-console.log('ALL SUPERVISOR BRIDGE VM TESTS PASSED (25/25, including P0/P1/v1.4.11 quota/Hydrogen/usage regressions)!');
+// Test C3 (Wave 2 / Issue #24): Standalone gemini_silent_bridge.js runs WITHOUT index.iife.js or Rn/Ye/$e/pr/Ir/yw/Ve/ve globals
+{
+  const silentPath = path.join(path.resolve(extDir), 'content', 'gemini_silent_bridge.js');
+  const manifestPath = path.join(path.resolve(extDir), 'manifest.json');
+  assert.ok(fs.existsSync(silentPath), 'content/gemini_silent_bridge.js must exist');
+  assert.ok(fs.existsSync(manifestPath), 'manifest.json must exist');
+
+  // 1) Manifest 3-way physical site isolation assertions
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.optional_host_permissions, undefined, 'optional_host_permissions (<all_urls>) must be removed');
+  assert.deepEqual(
+    [...manifest.host_permissions].sort(),
+    [
+      '*://*.aistudio.google.com/*',
+      '*://*.gemini.google.com/*',
+      '*://aistudio.google.com/*',
+      '*://gemini.google.com/*',
+      'http://127.0.0.1:17755/*',
+      'http://127.0.0.1:3006/*',
+    ].sort()
+  );
+  assert.equal(manifest.content_scripts.length, 3, 'Expected exact 3 orthogonal content_scripts entries');
+  const iifeEntry = manifest.content_scripts.find((c) => c.js.includes('content/index.iife.js'));
+  const geminiEntry = manifest.content_scripts.find((c) => c.js.includes('content/gemini_silent_bridge.js'));
+  const tapEntry = manifest.content_scripts.find((c) => c.js.includes('content/token_tap_main.js'));
+  assert.ok(iifeEntry && geminiEntry && tapEntry, 'All 3 content_scripts entries must exist');
+  assert.ok(iifeEntry.matches.every((m) => m.includes('aistudio.google.com')), 'index.iife.js must ONLY match aistudio.google.com');
+  assert.ok(!iifeEntry.matches.some((m) => m.includes('gemini.google.com')), 'index.iife.js must NEVER match gemini.google.com');
+  assert.ok(geminiEntry.matches.every((m) => m.includes('gemini.google.com')), 'gemini_silent_bridge.js must ONLY match gemini.google.com');
+  assert.equal(tapEntry.world, 'MAIN');
+  assert.equal(tapEntry.run_at, 'document_start');
+
+  // 2) Background :3006 isolation assertions
+  assert.ok(bg.includes('globalThis.__mcpIsLegacy3006Tab = (tab) =>'), 'background.js must define __mcpIsLegacy3006Tab');
+  assert.ok(bg.includes('globalThis.__mcpIsLegacy3006Tab(s) && chrome.tabs.sendMessage(s.id, n)'), 'Nt/Hr :3006 broadcasts must skip Gemini tabs');
+  assert.ok(!bg.includes('chatgpt\.com|chat\.openai\.com'), 'AI_HOST_RE must exclude unrelated third-party chat sites');
+
+  // 3) Standalone VM execution of gemini_silent_bridge.js with ZERO index.iife.js closure variables
+  const silentSrc = fs.readFileSync(silentPath, 'utf8');
+  assert.ok(!silentSrc.includes('#mcp-button-wrapper') || !silentSrc.includes('createPopover'), 'gemini_silent_bridge.js must not embed SuperAssistant UI bundle');
+  const editor = new MockEl('div', { class: 'ql-editor', role: 'textbox', contenteditable: 'true' }, 'Human draft in progress');
+  editor.innerText = 'Human draft in progress';
+  const richTa = new MockEl('rich-textarea', {}, '', [editor]);
+  const sendBtn = new MockEl('button', { class: 'send-button', 'aria-label': 'Send message' }, '');
+  const uTurn = new MockEl('user-query', {}, 'Audit architecture');
+  const longBody = 'Detailed analysis paragraph. '.repeat(520) + '\nFinal summary note. '.repeat(55) + '\n[[SUPERVISOR_DONE]]';
+  const aTurn = new MockEl('model-response', {}, longBody);
+  const root = new MockEl('div', { id: 'gemini-root' }, '', [uTurn, aTurn, richTa, sendBtn]);
+
+  const msgListeners = [];
+  const silentSb = {
+    Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
+    URL,
+    location: { hostname: 'gemini.google.com', pathname: '/app/silent_c3', href: 'https://gemini.google.com/app/silent_c3', origin: 'https://gemini.google.com' },
+    document: {
+      title: 'Google Gemini',
+      documentElement: { dataset: {} },
+      querySelector: (s) => root.querySelector(s),
+      querySelectorAll: (s) => root.querySelectorAll(s),
+      getElementsByTagName: () => new Array(80),
+      addEventListener: () => {},
+      dispatchEvent: () => {},
+    },
+    window: {
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      addEventListener: () => {},
+      dispatchEvent: () => {},
+    },
+    chrome: {
+      runtime: {
+        sendMessage: () => Promise.resolve({ ok: true }),
+        onMessage: { addListener: (fn) => msgListeners.push(fn) },
+      },
+    },
+    Event: class MockEvent { constructor(t, o) { this.type = t; this.opts = o; } },
+    InputEvent: class MockInputEvent { constructor(t, o) { this.type = t; this.data = o?.data; } },
+    CustomEvent: class MockCustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    setTimeout: (fn) => { fn(); return 1; },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  silentSb.globalThis = silentSb;
+  vm.createContext(silentSb);
+  vm.runInContext(silentSrc, silentSb);
+
+  assert.equal(silentSb.window.__mcpSilentBridgeOnly, true);
+  assert.equal(silentSb.window.__mcpSilentAdapter.name, 'GeminiSilentDomAdapter');
+  assert.equal(silentSb.window.__mcpSseNoiseGuard, undefined, 'Gemini silent bridge must NOT install :3006 SSE noise guard');
+  assert.equal(msgListeners.length, 1, 'Expected 1 chrome.runtime.onMessage listener');
+
+  const sendRuntimeMsg = (msg) => new Promise((resolve) => {
+    const handled = msgListeners[0](msg, {}, resolve);
+    if (!handled) resolve({ __ignored: true });
+  });
+
+  // Unrelated :3006 message is ignored
+  const ignored3006 = await sendRuntimeMsg({ type: 'connection:status-changed', payload: { status: 'connected' } });
+  assert.equal(ignored3006.__ignored, true);
+
+  // Inspect works without $e/Rn/Ye and I-11 detects [[SUPERVISOR_DONE]] from raw DOM 2048-char tail on >15KB reply
+  const insp = await sendRuntimeMsg({ type: 'supervisor:cmd', action: 'inspect', payload: { recentTurns: 3 } });
+  assert.equal(insp.ok, true);
+  assert.equal(insp.channelMode, 'gemini');
+  assert.equal(insp.site, 'Gemini');
+  assert.equal(insp.adapterName, 'GeminiSilentDomAdapter');
+  assert.equal(insp.mcpProxyRequired, false, '[P1-1] Gemini silent bridge must report mcpProxyRequired=false');
+  assert.equal(insp.mcpStatus, 'not_applicable', '[P1-1] Gemini silent bridge must report mcpStatus=not_applicable');
+  assert.equal(insp.mcpConnected, true, '[P1-1] Gemini silent bridge must never report mcpConnected=false');
+  assert.equal(insp.turnCount, 2);
+  assert.equal(insp.sentinel, 'DONE');
+
+  // Dispatch refuses overwrite when human draft exists (composer_has_user_draft)
+  const blockedDisp = await sendRuntimeMsg({ type: 'supervisor:cmd', action: 'dispatch', payload: { prompt: 'Peer pointer msg' } });
+  assert.equal(blockedDisp.ok, false);
+  assert.equal(blockedDisp.error, 'composer_has_user_draft');
+  assert.equal(sendBtn.clicked, 0);
+
+  // Clear draft -> dispatch with injectInstructions:'always' NEVER injects legacy instructions on Gemini silent bridge
+  editor._text = '';
+  editor.innerText = '';
+  const okDisp = await sendRuntimeMsg({
+    type: 'supervisor:cmd',
+    action: 'dispatch',
+    payload: { prompt: '[PEER_MSG mission=w2] Review artifact', injectInstructions: 'always', autoSubmit: true },
+  });
+  assert.equal(okDisp.ok, true);
+  assert.equal(okDisp.instructionsInjected, false, 'instructionsInjected must ALWAYS be false on Gemini silent bridge');
+  assert.equal(okDisp.submitted, true);
+  assert.equal(editor.innerText, '[PEER_MSG mission=w2] Review artifact');
+  assert.ok(!editor.innerText.includes('<system>'));
+  assert.equal(sendBtn.clicked, 1);
+
+  // Extract / read_full_reply works end-to-end
+  const extRes = await sendRuntimeMsg({ type: 'supervisor:cmd', action: 'extract', payload: {} });
+  assert.equal(extRes.ok, true);
+  assert.equal(extRes.sentinel, 'DONE');
+  assert.ok(extRes.length > 5000);
+
+  // I-08 regression: thinkingLevel='auto' on aistudio_build_landing does NOT force 'max'
+  const landCe = new MockEl('div', { role: 'textbox', contenteditable: 'true' }, '');
+  landCe.innerText = '';
+  const landRoot = new MockEl('div', { id: 'root' }, '', [new MockEl('ms-applet-generator-form', {}, '', [landCe])]);
+  const landSb = {
+    Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
+    URL,
+    location: { href: 'https://aistudio.google.com/apps', pathname: '/apps' },
+    document: { title: 'Build', querySelector: (s) => landRoot.querySelector(s), querySelectorAll: (s) => landRoot.querySelectorAll(s), getElementsByTagName: () => new Array(40) },
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    Rn: { getState: () => ({ getActiveAdapter: () => ({ instance: { insertText: async () => true, submitForm: async () => false } }) }) },
+    setTimeout: (fn) => { fn(); return 0; },
+  };
+  vm.createContext(landSb);
+  vm.runInContext(fnSource, landSb);
+  const landDisp = await landSb.__testHandle('dispatch', { prompt: 'Quick typo fix', injectInstructions: 'never', thinkingLevel: 'auto', autoSubmit: false });
+  assert.equal(landDisp.ok, true);
+  assert.equal(landDisp.thinkingLevelChanged, false);
+  assert.equal(landDisp.thinkingLevelWarning, '');
+
+  // [P0-3] + [P2-3] Regression: >90KB real childNodes tree (exceeding old 64KB hardCap!) preserves true tail + [[SUPERVISOR_DONE]]
+  // AND de-nests inner model-response across ShadowRoot `.host` boundary!
+  function mkRealDomText(txt, parent) {
+    const t = { nodeType: 3, nodeValue: txt, parentNode: parent, parentElement: parent };
+    parent.childNodes.push(t);
+    return t;
+  }
+  const hugeTurn = new MockEl('model-response', {}, '');
+  hugeTurn.childNodes = [];
+  for (let idx = 0; idx < 45; idx++) {
+    const bodyTxt = `Section-${idx}: ` + 'X'.repeat(2100);
+    const p = new MockEl('p', {}, bodyTxt);
+    p.parentElement = hugeTurn;
+    p.parentNode = hugeTurn;
+    p.childNodes = [];
+    mkRealDomText(bodyTxt, p);
+    hugeTurn.children.push(p);
+    hugeTurn.childNodes.push(p);
+  }
+  const tailTxt = 'FINAL_95KB_TAIL_ANCHOR_VERIFIED\n[[SUPERVISOR_DONE]]';
+  const tailPara = new MockEl('p', {}, tailTxt);
+  tailPara.parentElement = hugeTurn;
+  tailPara.parentNode = hugeTurn;
+  tailPara.childNodes = [];
+  mkRealDomText(tailTxt, tailPara);
+  hugeTurn.children.push(tailPara);
+  hugeTurn.childNodes.push(tailPara);
+
+  // Nested inner model-response inside a ShadowRoot hosted under hugeTurn ([P2-3])
+  const shadowHost = new MockEl('div', {}, '');
+  shadowHost.parentElement = hugeTurn;
+  const shadowRootMock = { nodeType: 11, host: shadowHost, parentElement: null, parentNode: null };
+  const nestedInnerResp = new MockEl('model-response', {}, 'Nested citation card');
+  nestedInnerResp.parentElement = null;
+  nestedInnerResp.parentNode = shadowRootMock;
+
+  const p03Root = {
+    isConnected: true,
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel === 'user-query, model-response') return [uTurn, hugeTurn, nestedInnerResp];
+      return [];
+    },
+  };
+  const gemHost = 'gemini.' + 'google.com';
+  const p03Sb = {
+    Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
+    URL,
+    location: { hostname: gemHost, pathname: '/app/p03', href: 'https://' + gemHost + '/app/p03' },
+    document: {
+      title: 'Gemini',
+      documentElement: { dataset: {} },
+      querySelector: () => null,
+      querySelectorAll: (s) => p03Root.querySelectorAll(s),
+      getElementsByTagName: () => new Array(100),
+    },
+    window: { __mcpSilentBridgeOnly: true, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    setTimeout: (fn) => { fn(); return 0; },
+  };
+  p03Sb.globalThis = p03Sb;
+  vm.createContext(p03Sb);
+  vm.runInContext(fnSource, p03Sb);
+
+  const p03Insp = await p03Sb.__testHandle('inspect', { recentTurns: 3 });
+  assert.equal(p03Insp.turnCount, 2, '[P2-3] ShadowRoot-nested model-response must be de-nested via .host');
+  assert.ok(p03Insp.lastAssistantReply.includes('FINAL_95KB_TAIL_ANCHOR_VERIFIED'), '[P0-3] >90KB DOM reply must preserve true tail past 64KB');
+  assert.ok(p03Insp.lastReplyTail.includes('FINAL_95KB_TAIL_ANCHOR_VERIFIED'), '[P0-3] lastReplyTail must reflect true end of >90KB reply');
+  assert.equal(p03Insp.sentinel, 'DONE', '[P0-3] >90KB DOM reply must preserve [[SUPERVISOR_DONE]] sentinel');
+
+  const p03Full = await p03Sb.__testHandle('read_full_reply', {});
+  assert.ok(p03Full.length > 90000, `[P0-3] read_full_reply must return full >90KB clean text without 64KB cutoff, got ${p03Full.length}`);
+  assert.ok(p03Full.text.endsWith('[[SUPERVISOR_DONE]]'));
+
+  // Background .ql-editor DOM test (NO `_text` property, `ql-blank` class, initially disabled Send button unlocking on host `input` event)
+  const realQl = {
+    tagName: 'DIV',
+    isConnected: true,
+    hidden: false,
+    firstChild: null,
+    children: [],
+    textContent: '',
+    innerText: '',
+    _classes: new Set(['ql-editor', 'ql-blank']),
+    classList: {
+      contains(c) { return realQl._classes.has(c); },
+      remove(c) { realQl._classes.delete(c); },
+    },
+    closest(sel) { return sel.includes('rich-textarea') ? realHost : null; },
+    appendChild(ch) {
+      realQl.children.push(ch);
+      realQl.firstChild = realQl.children[0] || null;
+      realQl.textContent = realQl.children.map((p) => p.textContent || '').join('\n');
+      realQl.innerText = realQl.textContent;
+    },
+    removeChild(ch) {
+      realQl.children = realQl.children.filter((x) => x !== ch);
+      realQl.firstChild = realQl.children[0] || null;
+    },
+    focus() {},
+    dispatchEvent() { return true; },
+  };
+  let hostInputEvents = 0;
+  let bgSendClicks = 0;
+  const bgSendBtn = {
+    tagName: 'BUTTON',
+    isConnected: true,
+    hidden: false,
+    disabled: true,
+    _attrs: { 'aria-label': '发送', 'aria-disabled': 'true' },
+    classList: { contains: () => false },
+    closest: () => null,
+    getAttribute(k) { return bgSendBtn._attrs[k] || null; },
+    click() { bgSendClicks += 1; },
+  };
+  const realHost = {
+    tagName: 'RICH-TEXTAREA',
+    dispatchEvent(ev) {
+      if (ev && ev.type === 'input' && !realQl._classes.has('ql-blank') && realQl.textContent.trim().length > 0) {
+        hostInputEvents += 1;
+        bgSendBtn.disabled = false;
+        bgSendBtn._attrs['aria-disabled'] = 'false';
+      }
+      return true;
+    },
+  };
+  const bgAdapterSb = {
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    document: {
+      execCommand: () => false, // Simulate Chromium background tab rejecting execCommand!
+      createElement: (t) => ({ tagName: t.toUpperCase(), textContent: '', appendChild() {} }),
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        if (sel.includes('ql-editor')) return [realQl];
+        if (sel.includes('send-button')) return [bgSendBtn];
+        return [];
+      },
+    },
+    Event: class { constructor(t, o) { this.type = t; this.opts = o; } },
+    InputEvent: class { constructor(t, o) { this.type = t; this.data = o?.data; } },
+    KeyboardEvent: class { constructor(t, o) { this.type = t; this.key = o?.key; } },
+    setTimeout: (fn) => { fn(); return 1; },
+  };
+  bgAdapterSb.globalThis = bgAdapterSb;
+  vm.createContext(bgAdapterSb);
+  vm.runInContext(fs.readFileSync(path.resolve(__TEST_DIR, '..', 'extension', 'runtime', 'gemini_silent_adapter.js'), 'utf8'), bgAdapterSb);
+
+  const bgAd = bgAdapterSb.window.__mcpSilentAdapter;
+  const bgInsOk = await bgAd.insertText('Line 1 from background\nLine 2 payload');
+  assert.equal(bgInsOk, true);
+  assert.equal(realQl._classes.has('ql-blank'), false, 'Must strip ql-blank class on background Quill write');
+  assert.equal(realQl.children.length, 2, 'Must build Quill <p> paragraphs when execCommand fails in background tab');
+  assert.ok(hostInputEvents >= 1, 'Must bubble/sync input event to <rich-textarea> host to unlock Send button');
+  const bgSubOk = await bgAd.submitForm();
+  assert.equal(bgSubOk, true);
+  assert.equal(bgSendClicks, 1, 'Unlocked Send button in background tab must be clicked cleanly');
+}
+console.log('ALL SUPERVISOR BRIDGE VM TESTS PASSED (26/26, including Wave 2 Test C3 Gemini silent bridge + manifest 3-way isolation)!');

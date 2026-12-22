@@ -24,13 +24,18 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
+_MCP_DIR = Path(__file__).resolve().parent
+if str(_MCP_DIR) not in sys.path:
+    sys.path.insert(0, str(_MCP_DIR))
+import harness_policy  # noqa: E402
+
 VALID_MODES = ("direct", "host")
 VALID_MODELS = ("neon", "carbon", "hydrogen")
 VALID_POOL_STRATEGIES = ("priority_least_busy", "round_robin", "priority")
 VALID_SLOT_ADAPTERS = ("browser_ext", "openai_compat_api")
 DEFAULT_MODE = "direct"
 SCHEMA_VERSION = 2
-PROTECTED_APP_IDS: tuple[str, ...] = ("c076e051", "96f9ea4b")
+PROTECTED_APP_IDS: tuple[str, ...] = harness_policy.get_protected_app_ids()
 
 # Note: web_wait_until_settled is intentionally excluded from browser callers to prevent
 # two web tabs from deadlocking each other in 140s blocking waits.

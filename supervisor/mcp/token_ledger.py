@@ -24,7 +24,21 @@ from typing import Any
 # Output price includes thinking/reasoning tokens.
 # Tuple format: (input, cached_input, output, long_input, long_cached, long_output)
 # When long_* is 0.0, the same base rates apply (or model uses flat tiering).
-LONG_CONTEXT_THRESHOLD = 200_000
+try:
+    from . import harness_policy as _harness_policy
+except ImportError:
+    try:
+        import harness_policy as _harness_policy  # type: ignore[no-redef]
+    except ImportError:
+        _harness_policy = None  # type: ignore[assignment]
+
+if _harness_policy is not None:
+    _POLICY = _harness_policy.load_harness_policy()
+    LONG_CONTEXT_THRESHOLD = int(
+        _POLICY.get("pricingAndCache", {}).get("longContextThresholdTokens", 200_000)
+    )
+else:
+    LONG_CONTEXT_THRESHOLD = 200_000
 
 MODEL_PRICING_PER_M: dict[str, tuple[float, float, float, float, float, float]] = {
     "gemini-4-carbon": (4.0, 0.20, 20.0, 0.0, 0.0, 0.0),

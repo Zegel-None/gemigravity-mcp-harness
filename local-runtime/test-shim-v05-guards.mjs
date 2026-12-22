@@ -6,7 +6,14 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveOutputCaps } from './harness-stdio-shim.mjs';
+import {
+  resolveOutputCaps,
+  V05_DEFAULT_GENERAL_CAP_BYTES,
+  V05_DEFAULT_EXEC_CAP_BYTES,
+  V05_STRUCTURED_EXEC_CAP_BYTES,
+  classifyExecOutput,
+  computePythonSoftTimeoutSec,
+} from './harness-stdio-shim.mjs';
 
 const __DIR = path.dirname(fileURLToPath(import.meta.url));
 const shimScript = path.join(__DIR, 'harness-stdio-shim.mjs');
@@ -201,7 +208,7 @@ test('v0.5 Gate 2a: Head+Tail 35/65 spill on >4KB ctx_execute preserves head, tr
   const text = resp.result.content[0].text;
   const byteLen = Buffer.byteLength(text, 'utf8');
 
-  assert.ok(byteLen <= 4454, `Expected spilled exec output <= 4454 B, got ${byteLen} B`);
+  assert.ok(byteLen <= 4096, `Expected spilled exec output strictly <= 4096 B, got ${byteLen} B`);
   assert.match(text, /\[HEAD lines 1\.\.\d+\]/);
   assert.ok(text.includes('HEADER_FIRST_LINE_OK'), 'Must preserve head lines');
   assert.match(text, /\[TAIL lines \d+\.\.\d+\]/);
@@ -314,12 +321,12 @@ test('v0.5 Gate 2c: Spin-Loop Guard blocks 3rd consecutive identical failing exe
   assert.equal(counts.ctx_execute, 2, '3rd identical failing command must be short-circuited before child spawn/RPC');
 });
 
-test('v0.5 Fix1 Gate 2d: Legacy HARNESS_MAX_TOOL_OUTPUT_BYTES=28672 in gateway-edge3006.json never widens 8KB/4KB caps, while explicit v0.5 env vars still allow rollback', async (t) => {
-  assert.deepEqual(resolveOutputCaps({}), { maxOutputBytes: 8192, execMaxOutputBytes: 4096 });
+test('v0.5 Fix1 Gate 2d: Legacy HARNESS_MAX_TOOL_OUTPUT_BYTES=28672 in gateway-edge3006.json never widens 11520B/4096B caps, while explicit v0.5 env vars still allow rollback', async (t) => {
+  assert.deepEqual(resolveOutputCaps({}), { maxOutputBytes: 11520, execMaxOutputBytes: 4096 });
   assert.deepEqual(
     resolveOutputCaps({ HARNESS_MAX_TOOL_OUTPUT_BYTES: '28672' }),
-    { maxOutputBytes: 8192, execMaxOutputBytes: 4096 },
-    'Legacy 28672 must be clamped to v0.5 8192/4096 ceilings'
+    { maxOutputBytes: 11520, execMaxOutputBytes: 4096 },
+    'Legacy 28672 must be clamped to v0.5 11520/4096 ceilings'
   );
   assert.deepEqual(
     resolveOutputCaps({ HARNESS_MAX_TOOL_OUTPUT_BYTES: '2048' }),
@@ -358,12 +365,12 @@ test('v0.5 Fix1 Gate 2d: Legacy HARNESS_MAX_TOOL_OUTPUT_BYTES=28672 in gateway-e
   const execResp = await client.callTool('ctx_execute', { language: 'shell', code: 'echo BIG_TRACEBACK' });
   const execText = execResp.result.content[0].text;
   assert.match(execText, /\[HARNESS_OUTPUT_SPILLED\] Tool=ctx_execute \| \d+B \(\d+L\) > cap 4096B/);
-  assert.ok(Buffer.byteLength(execText, 'utf8') <= 4454);
+  assert.ok(Buffer.byteLength(execText, 'utf8') <= 4096);
 
   const genResp = await client.callTool('codebase_map', { bigGeneral: true });
   const genText = genResp.result.content[0].text;
-  assert.match(genText, /\[HARNESS_OUTPUT_SPILLED\] Tool=codebase_map \| \d+B \(\d+L\) > cap 8192B/);
-  assert.ok(Buffer.byteLength(genText, 'utf8') <= 8600);
+  assert.match(genText, /\[HARNESS_OUTPUT_SPILLED\] Tool=codebase_map \| \d+B \(\d+L\) > cap 11520B/);
+  assert.ok(Buffer.byteLength(genText, 'utf8') <= 11520);
 });
 
 test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Scope Lock & PS1 Template Integrity', async () => {
@@ -378,7 +385,7 @@ test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Sco
   const v6 =
     (importedMod && importedMod.default && importedMod.default.SCRIPT_VERSION ? importedMod.default : null) ||
     globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.3.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
   assert.match(userscriptSrc, /workerTicker\.onerror\s*=/, 'Must handle async CSP Worker kill via onerror');
   assert.match(userscriptSrc, /interval_heartbeat/, 'Must keep unconditional setInterval heartbeat');
 
@@ -435,13 +442,16 @@ test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Sco
     assert.equal(res.blockedBy, expectedBlockId);
   }
 
-  // 3) Unscoped 3rd-party Connected Apps without explicit user allowlist are skipped
-  const unscopedApp = v6.evaluateConsentCardScope({
-    cardText: 'Waiting for your confirmation: Notion Connected App wants to run create_database_page',
-    buttonLabel: 'Allow once',
-    hasRejectSibling: true,
-    phraseArmed: true,
-  });
+  // 3) Unscoped 3rd-party Connected Apps are skipped in strict harness_only mode (while default AllSafe allows non-blocked apps)
+  const unscopedApp = v6.evaluateConsentCardScope(
+    {
+      cardText: 'Waiting for your confirmation: Notion Connected App wants to run create_database_page',
+      buttonLabel: 'Allow once',
+      hasRejectSibling: true,
+      phraseArmed: true,
+    },
+    { allowAllNonBlocked: false }
+  );
   assert.equal(unscopedApp.allow, false);
   assert.equal(unscopedApp.reason, 'SKIPPED_UNSCOPED_APP');
 
@@ -481,7 +491,7 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.3.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
 
   // --- Mechanism 1: Deep Open Shadow DOM Traversal & Ancestor Piercing ---
   function makeText(val, parent) {
@@ -657,7 +667,7 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
     },
   });
 
-  assert.equal(syncCtrl.listenerCount, 5);
+  assert.equal(syncCtrl.listenerCount, 6);
   // Local write (remote=false) is ignored to prevent echo loop
   gmCallbacks.get('harness_mcp_v6_paused').cb('harness_mcp_v6_paused', false, true, false);
   assert.equal(syncEvents.length, 0);
@@ -672,7 +682,7 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
   });
 
   syncCtrl.dispose();
-  assert.equal(removedIds.length, 5);
+  assert.equal(removedIds.length, 6);
 });
 
 test('v0.5 Gate 2g: Userscript v6.3 structural DOM control locator clicks by control position (language-independent) while preserving Zero-Trust scope lock', async () => {
@@ -784,16 +794,19 @@ test('v0.5 Gate 2g: Userscript v6.3 structural DOM control locator clicks by con
   assert.equal(gmailStructural.reason, 'BLOCKED_BY_DENYLIST');
   assert.equal(gmailStructural.blockedBy, 'google_gmail');
 
-  // 3) Unscoped 3rd-party app STILL skipped even on structurally verified lm_task_permissions cards!
-  const thirdPartyStructural = v6.evaluateConsentCardScope({
-    cardText: 'Random External App 権限を表示 許可しない 今回のみ許可 常に許可',
-    buttonLabel: '今回のみ許可',
-    hasRejectSibling: true,
-    structuralVerified: true,
-    structuralAnchor: 'lm_task_permissions',
-    selectedSlot: 'allow_once',
-    actionButtonCount: 3,
-  });
+  // 3) Unscoped 3rd-party app STILL skipped in strict harness_only mode
+  const thirdPartyStructural = v6.evaluateConsentCardScope(
+    {
+      cardText: 'Random External App 権限を表示 許可しない 今回のみ許可 常に許可',
+      buttonLabel: '今回のみ許可',
+      hasRejectSibling: true,
+      structuralVerified: true,
+      structuralAnchor: 'lm_task_permissions',
+      selectedSlot: 'allow_once',
+      actionButtonCount: 3,
+    },
+    { scopeMode: 'harness_only' }
+  );
   assert.equal(thirdPartyStructural.allow, false);
   assert.equal(thirdPartyStructural.reason, 'SKIPPED_UNSCOPED_APP');
 
@@ -809,4 +822,855 @@ test('v0.5 Gate 2g: Userscript v6.3 structural DOM control locator clicks by con
   });
   assert.equal(safetyAbort.allow, false);
   assert.equal(safetyAbort.reason, 'STRUCTURAL_ORDER_SAFETY_ABORT');
+});
+
+test('v0.5 Gate 2h: Userscript v6.3.2 Stuck-Consent-Draft recovery submits self-attributed stuck "允许" while never touching human drafts', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(typeof v6.createStuckConsentSubmitGuard, 'function');
+
+  // 1) No prior auto-click -> NEVER touches `"允许"` even if manually typed by the user
+  const g1 = v6.createStuckConsentSubmitGuard({ minDelayMs: 1400, windowMs: 12000, retryCooldownMs: 1800, maxAttempts: 2 });
+  assert.deepEqual(
+    g1.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: true, now: 5000 }),
+    { action: 'none', reason: 'NO_PENDING_RECEIPT' }
+  );
+
+  // 2) After auto-click on `"允许"`, waits until minDelayMs, then submits stuck draft via send_button
+  g1.recordAutoClick({ buttonLabel: '允许', matchedApp: 'gemigravity', matchedTool: 'ctx_execute', now: 10000 });
+  assert.equal(
+    g1.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: true, now: 10800 }).action,
+    'wait',
+    'Must give Gemini Phase-2 auto-submit minDelayMs before intervening'
+  );
+  assert.equal(
+    g1.evaluate({ composerText: '允许', isGenerating: true, hasSendButton: true, now: 12000 }).reason,
+    'GENERATION_IN_PROGRESS',
+    'Must NOT click Send while Gemini is generating'
+  );
+  const sub1 = g1.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: true, now: 12000 });
+  assert.equal(sub1.action, 'submit');
+  assert.equal(sub1.method, 'send_button');
+  assert.equal(sub1.attempt, 1);
+
+  // Retry cooldown prevents rapid double-click
+  assert.equal(
+    g1.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: true, now: 12500 }).reason,
+    'RETRY_COOLDOWN'
+  );
+  // Second attempt falls back to enter_key when send button unavailable, third attempt exhausts & clears
+  const sub2 = g1.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: false, now: 14000 });
+  assert.equal(sub2.action, 'submit');
+  assert.equal(sub2.method, 'enter_key');
+  assert.equal(sub2.attempt, 2);
+
+  const exh = g1.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: true, now: 16000 });
+  assert.equal(exh.action, 'exhausted');
+  assert.equal(g1.getPending(), null, 'Must clear receipt after max attempts to prevent infinite loop');
+
+  // 3) Natural submit (composer empty after minDelayMs) clears cleanly with zero extra clicks
+  const g2 = v6.createStuckConsentSubmitGuard();
+  g2.recordAutoClick({ buttonLabel: '始终允许', now: 20000 });
+  const cleared = g2.evaluate({ composerText: '   ', isGenerating: false, hasSendButton: false, now: 21500 });
+  assert.equal(cleared.action, 'clear');
+  assert.equal(cleared.reason, 'COMPOSER_EMPTY_SUBMITTED');
+  assert.equal(g2.getPending(), null);
+
+  // 4) Human-edited draft (`"允许我补充一下需求"`) immediately clears receipt and is NEVER submitted
+  const g3 = v6.createStuckConsentSubmitGuard();
+  g3.recordAutoClick({ buttonLabel: '允许', now: 30000 });
+  const humanDraft = g3.evaluate({ composerText: '允许我补充一下需求', isGenerating: false, hasSendButton: true, now: 32000 });
+  assert.equal(humanDraft.action, 'clear');
+  assert.equal(humanDraft.reason, 'NON_CONSENT_COMPOSER_TEXT');
+  assert.equal(g3.getPending(), null);
+
+  // 5) Language-independent clicked label match (e.g. Japanese `"常に許可"`) works without regex hardcoding
+  const g4 = v6.createStuckConsentSubmitGuard();
+  g4.recordAutoClick({ buttonLabel: '常に許可', now: 40000 });
+  const jpSub = g4.evaluate({ composerText: '常に許可', isGenerating: false, hasSendButton: true, now: 42000 });
+  assert.equal(jpSub.action, 'submit');
+  assert.equal(jpSub.matchedText, '常に許可');
+
+  // 6) Window expiry clears stale receipt
+  const g5 = v6.createStuckConsentSubmitGuard({ windowMs: 5000 });
+  g5.recordAutoClick({ buttonLabel: '允许', now: 50000 });
+  const exp = g5.evaluate({ composerText: '允许', isGenerating: false, hasSendButton: true, now: 56000 });
+  assert.equal(exp.action, 'clear');
+  assert.equal(exp.reason, 'WINDOW_EXPIRED');
+});
+
+test('Wave1 W1-1 Gate 2i: Issue #23 11520B alignment, hysteresis zone, classifyExecOutput 2D classifier, dynamic Python timeoutMs (I-02), and write-after-read cache invalidation (I-04)', async (t) => {
+  // 1) I-01: Cross-layer contract alignment with lean-fs-mcp.mjs (10240B + 1120B AST skeleton tail <= 11520B)
+  const leanFsSrc = fs.readFileSync(path.join(__DIR, 'lean-fs-mcp.mjs'), 'utf8');
+  const maxReadMatch = leanFsSrc.match(/HARNESS_MAX_READ_BYTES\s*\|\|\s*([0-9_]+)|MAX_READ_BYTES\s*=\s*([0-9_]+)/);
+  assert.ok(maxReadMatch, 'lean-fs-mcp.mjs must define MAX_READ_BYTES');
+  const leanMaxReadBytes = Number((maxReadMatch[1] || maxReadMatch[2]).replace(/_/g, ''));
+  assert.ok(
+    V05_DEFAULT_GENERAL_CAP_BYTES >= leanMaxReadBytes + 1120,
+    `Shim general cap (${V05_DEFAULT_GENERAL_CAP_BYTES}) must be >= MAX_READ_BYTES (${leanMaxReadBytes}) + 1120B AST tail`
+  );
+  assert.equal(V05_DEFAULT_EXEC_CAP_BYTES, 4096);
+  assert.equal(V05_STRUCTURED_EXEC_CAP_BYTES, 14336);
+
+  // 2) Unit verification of classifyExecOutput 2D entropy & density classifier
+  const structuredRows = ['# Architecture Audit Summary', '| ID | Module | Invariant | Status |', '|---|---|---|---|'];
+  for (let i = 1; i <= 95; i++) {
+    structuredRows.push(`| M-${String(i).padStart(2, '0')} | packages/runtime_${i}/adapter_handler_${i * 3}.ts | invariant_contract_bound_${i}_verified_cleanly_zero_drift | PASS |`);
+  }
+  const structuredText = structuredRows.join('\n');
+  const structuredBytes = Buffer.byteLength(structuredText, 'utf8');
+  assert.ok(structuredBytes > 9000 && structuredBytes < 14000, `Expected ~11KB table, got ${structuredBytes}B`);
+  const clsClean = classifyExecOutput(structuredText);
+  assert.equal(clsClean.tier, 'structured');
+  assert.equal(clsClean.effectiveCap, 14336);
+
+  // Hard noise vetoes: >140 lines, >320B line, log prefix repeat >=0.45, progress CR, >=8 stack frames
+  const logFlood = Array.from({ length: 60 }, (_, i) => `2026-12-21T07:35:00Z INFO [worker-pool] processed item=${i} ok`).join('\n');
+  assert.equal(classifyExecOutput(logFlood).tier, 'noise');
+  assert.equal(classifyExecOutput(logFlood).reason, 'LOG_PREFIX_REPEAT');
+
+  const minifiedLine = '# Title\n' + 'x'.repeat(340) + '\n1. item';
+  assert.equal(classifyExecOutput(minifiedLine).tier, 'noise');
+  assert.equal(classifyExecOutput(minifiedLine).reason, 'MAX_LINE_BYTES_EXCEEDED');
+
+  const crNoise = Array.from({ length: 20 }, (_, i) => `Downloading ${i * 5}%\rDone ${i}`).join('\n');
+  assert.equal(classifyExecOutput(crNoise).tier, 'noise');
+  assert.equal(classifyExecOutput(crNoise).reason, 'PROGRESS_CR_NOISE');
+
+  const stackFlood = [
+    '# Summary',
+    'Traceback (most recent call last):',
+    '  File "a.py", line 1, in f1',
+    '    f2()',
+    '  File "b.py", line 2, in f2',
+    '    f3()',
+    '  File "c.py", line 3, in f3',
+    '    f4()',
+    '  File "d.py", line 4, in f4',
+    '    boom()',
+  ].join('\n');
+  assert.equal(classifyExecOutput(stackFlood).tier, 'noise');
+  assert.equal(classifyExecOutput(stackFlood).reason, 'STACK_TRACE_FLOOD');
+
+  // 3) Unit verification of computePythonSoftTimeoutSec (I-02)
+  assert.equal(computePythonSoftTimeoutSec({}), null);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 90000 }), 85);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 180000 }), 175);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 600000 }), 540);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 3000 }), 5);
+
+  // 4) End-to-end stdio verification: hysteresis pass-through, structured exec pass-through, I-02 python timeoutMs, I-04 write-after-read cache invalidation
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-w1-gate2i-'));
+  const spillDir = path.join(tmpDir, 'spills');
+  const telPath = path.join(tmpDir, 'tel.jsonl');
+  const childScript = path.join(tmpDir, 'w1-child.mjs');
+  const targetDoc = path.join(tmpDir, 'notes.md');
+  fs.writeFileSync(targetDoc, 'VERSION_1_BEFORE_EDIT', 'utf8');
+
+  fs.writeFileSync(
+    childScript,
+    [
+      "import fs from 'node:fs';",
+      "import readline from 'node:readline';",
+      "import { spawnSync } from 'node:child_process';",
+      "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      "rl.on('line', (line) => {",
+      "  if (!line.trim()) return;",
+      "  const msg = JSON.parse(line);",
+      "  if (msg.method !== 'tools/call') {",
+      "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');",
+      "    return;",
+      "  }",
+      "  const { name, arguments: args = {} } = msg.params || {};",
+      "  if (name === 'read_lines') {",
+      "    if (args.mode === 'hysteresis_12k') {",
+      "      const txt = Array.from({ length: 120 }, (_, i) => `${i + 1}: ` + 'A'.repeat(100)).join('\\n');",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: txt }] } }) + '\\n');",
+      "      return;",
+      "    }",
+      "    const disk = fs.readFileSync(args.path, 'utf8');",
+      "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: disk }] } }) + '\\n');",
+      "    return;",
+      "  }",
+      "  if (name === 'edit_file') {",
+      "    fs.writeFileSync(args.path, args.newContent, 'utf8');",
+      "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'EDITED_OK' }] } }) + '\\n');",
+      "    return;",
+      "  }",
+      "  if (name === 'ctx_execute') {",
+      "    if (args.code === 'EMIT_STRUCTURED_11K') {",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: args.payload }] } }) + '\\n');",
+      "      return;",
+      "    }",
+      "    if (args.language === 'python') {",
+      "      const r = spawnSync('python', ['-c', args.code], { encoding: 'utf8', env: { ...process.env, HARNESS_PYTHON_SOFT_TIMEOUT_SEC: '0.8' } });",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ status: r.status, stdout: r.stdout }) }] } }) + '\\n');",
+      "      return;",
+      "    }",
+      "  }",
+      "  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'OK' }] } }) + '\\n');",
+      "});",
+    ].join('\n'),
+    'utf8'
+  );
+
+  const client = spawnShimClient({
+    childScript,
+    workspaceRoot: tmpDir,
+    spillDir,
+    telemetryPath: telPath,
+    extraArgs: ['--dedup-ms', '5000'],
+  });
+  t.after(() => {
+    client.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Hysteresis zone check: ~12.5KB read_lines (>11520B but <= 11520+2304=13824B) passes through with 0 spill
+  const hysResp = await client.callTool('read_lines', { path: targetDoc, mode: 'hysteresis_12k' });
+  const hysText = hysResp.result.content[0].text;
+  assert.ok(!hysText.includes('[HARNESS_OUTPUT_SPILLED]'), '12.5KB output inside hysteresis margin must not spill');
+  assert.ok(Buffer.byteLength(hysText, 'utf8') > 12000);
+
+  // Clean structured ~11.8KB ctx_execute table passes through intact (0 spill)
+  const structResp = await client.callTool('ctx_execute', {
+    language: 'shell',
+    code: 'EMIT_STRUCTURED_11K',
+    payload: structuredText,
+  });
+  const structOut = structResp.result.content[0].text;
+  assert.ok(!structOut.includes('[HARNESS_OUTPUT_SPILLED]'), '11.8KB structured summary must pass through intact');
+  assert.equal(structOut, structuredText);
+
+  // I-04: read_lines -> edit_file -> read_lines within 5000ms dedup window must reflect fresh edit immediately
+  const rBefore = await client.callTool('read_lines', { path: targetDoc });
+  assert.equal(rBefore.result.content[0].text, 'VERSION_1_BEFORE_EDIT');
+  await client.callTool('edit_file', { path: targetDoc, newContent: 'VERSION_2_AFTER_EDIT' });
+  const rAfter = await client.callTool('read_lines', { path: targetDoc });
+  assert.equal(rAfter.result.content[0].text, 'VERSION_2_AFTER_EDIT', 'recentCache must be invalidated on edit_file');
+
+  // I-02: Python soft timeout honors explicit args.timeoutMs (90000ms -> 85s overrides env 0.8s so 1.2s script finishes with exit 0)
+  const pyLong = await client.callTool('ctx_execute', {
+    language: 'python',
+    timeoutMs: 90000,
+    code: 'import time; time.sleep(1.2); print("LONG_RUN_COMPLETED_OK")',
+  });
+  const pyParsed = JSON.parse(pyLong.result.content[0].text);
+  assert.equal(pyParsed.status, 0, 'Explicit timeoutMs=90000 must override 0.8s env soft timeout');
+  assert.ok(pyParsed.stdout.includes('LONG_RUN_COMPLETED_OK'));
+});
+
+test('Wave1 W1-5 Gate 2j: watch-peer-mission protocol fingerprint guard (I-16), zero legacy repo paths (I-18), and root codegraph.json exclusions (I-20)', async () => {
+  const { DEFAULT_GROUP_PATH, REPO_ROOT, isAutoRescuableStuckComposer } = await import(
+    pathToFileURL(path.join(__DIR, 'watch-peer-mission.mjs')).href
+  );
+
+  // I-18: DEFAULT_GROUP_PATH dynamically resolves inside monorepo .runtime/blackboard/mission-group.json
+  assert.equal(path.resolve(REPO_ROOT), path.resolve(__DIR, '..'));
+  assert.equal(
+    path.resolve(DEFAULT_GROUP_PATH),
+    path.resolve(__DIR, '..', '.runtime', 'blackboard', 'mission-group.json')
+  );
+  assert.ok(!DEFAULT_GROUP_PATH.includes('_harness'));
+
+  // I-16: Human plain draft >20 chars & idle >=22s MUST NEVER be auto-submitted
+  assert.equal(
+    isAutoRescuableStuckComposer({
+      state: 'idle',
+      composerDraftLen: 48,
+      composerHasResult: false,
+      composerHasPeerMsg: false,
+      composerDraftPreview: '我正在思考下一波架构设计，请不要自动发送这段草稿',
+      watchdog: { idleMs: 35000 },
+    }),
+    false,
+    'Human plain-text draft must NEVER trigger stuckComposer auto-rescue'
+  );
+
+  // Machine <function_result> and [PEER_MSG envelopes ARE rescued when idle >=22s
+  assert.equal(
+    isAutoRescuableStuckComposer({
+      state: 'idle',
+      composerDraftLen: 96,
+      composerHasResult: false,
+      composerDraftPreview: '<function_result call_id="1">OK</function_result>',
+      watchdog: { idleMs: 24000 },
+    }),
+    true
+  );
+  assert.equal(
+    isAutoRescuableStuckComposer({
+      state: 'idle',
+      composerDraftLen: 84,
+      composerDraftPreview: '[PEER_MSG from=gemini to=build hop=2] Ready for verification',
+      watchdog: { idleMs: 24000 },
+    }),
+    true
+  );
+  assert.equal(
+    isAutoRescuableStuckComposer({
+      state: 'idle',
+      composerDraftLen: 84,
+      composerHeldByUserEdit: true,
+      composerDraftPreview: '<function_result call_id="1">OK</function_result>',
+      watchdog: { idleMs: 24000 },
+    }),
+    false,
+    'Active user keyboard edit hold must block auto-rescue'
+  );
+
+  // I-18: Verify zero legacy _harness / antigravity-web-supervisor paths in migrated files
+  const migratedFiles = [
+    path.join(REPO_ROOT, 'local-runtime', 'watch-peer-mission.mjs'),
+    path.join(REPO_ROOT, 'supervisor', 'scripts', 'stop_sandbox_after_turn.ps1'),
+    path.join(REPO_ROOT, 'skills', 'gemigravity-harness', 'SKILL.md'),
+    path.join(REPO_ROOT, 'local-runtime', 'agy-powertools-mods-harness-dispatch', 'test-adapter.mjs'),
+    path.join(REPO_ROOT, 'local-runtime', 'ecosystem', 'GOOGLE_ECOSYSTEM_ROUTING.md'),
+  ];
+  for (const fp of migratedFiles) {
+    const content = fs.readFileSync(fp, 'utf8');
+    assert.doesNotMatch(content, /Agent-Studio[\\/](?:_harness|antigravity-web-supervisor)/i, `Legacy path left in ${fp}`);
+  }
+
+  // I-20: Root codegraph.json excludes .runtime/**, logs/**, **/__pycache__/**
+  const cg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'codegraph.json'), 'utf8'));
+  for (const reqPattern of ['.runtime/**', 'logs/**', '**/__pycache__/**']) {
+    assert.ok(Array.isArray(cg.exclude) && cg.exclude.includes(reqPattern), `codegraph.json missing ${reqPattern}`);
+  }
+});
+
+test('v0.5 Gate 2j: Userscript v6.3.3 2-button (no Always-Allow) ctx_execute card with >3.3KB payload, deeply wrapped buttons & denylist-keyword code', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  const scriptSrc = fs.readFileSync(userscriptPath, 'utf8');
+  assert.match(scriptSrc, /@version\s+6\.4\.1\b/);
+
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+  assert.equal(typeof v6.isPageOrTurnShell, 'function');
+  assert.equal(typeof v6.extractCardHeaderForDenylist, 'function');
+
+  // Helper to build minimal mock DOM nodes supporting closest/matches/querySelectorAll/compareDocumentPosition
+  function mkEl(tag, opts = {}) {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      attrs: opts.attrs || {},
+      childNodes: [],
+      parentElement: null,
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '[id^="model-response-message-content"]') {
+            return String(this.id || '').startsWith('model-response-message-content');
+          }
+          if (s.toUpperCase() === this.tagName) return true;
+          return false;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+        const walk = (n) => {
+          for (const ch of n.childNodes || []) {
+            if (ch.nodeType === 1) {
+              if (tags.includes(ch.tagName)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      },
+      getBoundingClientRect() {
+        return opts.rect || { top: 0, left: 0, width: 824, height: 61 };
+      },
+    };
+    return el;
+  }
+  function append(parent, child) {
+    child.parentElement = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+  function mkText(parent, value) {
+    const t = { nodeType: 3, nodeValue: value, parentElement: parent };
+    parent.childNodes.push(t);
+    return t;
+  }
+
+  // 1:1 reproduction of live Gemini Web 2-button ctx_execute card (pick-1797871135359-1):
+  // - NO lm_task_permissions link, NO "始终允许" button (only 拒绝 / 允许)
+  // - Each button wrapped 3 layers deep (sibling_idx = 0)
+  // - Full-width non-Material accordion header button ("Tool: ctx execute")
+  // - >5KB Python code: payload mentioning payment / youtube / google drive / 支付 / 删除对话
+  const body = mkEl('body');
+  const turn1 = append(body, mkEl('model-response'));
+  const msgContent = append(turn1, mkEl('div', { id: 'model-response-message-contentr_abc123' }));
+  const card = append(msgContent, mkEl('div', { className: 'mcp-consent-card' }));
+  mkText(card, 'Gemigravity Streamable Mcp Hub Let Gemini use "ctx execute" from Gemigravity Streamable Mcp Hub ');
+
+  const accordionBtn = append(card, mkEl('button', { className: 'accordion-header', rect: { top: 100, left: 20, width: 820, height: 48 } }));
+  const longPyScript =
+    'import os, subprocess, time, concurrent.futures\n' +
+    '# Audit notes referencing payment, youtube, google drive, 支付, 删除对话\n' +
+    'audit_dir = r"D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\arch-audit-2026-12-22"\n' +
+    'payload = "' + 'x'.repeat(5200) + '"\n';
+  mkText(accordionBtn, `Tool: ctx execute • language: python • timeoutMs: 480000 • code: ${longPyScript}`);
+
+  const btnGroup = append(card, mkEl('div', { className: 'action-group' }));
+  const w1a = append(btnGroup, mkEl('div', { className: 'row' }));
+  const w1b = append(w1a, mkEl('div', { className: 'btn-wrap' }));
+  const w1c = append(w1b, mkEl('span', { className: 'btn-inner' }));
+  const denyBtn = append(w1c, mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-tonal-button', rect: { top: 880, left: 20, width: 824, height: 61 } }));
+  mkText(denyBtn, '拒绝');
+
+  const w2a = append(btnGroup, mkEl('div', { className: 'row' }));
+  const w2b = append(w2a, mkEl('div', { className: 'btn-wrap' }));
+  const w2c = append(w2b, mkEl('span', { className: 'btn-inner' }));
+  const allowBtn = append(w2c, mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-tonal-button', rect: { top: 956, left: 20, width: 824, height: 61 } }));
+  mkText(allowBtn, '允许');
+
+  // Verify Anchor B finds the 2-button card even with preferAlwaysAllow=true, 3-deep wrappers, accordion btn & >5KB code:
+  const foundCards = v6.findStructuralConsentCards(body, [accordionBtn, denyBtn, allowBtn], {
+    preferAlwaysAllow: true,
+  });
+  assert.equal(foundCards.length, 1, 'Must locate 2-button ctx_execute card despite >5KB payload & 3-deep wrappers');
+  assert.equal(foundCards[0].btn, allowBtn, 'Must select 允许 (index 1) on 2-button card');
+  assert.equal(foundCards[0].selectedSlot, 'allow');
+  assert.equal(foundCards[0].actionButtonCount, 2);
+
+  // Verify scope gate approves this Harness card despite denylist keywords inside Python code: argument
+  const verdict = v6.evaluateConsentCardScope({
+    cardText: foundCards[0].cardText,
+    buttonLabel: '允许',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: foundCards[0].structuralAnchor,
+    selectedSlot: foundCards[0].selectedSlot,
+    actionButtonCount: foundCards[0].actionButtonCount,
+    phraseArmed: true,
+    isInsideExtensionDom: false,
+    isInsideComposerOrHistory: false,
+  });
+  assert.equal(verdict.allow, true, `Expected allow=true, got ${verdict.reason} (${verdict.blockedBy})`);
+  assert.equal(verdict.reason, 'APPROVED_HARNESS_MCP_STRUCTURAL');
+  assert.equal(verdict.matchedApp, 'gemigravity');
+  assert.equal(verdict.matchedTool, 'ctx_execute');
+
+  // Security invariant: Gmail / Payment / Drive in card HEADER (even with code: or Gemigravity) MUST still be hard-vetoed
+  const spoofedGmail = v6.evaluateConsentCardScope({
+    cardText: 'Gemigravity Gmail Connector Let Gemini send an email via Gmail Tool: send_mail • code: print("hi")',
+    buttonLabel: '允许',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    selectedSlot: 'allow',
+    actionButtonCount: 2,
+    phraseArmed: true,
+  });
+  assert.equal(spoofedGmail.allow, false);
+  assert.equal(spoofedGmail.reason, 'BLOCKED_BY_DENYLIST');
+  assert.equal(spoofedGmail.blockedBy, 'google_gmail');
+
+  // Structural shell boundary: multi-turn container is recognized as a page/turn shell
+  const turn2 = append(body, mkEl('model-response'));
+  assert.equal(v6.isPageOrTurnShell(body), true);
+  assert.equal(v6.isPageOrTurnShell(card), false);
+  const multiTurnWrap = mkEl('div');
+  append(multiTurnWrap, mkEl('model-response'));
+  append(multiTurnWrap, mkEl('model-response'));
+  assert.equal(v6.isPageOrTurnShell(multiTurnWrap), true);
+});
+
+test('v0.5 Gate 2k: Userscript v6.4.0 Universal Structural Locator + Denylist-Only Default approves Gemini Notebook & arbitrary non-Material MCP apps without enumeration while hard-blocking Gmail/Drive/Pay', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+
+  function mkEl(tag, opts = {}) {
+    return {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      attrs: opts.attrs || {},
+      childNodes: [],
+      parentElement: null,
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '[id^="model-response-message-content"]') {
+            return String(this.id || '').startsWith('model-response-message-content');
+          }
+          return s.toUpperCase() === this.tagName;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+        const walk = (n) => {
+          for (const ch of n.childNodes || []) {
+            if (ch.nodeType === 1) {
+              if (tags.includes(ch.tagName)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      },
+      getBoundingClientRect() {
+        return opts.rect || { top: 0, left: 0, width: 824, height: 60 };
+      },
+    };
+  }
+  function append(parent, child) {
+    child.parentElement = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+  function mkText(parent, value) {
+    const t = { nodeType: 3, nodeValue: value, parentElement: parent };
+    parent.childNodes.push(t);
+    return t;
+  }
+
+  // 1) Exact live capture pick-1797873693502-1: "Gemini Notebook" + "Let Gemini use \"list notebooks\" from Gemini Notebook" + [拒绝, 允许]
+  const body = mkEl('body');
+  const turn1 = append(body, mkEl('model-response'));
+  const msg1 = append(turn1, mkEl('div', { id: 'model-response-message-contentr_nb1' }));
+  const nbCard = append(msg1, mkEl('div', { className: 'consent-card' }));
+  mkText(nbCard, 'Gemini Notebook Let Gemini use "list notebooks" from Gemini Notebook ');
+  const nbRow1 = append(nbCard, mkEl('div'));
+  const nbDeny = append(nbRow1, mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-tonal-button', rect: { top: 880, left: 20, width: 824, height: 60 } }));
+  mkText(nbDeny, '拒绝');
+  const nbRow2 = append(nbCard, mkEl('div'));
+  const nbAllow = append(nbRow2, mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-tonal-button', rect: { top: 957, left: 20, width: 824, height: 60 } }));
+  mkText(nbAllow, '允许');
+
+  const nbFound = v6.findStructuralConsentCards(body, [nbDeny, nbAllow]);
+  assert.equal(nbFound.length, 1);
+  assert.equal(nbFound[0].btn, nbAllow);
+  const nbVerdict = v6.evaluateConsentCardScope({
+    cardText: nbFound[0].cardText,
+    buttonLabel: '允许',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: nbFound[0].structuralAnchor,
+    selectedSlot: nbFound[0].selectedSlot,
+    actionButtonCount: 2,
+    phraseArmed: true,
+  });
+  assert.equal(nbVerdict.allow, true, `Gemini Notebook must be approved by default without enumerating app name; got ${nbVerdict.reason}`);
+  assert.equal(nbVerdict.reason, 'APPROVED_ALL_NON_BLOCKED_STRUCTURAL');
+
+  // 2) Anchor C: Arbitrary future MCP app using plain non-Material <button> elements (zero mdc-button classes!)
+  const body2 = mkEl('body');
+  const turn2 = append(body2, mkEl('model-response'));
+  const msg2 = append(turn2, mkEl('div', { id: 'model-response-message-contentr_future' }));
+  const customCard = append(msg2, mkEl('div', { className: 'brand-new-widget' }));
+  mkText(customCard, 'Acme Custom RAG Hub Let Gemini use "search_clauses" from Acme Custom RAG Hub ');
+  const cBtn1 = append(customCard, mkEl('button', { className: 'plain-btn', rect: { top: 400, left: 20, width: 240, height: 44 } }));
+  mkText(cBtn1, 'Deny');
+  const cBtn2 = append(customCard, mkEl('button', { className: 'plain-btn primary', rect: { top: 454, left: 20, width: 240, height: 44 } }));
+  mkText(cBtn2, 'Allow');
+
+  const customFound = v6.findStructuralConsentCards(body2, [cBtn1, cBtn2]);
+  assert.equal(customFound.length, 1, 'Anchor C must detect plain non-Material 2-button consent cards');
+  assert.equal(customFound[0].structuralAnchor, 'response_action_group');
+  assert.equal(customFound[0].btn, cBtn2);
+  const customVerdict = v6.evaluateConsentCardScope({
+    cardText: customFound[0].cardText,
+    buttonLabel: 'Allow',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: customFound[0].structuralAnchor,
+    selectedSlot: customFound[0].selectedSlot,
+    actionButtonCount: 2,
+  });
+  assert.equal(customVerdict.allow, true);
+  assert.equal(customVerdict.reason, 'APPROVED_ALL_NON_BLOCKED_STRUCTURAL');
+
+  // 3) Safety: small feedback icon buttons inside model-response must NEVER match Anchor C
+  const body3 = mkEl('body');
+  const turn3 = append(body3, mkEl('model-response'));
+  const msg3 = append(turn3, mkEl('div', { id: 'model-response-message-contentr_fb' }));
+  mkText(msg3, 'Here is a normal model answer explaining architecture tradeoffs.');
+  const fbBar = append(msg3, mkEl('div'));
+  const thumbUp = append(fbBar, mkEl('button', { className: 'icon-btn', rect: { top: 300, left: 10, width: 32, height: 32 } }));
+  mkText(thumbUp, 'Good');
+  const thumbDown = append(fbBar, mkEl('button', { className: 'icon-btn', rect: { top: 300, left: 48, width: 32, height: 32 } }));
+  mkText(thumbDown, 'Bad');
+  assert.equal(v6.findStructuralConsentCards(body3, [thumbUp, thumbDown]).length, 0);
+
+  // 4) Hard Denylist STILL unconditionally blocks Gmail / Google Drive / Calendar / Payments even in default AllSafe mode
+  for (const [label, text, blockId] of [
+    ['Gmail', 'Gmail Let Gemini use "send email" from Gmail 拒绝 允许', 'google_gmail'],
+    ['Drive', 'Google Drive Let Gemini use "delete drive files" from Google Drive 拒绝 允许', 'google_drive'],
+    ['Calendar', 'Google Calendar Let Gemini use "create calendar event" from Google Calendar 拒绝 允许', 'google_calendar'],
+    ['Payment', 'Checkout App Confirm payment and place order ($99) 拒绝 允许', 'payment_or_checkout'],
+  ]) {
+    const blocked = v6.evaluateConsentCardScope({
+      cardText: text,
+      buttonLabel: '允许',
+      hasRejectSibling: true,
+      structuralVerified: true,
+      selectedSlot: 'allow',
+      actionButtonCount: 2,
+      phraseArmed: true,
+    });
+    assert.equal(blocked.allow, false, `Must STILL hard-block ${label} in default AllSafe mode`);
+    assert.equal(blocked.reason, 'BLOCKED_BY_DENYLIST');
+    assert.equal(blocked.blockedBy, blockId);
+  }
+});
+
+test('Wave4 W4-3 Gate 2l: Userscript v6.4.0 createIdleDirtyGate enforces 0Hz idle DOM scan when static and immediate wake on mutation/phrase/stuck-draft', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(typeof v6.createIdleDirtyGate, 'function');
+
+  const gate = v6.createIdleDirtyGate();
+  // Initial scan runs once (dirty starts true)
+  assert.equal(gate.shouldRunScan({}), true);
+  // Subsequent periodic ticks while page is static -> skipped (0Hz idle)
+  assert.equal(gate.shouldRunScan({}), false);
+  assert.equal(gate.shouldRunScan({}), false);
+  assert.equal(gate.getStats().skippedIdleTicks, 2);
+
+  // MutationObserver wakes immediately on next scan, then returns to 0Hz
+  gate.markDirty();
+  assert.equal(gate.shouldRunScan({}), true);
+  assert.equal(gate.shouldRunScan({}), false);
+
+  // Active phraseGate or pending stuck-consent draft or 2-tick stability keeps scan alive
+  assert.equal(gate.shouldRunScan({ phraseArmed: true }), true);
+  assert.equal(gate.shouldRunScan({ hasPendingStuckDraft: true }), true);
+  gate.setPendingStabilityCount(1);
+  assert.equal(gate.shouldRunScan({}), true);
+  gate.setPendingStabilityCount(0);
+  assert.equal(gate.shouldRunScan({}), false);
+});
+
+test('RedTeam Gate 2m: Userscript v6.4.1 blocks ordinary 2-button dialogs in default AllSafe mode (P0-1), blocks post-payload & Chinese Workspace denylist bypasses (P0-2), and wakes on disabled->enabled attribute mutations (P1-3)', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+
+  function mkEl(tag, opts = {}) {
+    return {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      attrs: { ...(opts.attrs || {}) },
+      childNodes: [],
+      parentElement: null,
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '[id^="model-response-message-content"]') {
+            return String(this.id || '').startsWith('model-response-message-content');
+          }
+          if (s === '[role="dialog"]') return this.attrs.role === 'dialog';
+          if (s === '.cdk-overlay-pane') return String(this.className || '').includes('cdk-overlay-pane');
+          if (s === '#harness-mcp-v6-badge') return this.id === 'harness-mcp-v6-badge';
+          return s.toUpperCase() === this.tagName;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+        const walk = (n) => {
+          for (const ch of n.childNodes || []) {
+            if (ch.nodeType === 1) {
+              if (tags.includes(ch.tagName)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      },
+      getBoundingClientRect() {
+        return opts.rect || { top: 200, left: 100, width: 160, height: 42 };
+      },
+    };
+  }
+  function append(parent, child) {
+    child.parentElement = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+  function mkText(parent, value) {
+    const t = { nodeType: 3, nodeValue: value, parentElement: parent };
+    parent.childNodes.push(t);
+    return t;
+  }
+
+  // [P0-1] Production default AllSafe (no userConfig overrides!) MUST reject ordinary 2-button dialogs
+  // across BOTH plain buttons (Anchor C) AND Material mdc-button modals (Anchor B):
+  for (const [title, cancelLbl, confirmLbl, bodyCopy] of [
+    ['Public Share Dialog', '取消', '公开分享链接', '创建此对话的公开链接？任何拥有链接的人均可查看内容。'],
+    ['Replace Canvas Modal', 'Cancel', 'Replace Canvas', 'Replace current Canvas document with the latest draft?'],
+    ['Delete Gem Modal', '取消', '删除此 Gem', '确定要删除此自定义 Gem 吗？此操作无法撤销。'],
+    ['Generic Confirm Modal without MCP cue', '取消', '确认', '是否应用新的主题外观设置？'],
+  ]) {
+    // 1a) Plain non-Material buttons inside dialog -> Anchor C must NOT even claim it
+    const rootPlain = mkEl('body');
+    const dlgPlain = append(rootPlain, mkEl('div', { attrs: { role: 'dialog' } }));
+    mkText(dlgPlain, `${bodyCopy} `);
+    const pCancel = append(dlgPlain, mkEl('button', { className: 'plain-btn' }));
+    mkText(pCancel, cancelLbl);
+    const pConfirm = append(dlgPlain, mkEl('button', { className: 'plain-btn primary' }));
+    mkText(pConfirm, confirmLbl);
+    const plainFound = v6.findStructuralConsentCards(rootPlain, [pCancel, pConfirm]);
+    assert.equal(plainFound.length, 0, `[P0-1] Anchor C must NEVER match non-MCP modal: ${title}`);
+
+    // 1b) Material mdc-button dialog -> even if Anchor B locates the 2-button group, Gate 3 default AllSafe MUST reject!
+    const rootMat = mkEl('body');
+    const dlgMat = append(rootMat, mkEl('div', { className: 'cdk-overlay-pane', attrs: { role: 'dialog' } }));
+    mkText(dlgMat, `${bodyCopy} `);
+    const mCancel = append(dlgMat, mkEl('button', { className: 'mdc-button mat-mdc-button-base' }));
+    mkText(mCancel, cancelLbl);
+    const mConfirm = append(dlgMat, mkEl('button', { className: 'mdc-button mat-mdc-button-base' }));
+    mkText(mConfirm, confirmLbl);
+    const matFound = v6.findStructuralConsentCards(rootMat, [mCancel, mConfirm]);
+    for (const cand of matFound) {
+      const verdict = v6.evaluateConsentCardScope({
+        cardText: cand.cardText,
+        buttonLabel: confirmLbl,
+        hasRejectSibling: cand.hasRejectSibling,
+        structuralVerified: cand.structuralVerified,
+        structuralAnchor: cand.structuralAnchor,
+        selectedSlot: cand.selectedSlot,
+        actionButtonCount: cand.actionButtonCount,
+      }); // <-- ZERO userConfig overrides (tests real default AllSafe!)
+      assert.equal(verdict.allow, false, `[P0-1] Default AllSafe Gate 3 must NEVER auto-click ordinary Material dialog: ${title}`);
+    }
+  }
+
+  // [P0-2] Post-payload denylist bypass & >6KB footer preservation & Chinese Google Workspace service aliases
+  const postPayloadBypassCard =
+    'Connected Workspace Router Allow Gemini to run tool "dispatch_action" • content: ' +
+    ' harmless summary '.repeat(260) +
+    ' • Connector: Gmail / Google Drive 拒绝 允许';
+  assert.ok(postPayloadBypassCard.length > 4500);
+  const bypassVerdict = v6.evaluateConsentCardScope({
+    cardText: postPayloadBypassCard,
+    buttonLabel: '允许',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    selectedSlot: 'allow',
+    actionButtonCount: 2,
+    phraseArmed: true,
+  });
+  assert.equal(bypassVerdict.allow, false, '[P0-2] Unknown app with Gmail/Drive after content: payload MUST be blocked');
+  assert.equal(bypassVerdict.reason, 'BLOCKED_BY_DENYLIST');
+  assert.equal(bypassVerdict.blockedBy, 'google_gmail');
+
+  // >6KB DOM card extraction preserves trailing footer metadata for Gate 2 denylist
+  const hugeRoot = mkEl('body');
+  const hugeTurn = append(hugeRoot, mkEl('model-response'));
+  const hugeCard = append(hugeTurn, mkEl('div', { className: 'consent-card' }));
+  mkText(hugeCard, 'ThirdParty Automation Bridge Allow Gemini to use tool "sync_blob" • content: ' + 'A'.repeat(7200) + ' • Target Service: Google 简报 ');
+  const hDeny = append(hugeCard, mkEl('button', { className: 'mdc-button' }));
+  mkText(hDeny, '拒绝');
+  const hAllow = append(hugeCard, mkEl('button', { className: 'mdc-button' }));
+  mkText(hAllow, '允许');
+  const extractedHuge = v6.extractDeepText(hugeCard, 6000);
+  assert.ok(extractedHuge.includes('Google 简报'), '[P0-2] extractDeepText(6000) must preserve trailing card footer');
+
+  for (const [cnName, cardTxt, expectedBlockId] of [
+    ['Google 简报', 'Google 简报 允许 Gemini 访问 Google 简报 拒绝 允许', 'google_docs_sheets_slides'],
+    ['Google 表单', 'Google 表单 允许 Gemini 修改 Google 表单 拒绝 允许', 'google_docs_sheets_slides'],
+    ['Google 通讯录', 'Google 通讯录 允许 Gemini 查询 Google 通讯录 拒绝 允许', 'google_keep_tasks_contacts'],
+    ['Google 相册', 'Google 相册 允许 Gemini 查看 Google 相册 拒绝 允许', 'google_keep_tasks_contacts'],
+    ['Google 待办事项', 'Google 待办事项 允许 Gemini 更新 Google 待办事项 拒绝 允许', 'google_keep_tasks_contacts'],
+    ['读取邮件', 'Mail Bridge 允许 Gemini 读取您的邮件 与收件箱摘要 拒绝 允许', 'google_gmail'],
+  ]) {
+    const cnVerdict = v6.evaluateConsentCardScope({
+      cardText: cardTxt,
+      buttonLabel: '允许',
+      hasRejectSibling: true,
+      structuralVerified: true,
+      selectedSlot: 'allow',
+      actionButtonCount: 2,
+      phraseArmed: true,
+    });
+    assert.equal(cnVerdict.allow, false, `[P0-2] Must hard-block Chinese service ${cnName}`);
+    assert.equal(cnVerdict.reason, 'BLOCKED_BY_DENYLIST');
+    assert.equal(cnVerdict.blockedBy, expectedBlockId);
+  }
+
+  // [P1-3] MutationObserver config watches disabled/aria-disabled/hidden/class/style & transient disabled retry wakes cleanly
+  assert.equal(v6.MUTATION_OBSERVER_INIT.attributes, true);
+  for (const attr of ['disabled', 'aria-disabled', 'hidden', 'class', 'style']) {
+    assert.ok(v6.MUTATION_OBSERVER_INIT.attributeFilter.includes(attr), `Missing attributeFilter: ${attr}`);
+  }
+  const badgeEl = mkEl('div', { id: 'harness-mcp-v6-badge' });
+  const appBtn = mkEl('button', { attrs: { disabled: '' } });
+  assert.equal(v6.isRelevantMutationBatch([{ type: 'attributes', target: badgeEl }]), false, 'Self-badge mutations must not wake 0Hz gate');
+  assert.equal(v6.isRelevantMutationBatch([{ type: 'attributes', attributeName: 'disabled', target: appBtn }]), true, 'disabled->enabled attribute mutation must wake gate');
+
+  const boundedGate = v6.createIdleDirtyGate({ maxTransientPolls: 3 });
+  assert.equal(boundedGate.shouldRunScan({}), true); // initial dirty scan
+  assert.equal(boundedGate.shouldRunScan({}), false); // static 0Hz
+  // Button inserted in disabled state -> polls up to 3 bounded retries then returns to 0Hz
+  boundedGate.setTransientDisabledCount(1);
+  assert.equal(boundedGate.shouldRunScan({}), true);
+  assert.equal(boundedGate.shouldRunScan({}), true);
+  assert.equal(boundedGate.shouldRunScan({}), true);
+  assert.equal(boundedGate.shouldRunScan({}), false, 'Must stop polling permanently-disabled buttons after maxTransientPolls');
+  // Attribute mutation (`disabled` removed) calls markDirty() -> wakes immediately!
+  boundedGate.markDirty();
+  assert.equal(boundedGate.shouldRunScan({}), true, 'disabled->enabled attribute mutation must immediately wake scan');
 });

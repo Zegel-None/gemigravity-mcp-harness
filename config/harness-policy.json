@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-21",
+  "monorepoRootName": "gemigravity-mcp-harness",
+  "ports": {
+    "supervisorBridge": 17755,
+    "aiStudioSseGateway": 3006,
+    "geminiStreamableHub": 3008,
+    "oauthReserveSlot1": 17881
+  },
+  "outputCaps": {
+    "leanFsReadLinesMax": 200,
+    "leanFsReadBytesMax": 10240,
+    "astSkeletonBudgetBytes": 1120,
+    "shimGeneralCapBytes": 11520,
+    "shimExecDefaultCapBytes": 4096,
+    "shimExecStructuredCapBytes": 14336,
+    "netSavingsMinBytes": 2048,
+    "netSavingsMinRatio": 0.2,
+    "browserSchemaBudgetMaxChars": 7500,
+    "repoMapLiveMaxBytes": 4096
+  },
+  "sessionRotation": {
+    "contextTokens": {
+      "preDispatch": 140000,
+      "midTaskSoft": 200000,
+      "hardRotate": 350000,
+      "hardLimit": 400000,
+      "geminiCarbonRotate": 140000
+    },
+    "domNodes": {
+      "preDispatch": 25000,
+      "midTaskSoft": 40000,
+      "hardRotate": 45000
+    },
+    "jsHeapMb": {
+      "preDispatch": 850,
+      "midTaskSoft": 1200,
+      "hardRotate": 1500
+    },
+    "turns": {
+      "preDispatch": 28,
+      "managedMax": 30,
+      "buildOomMedium": 60,
+      "buildOomHigh": 85
+    },
+    "idleReclaimSeconds": 1800,
+    "hotReuseHysteresisMultiplier": 1.15
+  },
+  "quotaProfiles": {
+    "defaultProfile": "BATCH_85_15",
+    "geminiSoftBrakeUsed5hPct": 80,
+    "geminiHardBrakeUsed5hPct": 90,
+    "geminiQuotaCacheTtlSec": 300,
+    "geminiPessimistic5hInputBudget": 4500000,
+    "geminiPessimistic5hTurnBudget": 40,
+    "aiStudioResetMinutePt": 10,
+    "aiStudioPreResetDrainMinutes": 240,
+    "poolCMinRemainingPct": 15,
+    "profiles": {
+      "BATCH_85_15": {
+        "id": "BATCH_85_15",
+        "label": "Batch 85/15 Autonomous",
+        "maxUsed5hPct": 85,
+        "minRemaining5hPct": 15,
+        "maxUsedWeeklyPct": 90,
+        "minRemainingWeeklyPct": 10,
+        "softBrakeUsed5hPct": 80,
+        "hardBrakeUsed5hPct": 90
+      },
+      "SOLO_HUMAN_RESERVE": {
+        "id": "SOLO_HUMAN_RESERVE",
+        "label": "Solo Human Reserve (70/30)",
+        "maxUsed5hPct": 70,
+        "minRemaining5hPct": 30,
+        "maxUsedWeeklyPct": 85,
+        "minRemainingWeeklyPct": 15,
+        "heavyDeferUsed5hPct": 60,
+        "hardBrakeUsed5hPct": 75
+      }
+    }
+  },
+  "protectedApps": {
+    "appIds": [
+      "c076e051",
+      "96f9ea4b"
+    ],
+    "fullUuids": [
+      "96f9ea4b-bad0-4d6e-a2f2-aea4fb33118c",
+      "c076e051-877b-48c8-9c8a-8238c1d56266"
+    ],
+    "forbidAutoNewApp": true,
+    "dailyNewAppHardQuota": 10
+  },
+  "pricingAndCache": {
+    "pricingEraSwitchUtc": "2027-01-12T00:00:00Z",
+    "hotCacheTtlSeconds": 270,
+    "longContextThresholdTokens": 200000,
+    "creuWeights": {
+      "pre2027": {
+        "cachedInput": 1,
+        "uncachedInput": 20,
+        "output": 100
+      },
+      "post2027": {
+        "cachedInput": 1,
+        "uncachedInput": 25,
+        "output": 100
+      }
+    }
+  },
+  "timeouts": {
+    "pythonSoftDefaultSec": 45,
+    "pythonSoftSafetyMarginSec": 5,
+    "pythonSoftMaxSec": 540,
+    "shimDefaultTimeoutSec": 55,
+    "hubDefaultTimeoutMs": 60000,
+    "hubDynamicMaxTimeoutMs": 550000,
+    "hubToolsListTimeoutMs": 25000,
+    "gatewayEdge3006TimeoutSec": 90,
+    "gatewayLongPollSafetyMarginSec": 12,
+    "superviseLongPollDefaultSec": 70,
+    "superviseLongPollMaxSec": 75,
+    "superviseLongPollStepSec": 6.0,
+    "maxSliceTimeoutSec": 140,
+    "bridgeRpcDefaultSec": 25,
+    "gasTriggerIntervalMinutes": 30,
+    "gasMinJitterMarginMinutes": 10
+  }
+}

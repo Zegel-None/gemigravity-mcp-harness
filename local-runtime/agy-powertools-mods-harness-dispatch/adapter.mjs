@@ -1,11 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const __ADAPTER_DIR = dirname(fileURLToPath(import.meta.url));
+export const MONOREPO_ROOT = resolve(__ADAPTER_DIR, '..', '..');
 export const ADAPTER_VERSION = '0.1.0';
-export const DEFAULT_DISPATCHER_SCRIPT = 'D:\\Agent-Studio\\gemigravity-mcp-harness\\supervisor\\mcp\\bd_dispatcher.py';
-export const DEFAULT_SANDBOX_REPO = 'D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\e2e-sandbox-repo';
+export const DEFAULT_DISPATCHER_SCRIPT = join(MONOREPO_ROOT, 'supervisor', 'mcp', 'bd_dispatcher.py');
+export const DEFAULT_SANDBOX_REPO = join(MONOREPO_ROOT, '.runtime', 'e2e-sandbox-repo');
 
 const PYTHON_CANDIDATES = [
   { command: 'py', prefixArgs: ['-3.14'], label: 'py -3.14' },

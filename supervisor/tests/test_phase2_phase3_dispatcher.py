@@ -434,27 +434,32 @@ def test_worker_prompt_has_anti_memory_browser_and_stdout_guards(tmp_path):
 
 
 def test_dual_watermark_rotation_and_mid_task_ceiling():
-    assert disp.PRE_DISPATCH_ROTATE_TOKENS == 120_000
-    assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == 4_500
+    assert disp.PRE_DISPATCH_ROTATE_TOKENS == 140_000
+    assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == 25_000
     assert disp.PRE_DISPATCH_ROTATE_TURNS == 28
-    assert disp.MID_TASK_CEILING_TOKENS == 165_000
-    assert disp.MID_TASK_CEILING_DOM_NODES == 6_500
+    assert disp.MID_TASK_CEILING_TOKENS == 200_000
+    assert disp.MID_TASK_CEILING_DOM_NODES == 40_000
 
-    ok, _ = disp.should_rotate_before_dispatch({"contextTokens": 80_000, "domNodes": 2000, "turnCount": 10})
+    # M-24 regression: normal initial Build/Gemini page (5K~12K whole-page DOM nodes) must NOT rotate
+    ok, _ = disp.should_rotate_before_dispatch({"contextTokens": 80_000, "domNodes": 12_000, "turnCount": 10})
     assert ok is False
-    ok_tok, r_tok = disp.should_rotate_before_dispatch({"contextTokens": 120_000})
-    assert ok_tok is True and "tokens=120000" in r_tok
-    ok_dom, r_dom = disp.should_rotate_before_dispatch({"domNodes": 4_500})
-    assert ok_dom is True and "domNodes=4500" in r_dom
+    assert disp.decide_session_routing(
+        disp.SessionState(surface="gemini_web", model="neon", prompt_tokens=18_000, turn_count=6, dom_nodes=12_000, idle_seconds=30.0),
+        relation="same_module",
+    ) == "REUSE_HOT"
+    ok_tok, r_tok = disp.should_rotate_before_dispatch({"contextTokens": 140_000})
+    assert ok_tok is True and "tokens=140000" in r_tok
+    ok_dom, r_dom = disp.should_rotate_before_dispatch({"domNodes": 25_000})
+    assert ok_dom is True and "domNodes=25000" in r_dom
     ok_turn, r_turn = disp.should_rotate_before_dispatch({"turnCount": 28})
     assert ok_turn is True and "turns=28" in r_turn
 
-    c_ok, _ = disp.exceeds_mid_task_ceiling({"contextTokens": 150_000, "domNodes": 5_000})
+    c_ok, _ = disp.exceeds_mid_task_ceiling({"contextTokens": 180_000, "domNodes": 32_000})
     assert c_ok is False
-    c_tok, cr_tok = disp.exceeds_mid_task_ceiling({"contextTokens": 165_000})
-    assert c_tok is True and "tokens=165000" in cr_tok
-    c_dom, cr_dom = disp.exceeds_mid_task_ceiling({"domNodes": 6_500})
-    assert c_dom is True and "domNodes=6500" in cr_dom
+    c_tok, cr_tok = disp.exceeds_mid_task_ceiling({"contextTokens": 200_000})
+    assert c_tok is True and "tokens=200000" in cr_tok
+    c_dom, cr_dom = disp.exceeds_mid_task_ceiling({"domNodes": 40_000})
+    assert c_dom is True and "domNodes=40000" in cr_dom
 
 
 def test_local_env_header_and_scoped_repo_map(tmp_path):
@@ -992,12 +997,12 @@ def test_v05_pessimistic_5h_circuit_and_structured_handoff_agent_managed_only(
     )
     assert r_prot["rotated"] is False and intervene_calls == []
 
-    # Managed worker tab 202 on non-protected app at 85K tokens -> rotates via new_session + returns <4KB handoffPacket!
+    # Managed worker tab 202 on non-protected app at 145K tokens (>= SSOT 140K preDispatch) -> rotates via new_session + returns <4KB handoffPacket!
     r_rot = disp.prepare_managed_tab_for_subtask(
         tab_id=202,
         worker_snap={
             "channelMode": "aistudio_build_app",
-            "contextTokens": 85_000,
+            "contextTokens": 145_000,
             "turnCount": 14,
             "url": "https://aistudio.google.com/apps/11111111-2222-3333-4444-555555555555",
         },

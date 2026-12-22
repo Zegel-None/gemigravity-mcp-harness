@@ -15,10 +15,17 @@ from __future__ import annotations
 import datetime
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+_MCP_DIR = Path(__file__).resolve().parents[1]
+if str(_MCP_DIR) not in sys.path:
+    sys.path.insert(0, str(_MCP_DIR))
+import harness_policy  # noqa: E402
 
 try:
     from .base import _opt_int
@@ -40,12 +47,35 @@ except ImportError:  # pragma: no cover
 PLAN_LIMIT_BACKOFF_SEC = (60, 300, 900, 1800, 3600)
 REJECTED_SIZE_BACKOFF_SEC = (300, 900, 1800, 3600)
 
-GEMINI_USAGE_MAX_AGE_SEC = int((os.environ.get("HARNESS_GEMINI_USAGE_MAX_AGE_SEC") or "300").strip() or "300")
-GEMINI_PESSIMISTIC_5H_INPUT_BUDGET = int((os.environ.get("HARNESS_GEMINI_5H_INPUT_BUDGET") or "4500000").strip() or "4500000")
-GEMINI_PESSIMISTIC_5H_TURN_BUDGET = int((os.environ.get("HARNESS_GEMINI_5H_TURN_BUDGET") or "40").strip() or "40")
-MANAGED_SESSION_MAX_CTX_TOKENS = int((os.environ.get("HARNESS_MANAGED_MAX_CTX_TOKENS") or "80000").strip() or "80000")
-MANAGED_SESSION_MAX_TURNS = int((os.environ.get("HARNESS_MANAGED_MAX_TURNS") or "30").strip() or "30")
-PROTECTED_APP_IDS: tuple[str, ...] = ("c076e051", "96f9ea4b")
+_POLICY = harness_policy.load_harness_policy()
+_QP = _POLICY["quotaProfiles"]
+_ROT = _POLICY["sessionRotation"]
+
+GEMINI_USAGE_MAX_AGE_SEC = int(
+    (os.environ.get("HARNESS_GEMINI_USAGE_MAX_AGE_SEC") or str(_QP["geminiQuotaCacheTtlSec"])).strip()
+    or str(_QP["geminiQuotaCacheTtlSec"])
+)
+GEMINI_PESSIMISTIC_5H_INPUT_BUDGET = int(
+    (os.environ.get("HARNESS_GEMINI_5H_INPUT_BUDGET") or str(_QP["geminiPessimistic5hInputBudget"])).strip()
+    or str(_QP["geminiPessimistic5hInputBudget"])
+)
+GEMINI_PESSIMISTIC_5H_TURN_BUDGET = int(
+    (os.environ.get("HARNESS_GEMINI_5H_TURN_BUDGET") or str(_QP["geminiPessimistic5hTurnBudget"])).strip()
+    or str(_QP["geminiPessimistic5hTurnBudget"])
+)
+MANAGED_SESSION_MAX_CTX_TOKENS = int(
+    (os.environ.get("HARNESS_MANAGED_MAX_CTX_TOKENS") or str(_ROT["contextTokens"]["preDispatch"])).strip()
+    or str(_ROT["contextTokens"]["preDispatch"])
+)
+MANAGED_SESSION_MAX_TURNS = int(
+    (os.environ.get("HARNESS_MANAGED_MAX_TURNS") or str(_ROT["turns"]["managedMax"])).strip()
+    or str(_ROT["turns"]["managedMax"])
+)
+PROTECTED_APP_IDS: tuple[str, ...] = harness_policy.get_protected_app_ids()
+POOL_C_MIN_REMAINING_PCT = float(_QP["poolCMinRemainingPct"])
+BATCH_85_15_PROFILE = harness_policy.get_quota_profile("BATCH_85_15")
+SOLO_HUMAN_RESERVE_PROFILE = harness_policy.get_quota_profile("SOLO_HUMAN_RESERVE")
+normalize_quota_pct_pair = harness_policy.normalize_quota_pct_pair
 
 _QUOTA_LIMIT_RE = re.compile(r"limit:\s*(\d+)", re.I)
 _USAGE_LIMIT_RESET_RE = re.compile(
@@ -536,8 +566,8 @@ def apply_rejected_size(
 
 # --- E-01 / E-02 / E-06: Pacific 00:10 PT (16:10 CST) Reset Countdown, No-Preview URL & 85/15 Router ---
 
-AISTUDIO_RESET_MINUTE_PT = 10
-PRE_RESET_DRAIN_WINDOW_MINUTES = 240
+AISTUDIO_RESET_MINUTE_PT = int(_QP["aiStudioResetMinutePt"])
+PRE_RESET_DRAIN_WINDOW_MINUTES = int(_QP["aiStudioPreResetDrainMinutes"])
 LOCKED_ROUTER_POOLS = frozenset({"antigravity", "pool1-agy", "pool3-credits", "credits"})
 _AISTUDIO_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
@@ -702,9 +732,13 @@ def select_85_15_route(
         eff_build_exhausted = is_exhausted_in_current_aistudio_cycle(build_exhausted_at, now_utc)
 
     build_ok = bool(build_available) and (not eff_build_exhausted) and ("aistudio_build" not in excluded)
-    cli_ok = bool(cli_pi_available) and float(cli_monthly_remaining_pct) > 15.0 and ("cli_pi" not in excluded)
+    cli_ok = bool(cli_pi_available) and float(cli_monthly_remaining_pct) > POOL_C_MIN_REMAINING_PCT and ("cli_pi" not in excluded)
     gemini_downgraded = int(hydrogen_downgrade_streak) >= 2
     solo = (not build_ok) and (not cli_ok) and bool(gemini_available) and ("gemini_web" not in excluded)
+    solo_hard_5h = float(SOLO_HUMAN_RESERVE_PROFILE["hardBrakeUsed5hPct"])
+    solo_heavy_defer_5h = float(SOLO_HUMAN_RESERVE_PROFILE["heavyDeferUsed5hPct"])
+    batch_soft_5h = float(BATCH_85_15_PROFILE["softBrakeUsed5hPct"])
+    weekly_hard = float(BATCH_85_15_PROFILE["maxUsedWeeklyPct"])
 
     if gemini_downgraded and (not build_ok) and (not cli_ok):
         return Route8515Decision(
@@ -719,7 +753,7 @@ def select_85_15_route(
         )
 
     if solo:
-        if float(gemini_5h_pct) >= 75.0 or float(gemini_weekly_pct) >= 90.0:
+        if float(gemini_5h_pct) >= solo_hard_5h or float(gemini_weekly_pct) >= weekly_hard:
             return Route8515Decision(
                 action="pause_quota",
                 pool=None,
@@ -728,9 +762,9 @@ def select_85_15_route(
                 pre_reset_drain_sprint=drain_sprint,
                 minutes_to_build_reset=mins_to_reset,
                 target_weight_split="0/100_solo_ultra",
-                reason=f"SOLO_ULTRA_MODE hard brake: 5h={gemini_5h_pct:.0f}% (>=75%) or weekly={gemini_weekly_pct:.0f}% (>=90%).",
+                reason=f"SOLO_ULTRA_MODE hard brake: 5h={gemini_5h_pct:.0f}% (>={solo_hard_5h:.0f}%) or weekly={gemini_weekly_pct:.0f}% (>={weekly_hard:.0f}%).",
             )
-        if task_type in HEAVY_SOLO_DEFER_TASKS and float(gemini_5h_pct) >= 60.0:
+        if task_type in HEAVY_SOLO_DEFER_TASKS and float(gemini_5h_pct) >= solo_heavy_defer_5h:
             return Route8515Decision(
                 action="defer_until_build_reset",
                 pool=None,
@@ -739,16 +773,16 @@ def select_85_15_route(
                 pre_reset_drain_sprint=drain_sprint,
                 minutes_to_build_reset=mins_to_reset,
                 target_weight_split="0/100_solo_ultra",
-                reason=f"SOLO_ULTRA_MODE defers heavy {task_type} at 5h={gemini_5h_pct:.0f}% (>=60%); {mins_to_reset:.0f}m until 00:10 PT Build reset.",
+                reason=f"SOLO_ULTRA_MODE defers heavy {task_type} at 5h={gemini_5h_pct:.0f}% (>={solo_heavy_defer_5h:.0f}%); {mins_to_reset:.0f}m until 00:10 PT Build reset.",
             )
 
-    gemini_cap = 75.0 if solo else 80.0
+    gemini_cap = solo_hard_5h if solo else batch_soft_5h
     gemini_ok = (
         (not gemini_downgraded)
         and bool(gemini_available)
         and ("gemini_web" not in excluded)
         and float(gemini_5h_pct) < gemini_cap
-        and float(gemini_weekly_pct) < 90.0
+        and float(gemini_weekly_pct) < weekly_hard
     )
 
     def _healthy(p: str) -> bool:

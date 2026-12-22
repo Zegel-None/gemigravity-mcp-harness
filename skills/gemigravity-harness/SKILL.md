@@ -5,8 +5,8 @@ description: >-
   DSH, and Codex. Use when orchestrating Google AI Studio Build (Neon/Carbon),
   Gemini Web/Desktop (Ultra), Golden 4 Tools MCP slots (:17881/:17882), 270s
   cache TTL routing, zero-token Build ZIP sync (sync-build-zip.mjs), Windows
-  allow-minimize Edge workers, or M1-M6 CLIs & Dashboard. NOT for local
-  business-code edits when web pools are available.
+  allow-minimize Edge workers, or M1-M6 CLIs & Dashboard. NEVER let Antigravity
+  auto-takeover Build/Gemini Web coding when a web pool finishes or hits quota.
 ---
 
 # Gemigravity MCP Harness (Cross-Host Playbook)
@@ -21,6 +21,9 @@ Use this skill in **Antigravity**, **DSH (DeepSeek Harness)**, or any MCP host t
   2. **Pool B — Gemini Web Ultra**: local Windows debugging, architecture audits, independent blind Judge review (`Maker != Judge`). Hard brakes: `60%` 5h suspend heavy new-module work; `75%` solo-pool stop; `80%/90%` warning/brake; **`100%` or Helium/Auto downgrade -> instant `0s` `stop` abort**.
   3. **Pool C — Third-Party CLI (`pi`/`opencode`)**: enabled ONLY when monthly remaining quota `> 15%`.
 - **Permanently Locked Pools (NEVER auto-dispatch)**: Antigravity self-use allowance and GCP `$40/$100` credits.
+- **Hard-Stop & No Antigravity Auto-Takeover Rule (NON-NEGOTIABLE)**:
+  1. When **AI Studio Build** finishes its assigned work or hits its quota limit, OR when **Gemini Web** finishes its assigned work or hits its quota limit (and no other authorized web pool is available), **STOP immediately**: record the checkpoint in `HANDOFF.md` / execution ledger and report exact status + reset time to the user.
+  2. **NEVER let Antigravity automatically take over** remaining coding, refactoring, or cleanup tasks from Build or Gemini Web—even mid-wave, with failing tests, or during overnight runs. Antigravity may take over **ONLY when the human user explicitly instructs Antigravity to take over**.
 - **L2 Blacklist (NEVER enable)**: `google-vids`, `notebooklm-mcp`, `mcp-auth-proxy` (rotates refresh token), `coding-tools-mcp` (baseline deadlock), global blind RTK wrapping.
 
 ## 2. Token Economics & 270s TTL Routing (`1 : 20 : 100`)
@@ -46,7 +49,7 @@ Run `supergateway` v4.5.0 (`--outputTransport streamableHttp --stateful`) over f
 
 - **0-Token Watching** (never poll in LLM loops):
   ```powershell
-  py -3.14 "D:\Agent-Studio\antigravity-web-supervisor\mcp\watch_worker.py" --tab-id <TAB_ID> --mode single --poll-sec 8 --max-minutes 15 --auto-rescue
+  py -3.14 "D:\Agent-Studio\gemigravity-mcp-harness\supervisor\mcp\watch_worker.py" --tab-id <TAB_ID> --mode single --poll-sec 8 --max-minutes 15 --auto-rescue
   ```
 - **0-Token Build ZIP Auto-Pull & Gate Verification** (replaces manual export & CUA clicking):
   ```powershell

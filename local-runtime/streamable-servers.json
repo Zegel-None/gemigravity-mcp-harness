@@ -1,5 +1,5 @@
 {
-  "version": "0.5.1",
+  "version": "0.5.2",
   "serviceName": "streamable-3008",
   "description": "Core MCP tool servers bridged behind streamable-mcp-hub.mjs (:3008) with automatic harness-stdio-shim.mjs 8KB/4KB head+tail spill and loop guards. Built-in lean-fs (read_lines, edit_file, write_file) is always mounted first.",
   "servers": [

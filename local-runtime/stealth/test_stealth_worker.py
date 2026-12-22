@@ -70,6 +70,28 @@ def test_is_eligible_worker_window():
     assert not mod.is_eligible_worker_window(
         "Chrome_WidgetWin_1", "GitHub Dashboard", "Gemini"
     )
+    # Multi-keyword default matching both AI Studio Build and Gemini Web while rejecting unrelated tabs
+    multi_kw = mod.DEFAULT_WATCH_KEYWORDS
+    assert mod.is_eligible_worker_window(
+        "Chrome_WidgetWin_1",
+        "Harness Google Workbench | Google AI Studio - 个人 - Microsoft Edge",
+        multi_kw,
+    )
+    assert mod.is_eligible_worker_window(
+        "Chrome_WidgetWin_1",
+        "知识库深度拷问 - Google Gemini - 个人 - Microsoft Edge",
+        multi_kw,
+    )
+    assert not mod.is_eligible_worker_window(
+        "Chrome_WidgetWin_1",
+        "哔哩哔哩_bilibili - Microsoft Edge",
+        multi_kw,
+    )
+    assert not mod.is_eligible_worker_window(
+        "Chrome_WidgetWin_1",
+        "Antigravity - Google AI Studio Workspace",
+        multi_kw,
+    )
 
 
 def test_state_roundtrip_atomic(tmp_path: Path):
@@ -176,6 +198,28 @@ def test_handle_foreground_event():
     assert res_fallback["action"] == "restore"
     assert res_fallback["used_fallback"] is True
     assert res_fallback["target_coords"] == {"x": 120, "y": 120, "width": 1280, "height": 900}
+
+
+def test_left_monitor_dwm_border_overhang_does_not_false_restore():
+    # Real Windows multi-monitor case: virtual_left=-1536, left-snapped window has 7px DWM border at left=-1543
+    state_map = {"windows": {}}
+    rect = {"left": -1543, "top": 277, "width": 1550, "height": 830}
+    res_min = mod.handle_minimize_event(35591864, rect, -1536, state_map, virtual_right=2048)
+    assert res_min["saved_rect"]["left"] == -1543
+    assert res_min["saved_rect"]["top"] == 277
+    assert res_min["target_coords"]["x"] < -1536 - 100
+
+    # Focusing the normal left-snapped window (-1543) must be a noop, NOT yank it to primary monitor
+    res_noop = mod.handle_foreground_event(35591864, -1543, -1536, state_map, virtual_right=2048)
+    assert res_noop["action"] == "noop"
+
+    # Focusing from true stealth off-screen coordinates must restore to exact secondary-monitor rect
+    res_restore = mod.handle_foreground_event(
+        35591864, res_min["target_coords"]["x"], -1536, state_map, virtual_right=2048
+    )
+    assert res_restore["action"] == "restore"
+    assert res_restore["used_fallback"] is False
+    assert res_restore["target_coords"] == {"x": -1543, "y": 277, "width": 1550, "height": 830}
 
 
 def test_cli_watch_minimize_graceful_exit(tmp_path: Path):

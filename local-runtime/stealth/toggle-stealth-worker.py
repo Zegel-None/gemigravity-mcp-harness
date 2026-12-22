@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 DEFAULT_STATE_PATH = Path(__file__).resolve().parent / "stealth-state.json"
+DEFAULT_WATCH_KEYWORDS = "Google Gemini,Google AI Studio"
 DEFAULT_FALLBACK_RECT = (120, 120, 1280, 900)  # (left, top, width, height)
 
 SM_XVIRTUALSCREEN = 76
@@ -186,7 +187,7 @@ def is_eligible_worker_window(
     title: str,
     keyword: str = "Gemini",
 ) -> bool:
-    """Allow only Chrome_WidgetWin_1 matching keyword, hard-rejecting Antigravity IDE."""
+    """Allow only Chrome_WidgetWin_1 matching any comma-separated keyword, hard-rejecting Antigravity IDE."""
     if class_name != "Chrome_WidgetWin_1":
         return False
     if not title or not keyword:
@@ -194,7 +195,10 @@ def is_eligible_worker_window(
     title_lower = title.lower()
     if "antigravity" in title_lower:
         return False
-    return keyword.lower() in title_lower
+    terms = [part.strip().lower() for part in str(keyword).split(",") if part.strip()]
+    if not terms:
+        return False
+    return any(term in title_lower for term in terms)
 
 
 def load_state(state_path: Path = DEFAULT_STATE_PATH) -> dict[str, Any]:
@@ -513,7 +517,14 @@ def handle_minimize_event(
     left, top, width, height = _normalize_rect(rect)
 
     existing = bucket.get(key)
-    if left > -28000 and left >= int(virtual_left) and width > 0 and height > 0:
+    # Allow up to 64px Windows DWM invisible border overhang on left-edge/maximized monitors (e.g. -1543 vs -1536)
+    on_screen_x = (
+        left > -28000
+        and left >= int(virtual_left) - 64
+        and (left + width) > int(virtual_left)
+        and (virtual_right is None or left < int(virtual_right))
+    )
+    if on_screen_x and width > 0 and height > 0:
         saved_rect = {
             "left": left,
             "top": top,
@@ -567,9 +578,13 @@ def handle_foreground_event(
     current_left: int,
     virtual_left: int,
     state_map: dict[str, Any],
+    virtual_right: int | None = None,
 ) -> dict[str, Any]:
     """Pure handler for foreground restore: pull window back from off-screen zone, or noop if already on-screen."""
-    if int(current_left) >= int(virtual_left):
+    # Allow Windows DWM invisible shadow border (-7..-16px) on left/right monitor edges without false-triggering restore
+    offscreen_left = int(current_left) < int(virtual_left) - 100
+    offscreen_right = virtual_right is not None and int(current_left) >= int(virtual_right) + 100
+    if not (offscreen_left or offscreen_right):
         return {
             "action": "noop",
             "hwnd": int(hwnd),
@@ -657,8 +672,14 @@ def run_watch_minimize(
 
     def _apply_foreground(hwnd: int, info: dict[str, Any]) -> None:
         nonlocal restored_handled
-        v_left, _ = _virtual_bounds()
-        plan = handle_foreground_event(hwnd, info["rect"]["left"], v_left, state)
+        v_left, v_right = _virtual_bounds()
+        plan = handle_foreground_event(
+            hwnd,
+            info["rect"]["left"],
+            v_left,
+            state,
+            virtual_right=v_right,
+        )
         if plan["action"] == "restore":
             coords = plan["target_coords"]
             u32.SetWindowPos(
@@ -722,7 +743,7 @@ def run_watch_minimize(
                     wh = w["hwnd"]
                     if w["iconic"]:
                         _apply_minimize(wh, w)
-                    elif w["rect"]["left"] >= v_left and w["rect"]["width"] > 0:
+                    elif w["rect"]["left"] >= v_left - 64 and w["rect"]["width"] > 0:
                         last_known_rects[wh] = w["rect"]
                 next_poll = now + poll_interval
 
@@ -772,7 +793,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     watch_sub = subparsers.add_parser("watch-minimize")
-    watch_sub.add_argument("--keyword", default="Gemini", help="Window title keyword (default: Gemini)")
+    watch_sub.add_argument(
+        "--keyword",
+        default=DEFAULT_WATCH_KEYWORDS,
+        help=f"Comma-separated window title keywords (default: {DEFAULT_WATCH_KEYWORDS})",
+    )
     watch_sub.add_argument("--hwnd", type=int, default=None, help="Optional exact HWND")
     watch_sub.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     watch_sub.add_argument(

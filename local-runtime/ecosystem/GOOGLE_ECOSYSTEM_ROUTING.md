@@ -1,6 +1,6 @@
 # Google AI Ultra 全家桶路由速查手册（Antigravity / Harness 对接版）
 
-> 真源基准：`ecosystem-router.json`（2026-12-20）| 一键体检：`node D:\Agent-Studio\_harness\ecosystem\ecosystem-doctor.mjs`
+> 真源基准：`ecosystem-router.json`（2026-12-20）| 一键体检：`node D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\ecosystem\ecosystem-doctor.mjs`
 
 ## 1. 四池硬护栏与退役黑名单（严禁违背）
 

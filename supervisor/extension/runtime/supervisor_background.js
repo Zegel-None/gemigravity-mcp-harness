@@ -2,22 +2,22 @@
 /* === ATP Native Injection Bridge (127.0.0.1:17755) === */
 (function __initAtpBridge() {
   const ATP_BASE = __ATP_BRIDGE_URL_JSON__;
-  const AI_HOST_RE = /(?:^|\.)(?:gemini\.google\.com|aistudio\.google\.com|chatgpt\.com|chat\.openai\.com|claude\.ai|chat\.deepseek\.com|kimi\.com|kimi\.ai|chat\.qwen\.ai|grok\.com|perplexity\.ai|chat\.mistral\.ai|chat\.z\.ai|openrouter\.ai|t3\.chat)$/i;
+  const AI_HOST_RE = /(?:^|\.)(?:aistudio\.google\.com|gemini\.google\.com)$/i;
+  globalThis.__mcpIsLegacy3006Tab = (tab) => {
+    if (!tab || !tab.id) return false;
+    const u = String(tab.url || "");
+    if (!u) return true;
+    if (/(?:^|\/\/|\.)gemini\.google\.com(?:\/|:|$)/i.test(u)) return false;
+    return /(?:^|\/\/|\.)aistudio\.google\.com(?:\/|:|$)/i.test(u);
+  };
   let sseRunning = false;
   let tabSyncTimer = null;
 
   function siteFromUrl(u) {
     try {
       const h = new URL(u).hostname.toLowerCase();
-      if (h.includes("gemini.google.com")) return "Gemini";
-      if (h.includes("aistudio.google.com")) return "AI Studio";
-      if (h.includes("chatgpt.com") || h.includes("chat.openai.com")) return "ChatGPT";
-      if (h.includes("claude.ai")) return "Claude";
-      if (h.includes("deepseek.com")) return "DeepSeek";
-      if (h.includes("kimi.")) return "Kimi";
-      if (h.includes("qwen.ai")) return "Qwen";
-      if (h.includes("grok.com")) return "Grok";
-      if (h.includes("perplexity.ai")) return "Perplexity";
+      if (h === "gemini.google.com" || h.endsWith(".gemini.google.com")) return "Gemini";
+      if (h === "aistudio.google.com" || h.endsWith(".aistudio.google.com")) return "AI Studio";
       return h;
     } catch { return ""; }
   }

@@ -2089,7 +2089,14 @@ def _classify_health(
             "login_required",
             f"Google login/session re-auth required ({inspect_data.get('url') or 'accounts.google.com'}); stop immediately and notify human user.",
         )
-    if inspect_data.get("mcpConnected") is False:
+    mcp_proxy_required = inspect_data.get("mcpProxyRequired")
+    if mcp_proxy_required is None:
+        mcp_proxy_required = (
+            str(inspect_data.get("channelMode") or "").lower() != "gemini"
+            and str(inspect_data.get("adapterName") or "") != "GeminiSilentDomAdapter"
+            and str(inspect_data.get("mcpStatus") or "") != "not_applicable"
+        )
+    if bool(mcp_proxy_required) and inspect_data.get("mcpConnected") is False:
         return ("mcp_proxy_disconnected", "Extension lost connection to localhost:3006 MCP proxy; check McpSuperAssistantProxy.")
 
     state = str(inspect_data.get("state") or "idle")
@@ -4100,7 +4107,7 @@ _BROWSER_SLIM_TOOL_DESC: dict[str, str] = {
     "web_list_workers": "List bound worker tabs with live status, contextTokens, costTier, contextModel, and protocol network state.",
     "web_dispatch_task": "Dispatch a coding/review task to the bound Build worker. Always pass wait_mode='async' and end your turn immediately.",
     "web_supervise_worker": "Inspect bound Build worker reply/state. Holds up to 85s at 0 tokens if busy; stop polling if status is still_busy.",
-    "web_intervene": "Safe browser worker actions: nudge, rescue, stop, reload, new_session, select_model, start_research, dismiss_alert, get_mode, get_gemini_skills.",
+    "web_intervene": "Control worker tab: rescue, stop, clear/new_chat, select_model, bind, download_zip.",
     "web_subagent": "Manage up to 2 read-only background Gemini subagents (spawn, list, collect with close_after_collect=true, close).",
     "web_governance": "Mission governance (only when contract bound): get_status, claim_done, submit_cr, rebut_alert.",
 }
@@ -4109,7 +4116,10 @@ _BROWSER_SLIM_PROP_DESC: dict[str, str] = {
     "tab_id": "Target bound Chrome/Edge tabId.",
     "prompt": "Task prompt to dispatch.",
     "wait_mode": "Always pass 'async' from browser Director to prevent deadlocks.",
-    "profile": "Execution profile ('auto', 'aistudio_autonomous', 'gemini_iterative').",
+    "profile": "Worker profile/role filter.",
+    "media_paths": "Local image/file paths to attach before submit.",
+    "timeout_sec": "Max wait seconds in sync mode (default 140).",
+    "save_dir": "Target directory for download_zip.",
     "inject_instructions": "'auto' (first turn only), 'always', or 'never'.",
     "append_sentinel": "Append [[SUPERVISOR_DONE]] completion convention.",
     "gemini_tool": "Optional Gemini tool (must match schema enum).",
@@ -4120,7 +4130,7 @@ _BROWSER_SLIM_PROP_DESC: dict[str, str] = {
     "action": "Permitted action.",
     "model": "Model tier: 'neon', 'carbon', 'hydrogen' (or 'auto'/'inherit' for subagent).",
     "message": "Optional message for nudge/rescue.",
-    "role": "Subagent role: 'auditor' (carbon), 'scout'/'researcher' (neon), 'mechanic' (hydrogen).",
+    "role": "Subagent role preset (researcher/reviewer/etc).",
     "close_after_collect": "Close subagent tab after collecting reply (recommended true).",
     "mission_id": "Active missionId.",
     "item_ids": "Plan item IDs for claim_done.",

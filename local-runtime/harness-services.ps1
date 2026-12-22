@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Detached Windows background service manager for Gemigravity MCP Harness.
-  Manages 5 local background daemons (bridge :17755, slot1 :17881, edge :3006, streamable :3008, dashboard :3000)
+  Manages 6 local background daemons (bridge :17755, slot1 :17881, edge :3006, streamable :3008, dashboard :3000, watch-minimize)
   outside any IDE/Agent terminal so they never block chat turns or die on session close.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\harness-services.ps1 start
@@ -11,7 +11,7 @@
 param(
   [ValidateSet('start', 'stop', 'restart', 'status')]
   [string]$Action = 'status',
-  [string[]]$Services = @('bridge17755', 'slot1-17881', 'edge-3006', 'streamable-3008', 'dashboard-3000')
+  [string[]]$Services = @('bridge17755', 'slot1-17881', 'edge-3006', 'streamable-3008', 'dashboard-3000', 'watch-minimize')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +33,10 @@ $NodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $NodeExe) { $NodeExe = 'C:\Program Files\nodejs\node.exe' }
 $PwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
 if (-not $PwshExe) { $PwshExe = 'powershell.exe' }
+$PythonExe = (Get-Command python -ErrorAction SilentlyContinue).Source
+if (-not $PythonExe -and (Test-Path 'C:\Python315\python.exe')) { $PythonExe = 'C:\Python315\python.exe' }
+if (-not $PythonExe) { $PythonExe = 'python.exe' }
+$StealthStateFile = Join-Path $RuntimeDir 'data\stealth-state.json'
 
 $ServiceDefs = [ordered]@{
   'bridge17755' = @{
@@ -70,6 +74,21 @@ $ServiceDefs = [ordered]@{
     FilePath = $NodeExe
     ArgumentList = @((Join-Path $RepoRoot 'node_modules\vite\bin\vite.js'), '--port', '3000', '--host', '127.0.0.1')
     WorkingDirectory = $RepoRoot
+  }
+  'watch-minimize' = @{
+    Port = 0
+    HealthUrl = $null
+    ProcessMatch = 'toggle-stealth-worker\.py.*watch-minimize'
+    FilePath = $PythonExe
+    ArgumentList = @(
+      (Join-Path $HarnessRoot 'stealth\toggle-stealth-worker.py'),
+      'watch-minimize',
+      '--keyword',
+      'Google Gemini,Google AI Studio',
+      '--state-file',
+      $StealthStateFile
+    )
+    WorkingDirectory = $HarnessRoot
   }
 }
 
@@ -134,7 +153,22 @@ function Test-LoopbackUrl([string]$url) {
   }
 }
 
+function Get-MatchingProcessPid([string]$pattern) {
+  if (-not $pattern) { return $null }
+  try {
+    $proc = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+      Where-Object {
+        $_.Name -match 'python' -and $_.CommandLine -and ($_.CommandLine -match $pattern)
+      } | Select-Object -First 1
+    if ($proc) { return [int]$proc.ProcessId }
+  } catch {}
+  return $null
+}
+
 function Test-ServiceHealth($def) {
+  if ($def.ContainsKey('ProcessMatch') -and $def.ProcessMatch) {
+    return ($null -ne (Get-MatchingProcessPid $def.ProcessMatch))
+  }
   if (Test-LoopbackUrl $def.HealthUrl) { return $true }
   if ($def.ContainsKey('FallbackHealthUrl') -and $def.FallbackHealthUrl) {
     return (Test-LoopbackUrl $def.FallbackHealthUrl)
@@ -143,11 +177,19 @@ function Test-ServiceHealth($def) {
 }
 
 function Get-ListeningPid($port) {
+  if (-not $port -or [int]$port -le 0) { return $null }
   try {
     $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($conn) { return [int]$conn.OwningProcess }
   } catch {}
   return $null
+}
+
+function Get-ServicePid($def) {
+  if ($def.ContainsKey('ProcessMatch') -and $def.ProcessMatch) {
+    return (Get-MatchingProcessPid $def.ProcessMatch)
+  }
+  return (Get-ListeningPid $def.Port)
 }
 
 function Stop-OneService($name, $pidMap) {
@@ -156,7 +198,7 @@ function Stop-OneService($name, $pidMap) {
   if ($pidMap.ContainsKey($name) -and $pidMap[$name] -gt 0) {
     [void]$pidsToKill.Add([int]$pidMap[$name])
   }
-  $listenPid = Get-ListeningPid $def.Port
+  $listenPid = Get-ServicePid $def
   if ($listenPid) { [void]$pidsToKill.Add([int]$listenPid) }
 
   foreach ($procId in $pidsToKill) {
@@ -170,7 +212,7 @@ function Stop-OneService($name, $pidMap) {
 function Start-OneService($name, $pidMap) {
   $def = $ServiceDefs[$name]
   if (Test-ServiceHealth $def) {
-    $lp = Get-ListeningPid $def.Port
+    $lp = Get-ServicePid $def
     if ($lp) { $pidMap[$name] = $lp }
     return
   }
@@ -221,14 +263,14 @@ if ($Action -eq 'start' -or $Action -eq 'restart') {
 $rows = foreach ($s in $targets) {
   $def = $ServiceDefs[$s]
   $healthy = Test-ServiceHealth $def
-  $listenPid = Get-ListeningPid $def.Port
+  $listenPid = Get-ServicePid $def
   if ($listenPid) { $pidMap[$s] = $listenPid }
   [PSCustomObject]@{
     Service = $s
-    Port = $def.Port
+    Port = if ($def.Port -gt 0) { $def.Port } else { '-' }
     Healthy = $healthy
     Pid = $listenPid
-    HealthUrl = $def.HealthUrl
+    HealthUrl = if ($def.HealthUrl) { $def.HealthUrl } else { 'win32-hook' }
   }
 }
 Save-PidMap $pidMap

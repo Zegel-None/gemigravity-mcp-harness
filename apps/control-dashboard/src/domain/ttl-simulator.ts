@@ -1,4 +1,8 @@
-import {HOT_CACHE_TTL_SECONDS} from '@harness/shared-contracts';
+import {
+  CREU_WEIGHTS_POST_2027,
+  CREU_WEIGHTS_PRE_2027,
+  HOT_CACHE_TTL_SECONDS,
+} from '@harness/shared-contracts';
 
 export type SimulatorModelPreset = 'carbon' | 'neon' | 'helium' | 'web-ultra';
 export type PricingEra = 'pre_2027_01_12' | 'post_2027_01_12';
@@ -86,8 +90,11 @@ export const MODEL_PRESETS: Record<SimulatorModelPreset, SimulatorPresetDefaults
  *   fresh rotation cost -> strictly `ROTATE`.
  */
 export function simulateTurnEconomics(input: SimulatorInput): TurnEconomicsResult {
-  const uncachedWeight: 20 | 25 = input.pricingEra === 'post_2027_01_12' ? 25 : 20;
-  const outputWeight = 100;
+  const weights =
+    input.pricingEra === 'post_2027_01_12' ? CREU_WEIGHTS_POST_2027 : CREU_WEIGHTS_PRE_2027;
+  const uncachedWeight = weights.uncachedInput as 20 | 25;
+  const cachedWeight = weights.cachedInput;
+  const outputWeight = weights.output;
   const modelCostFactor = MODEL_PRESETS[input.modelPreset].costFactor;
   const turns = Math.max(1, Math.round(input.expectedTurns ?? 4));
   const ttlExpired = input.idleSeconds > HOT_CACHE_TTL_SECONDS;
@@ -97,18 +104,18 @@ export function simulateTurnEconomics(input: SimulatorInput): TurnEconomicsResul
   const t3 = Math.max(0, input.tier3CurrentDeltaTokens);
   const out = Math.max(0, input.expectedOutputTokens);
 
-  const breakEvenHistoryTokens = Math.floor((t1 * (uncachedWeight - 1)) / turns);
+  const breakEvenHistoryTokens = Math.floor((t1 * (uncachedWeight - cachedWeight)) / turns);
 
   // Per-turn amortized cost of rotating to a fresh session (Tier 1 cold once, warm for remaining turns, Tier 2 reset to 0)
   const rawRotateFresh =
-    (t1 * uncachedWeight + (turns - 1) * t1) / turns + t3 * uncachedWeight + out * outputWeight;
+    (t1 * uncachedWeight + (turns - 1) * t1 * cachedWeight) / turns + t3 * uncachedWeight + out * outputWeight;
 
   // Per-turn cost of continuing the existing session:
   // - Warm (<=270s): T1 + T2 hit cache (weight 1), T3 uncached
   // - Expired (>270s): T1 + T2 + T3 all miss cache and pay full uncached weight
   const rawReuseHot = ttlExpired
     ? (t1 + t2 + t3) * uncachedWeight + out * outputWeight
-    : (t1 + t2) * 1 + t3 * uncachedWeight + out * outputWeight;
+    : (t1 + t2) * cachedWeight + t3 * uncachedWeight + out * outputWeight;
 
   const reuseHotCreu = Math.round(rawReuseHot * modelCostFactor);
   const rotateFreshCreu = Math.round(rawRotateFresh * modelCostFactor);

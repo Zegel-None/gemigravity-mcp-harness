@@ -252,14 +252,24 @@ const LP_ANGULAR_TARGET = 'const x=typeof InputEvent<"u"?new InputEvent("input",
 const LP_ANGULAR_REPLACEMENT = 'const x=typeof InputEvent<"u"?new InputEvent("input",{bubbles:!0,composed:!0,inputType:"insertText",data:e}):new Event("input",{bubbles:!0,composed:!0});return r.focus(),r.dispatchEvent(x),r.dispatchEvent(new Event("change",{bubbles:!0,composed:!0})),r.dispatchEvent(new CompositionEvent("compositionend",{bubbles:!0,composed:!0,data:""})),r.dispatchEvent(new KeyboardEvent("keyup",{key:" ",code:"Space",bubbles:!0,composed:!0})),!0}const n=Ns(r),a=n.trim().length>0,s=a?e.startsWith(`\n`)?e:`\n\n${e}`:e,u=a?`${n}${s}`:e;r.focus();let d=!1;try{const h=window.getSelection();if(h){const m=document.createRange();m.selectNodeContents(r),a&&m.collapse(!1),h.removeAllRanges(),h.addRange(m)}typeof document.execCommand=="function"&&(d=document.execCommand("insertText",!1,s))}catch{d=!1}const _normE=Od(e),_normCur=Od(Ns(r)),_okIns=d&&(!_normE||_normCur.includes(_normE.slice(0,Math.min(80,_normE.length))));if(!_okIns){let _pasted=!1;try{if(typeof DataTransfer==="function"&&typeof ClipboardEvent==="function"){const _dt=new DataTransfer();_dt.setData("text/plain",s);const _pe=new ClipboardEvent("paste",{clipboardData:_dt,bubbles:!0,cancelable:!0,composed:!0});r.dispatchEvent(_pe);_pasted=Od(Ns(r)).includes(_normE.slice(0,Math.min(80,_normE.length)));}}catch{}if(!_pasted){r.textContent=u;}const h=typeof InputEvent<"u"?new InputEvent("input",{bubbles:!0,composed:!0,inputType:"insertText",data:s}):new Event("input",{bubbles:!0,composed:!0});r.dispatchEvent(h);r.dispatchEvent(new Event("input",{bubbles:!0,composed:!0}));r.dispatchEvent(new CompositionEvent("compositionend",{bubbles:!0,composed:!0,data:""}));}return r.dispatchEvent(new Event("change",{bubbles:!0,composed:!0})),window.dispatchEvent(new CustomEvent("mcp-main-sync-composer")),!0}';
 replaceExact('Patch 11d (Issue #10 lP Angular composed:true & contenteditable paste/execCommand fix)', LP_ANGULAR_TARGET, LP_ANGULAR_REPLACEMENT);
 
-// Patch 11c: Issue #13 (<1s coalesced auto-submit) & Issue #15 ((turnSessionId, callId) strict idempotent dedup)
+// Patch 11c: Issue #13 (<1s coalesced auto-submit), I-10 (sibling-card completion barrier, 95s cap) & Issue #15 ((turnSessionId, callId) strict idempotent dedup)
 const SCS_FAST_TARGET = 'const s=1e3+(e||0)*1e3;this.pendingSubmitTimer=window.setTimeout(()=>{this.runCoalescedSubmitCheck(r,n)},s)}';
-const SCS_FAST_REPLACEMENT = 'const s=Math.min(650,280+Math.min(Math.max(0,Number(e)||0),1)*250);this.pendingSubmitTimer=window.setTimeout(()=>{window.__mcpTurnDraftAcc=0;this.runCoalescedSubmitCheck(r,n)},s)}';
-replaceExact('Patch 11c-1 (Issue #13 <1s sub-second coalesced auto-submit)', SCS_FAST_TARGET, SCS_FAST_REPLACEMENT);
+const SCS_FAST_REPLACEMENT = 'const _hasUnfinishedSiblings=(_svc)=>{try{if((window.__mcpExecPending||0)>0||(window.__mcpAutoExecScheduled||0)>0)return!0;if(_svc&&_svc.pendingInserts&&_svc.pendingInserts.size>0)return!0;if(typeof document<"u"&&document.querySelector(".function-block.exec-running"))return!0;if(typeof document>"u"||typeof document.querySelectorAll!=="function")return!1;const _root=(typeof document.querySelector==="function"&&document.querySelector("ms-code-assistant-chat, ms-autoscroll-container, chat-window"))||document,_bnds=Array.from(_root.querySelectorAll(".function-result-container, [data-turn-role=\'user\'], user-query, .user-prompt-container")).filter(el=>el&&el.isConnected!==!1),_lastB=_bnds.length>0?_bnds[_bnds.length-1]:null,_blocks=Array.from(_root.querySelectorAll(".function-block")).filter(b=>{if(!b||b.isConnected===!1)return!1;if(!_lastB)return!0;if(b===_lastB)return!1;return typeof _lastB.compareDocumentPosition==="function"?((_lastB.compareDocumentPosition(b)&4)!==0):!0}),_batchIds=_svc&&_svc.submitBatchCardIds?_svc.submitBatchCardIds:null,_batchCalls=new Set(Array.from((_svc&&_svc.submitBatchDetails)||[]).map(d=>String((d&&d.callId)??"")).filter(Boolean)),_now=Date.now();for(const _b of _blocks){const _cl=_b.classList;if(_cl&&_cl.contains("exec-running"))return!0;const _isDone=(_cl&&(_cl.contains("exec-success")||_cl.contains("exec-error")))||(typeof _b.querySelector==="function"&&!!_b.querySelector(".function-result-success, .function-result-error"));if(!_isDone){if((_cl&&_cl.contains("function-loading"))||(typeof _b.querySelector==="function"&&!!_b.querySelector(".execute-button")))return!0}else if(_blocks.length>1){const _bid=typeof _b.getAttribute==="function"?(_b.getAttribute("data-block-id")||""):"",_pan=typeof _b.querySelector==="function"?_b.querySelector(".function-results-panel[data-call-id]"):null,_cid=_pan&&typeof _pan.getAttribute==="function"?(_pan.getAttribute("data-call-id")||""):"",_inBatch=(_bid&&_batchIds&&_batchIds.has(_bid))||(_cid&&_batchCalls.has(_cid));if(!_inBatch){if(!_b.__mcpDoneSeenAt)_b.__mcpDoneSeenAt=_now;if(_now-_b.__mcpDoneSeenAt<4500)return!0}}}return!1}catch{return!1}};if(typeof window<"u")window.__mcpHasUnfinishedTurnSiblings=_hasUnfinishedSiblings;const s=Math.min(650,280+Math.min(Math.max(0,Number(e)||0),1)*250),_fireOrDefer=()=>{if(n!==this.submitBatchGeneration)return;const _waited=this.submitDeferStart>0?Date.now()-this.submitDeferStart:0;if(_waited<95e3&&_hasUnfinishedSiblings(this)){this.pendingSubmitTimer=window.setTimeout(_fireOrDefer,250);return}window.__mcpTurnDraftAcc=0;this.runCoalescedSubmitCheck(r,n)};this.pendingSubmitTimer=window.setTimeout(_fireOrDefer,s)}';
+replaceExact('Patch 11c-1 (Issue #13 <1s coalesced auto-submit + I-10 sibling completion barrier)', SCS_FAST_TARGET, SCS_FAST_REPLACEMENT);
+const DEFER_LIMIT_TARGET = 'isSubmitDeferredTooLong(){return this.submitDeferStart>0&&Date.now()-this.submitDeferStart>6e4}';
+const DEFER_LIMIT_REPLACEMENT = 'isSubmitDeferredTooLong(){return this.submitDeferStart>0&&Date.now()-this.submitDeferStart>95e3}';
+replaceExact('Patch 11c-1b (I-10 95s coalesced sibling deferral safety cap)', DEFER_LIMIT_TARGET, DEFER_LIMIT_REPLACEMENT);
 
 const DEDUP_TARGET = 'if(this.trackedContexts.add(e),ce.debug("[AutomationService] Tool execution complete event received:",e),!this.claimInvocationDelivery(e.invocationId))return;';
 const DEDUP_REPLACEMENT = 'const _dedupKey=e.invocationId||((e.turnSessionId!==void 0?e.turnSessionId:un())+"::"+(e.callId||""));if(this.trackedContexts.add(e),ce.debug("[AutomationService] Tool execution complete event received:",e),(_dedupKey&&e.callId||e.invocationId)&&!this.claimInvocationDelivery(_dedupKey))return;';
 replaceExact('Patch 11c-2 (Issue #15 strict (turnSessionId, callId) idempotent dedup)', DEDUP_TARGET, DEDUP_REPLACEMENT);
+
+// Patch 11e: Fix AI Studio Build chip host anchor aP() so #mcp-input-chips-host ALWAYS mounts on the bottom composer box
+// instead of falling back to ms-code-assistant-chat OR its inner chat-panel wrapper (which prepends chips above ✦ Gemini header).
+// Guards against both DOM chat-turn markers (.bubble, .function-block, ms-chat-turn, etc.) AND viewport geometry (top > 180px above input or height > 52% vh).
+const AP_CHIP_ANCHOR_TARGET = 'aP=()=>{const o=xa();if(!o)return null;const r=o.closest(Mc),e=o.closest(".input-container"),n=r?Th(r):null,a=e&&(!n||e.contains(n))?e:r??e??o.closest(".prompt-input-wrapper")??o.parentElement;return a?{input:o,container:a,submitButtonSelector:oP,ctrlEnterOnly:!0}:null}';
+const AP_CHIP_ANCHOR_REPLACEMENT = 'aP=()=>{const o=xa();if(!o)return null;const r=o.closest(Mc),e=o.closest(".input-container"),n=r?Th(r):null,_ir=(()=>{try{return typeof o.getBoundingClientRect==="function"?o.getBoundingClientRect():null}catch{return null}})(),_vh=(typeof window<"u"&&Number(window.innerHeight)>0)?window.innerHeight:900,_isPanel=el=>{if(!el||el===document.body||el===document.documentElement||el.tagName==="MS-CODE-ASSISTANT-CHAT"||el.tagName==="MAIN")return !0;if(typeof el.querySelector==="function"&&!!el.querySelector(".bubble, .function-block, .function-result-container, [data-turn-role], ms-chat-turn, ms-code-assistant-message, ms-autoscroll-container, .chat-turns-container, .chat-history, .conversation-container, [role=\'log\'], header, mat-toolbar, [role=\'banner\'], .chat-header, [class*=\'chat-header\'], .panel-header, [class*=\'panel-header\'], nav"))return !0;try{if(_ir&&_ir.height>0&&typeof el.getBoundingClientRect==="function"){const er=el.getBoundingClientRect();if(er&&er.height>0){const _ch=typeof el.querySelector==="function"?el.querySelector("#mcp-input-chips-host, #mcp-input-chips-overlay"):null,_chr=(_ch&&typeof _ch.getBoundingClientRect==="function")?_ch.getBoundingClientRect():null,_chH=(_chr&&_chr.height>0)?_chr.height:0,_effH=Math.max(0,er.height-_chH),_effGap=Math.max(0,(_ir.top-er.top)-_chH);if(_effH>Math.max(460,_vh*0.54)||(_effGap>180&&er.top<=Math.min(180,_vh*0.25))||_effGap>320)return !0}}}catch{}return !1},_isRowFlex=el=>{try{const cs=typeof window<"u"&&window.getComputedStyle?window.getComputedStyle(el):null;return !!(cs&&cs.display&&cs.display.includes("flex")&&cs.flexDirection==="row"&&cs.flexWrap==="nowrap")}catch{return !1}},_findLca=t=>{if(!t)return null;let p=o.parentElement;for(let i=0;p&&i<12;i++,p=p.parentElement){if(_isPanel(p))break;if(p.contains(t)){if(_isRowFlex(p)&&p.parentElement&&!_isPanel(p.parentElement))return {el:p.parentElement,depth:i+1};return {el:p,depth:i}}}return null},_cands=[];if(n)_cands.push(n);if(r&&typeof r.querySelectorAll==="function"){for(const el of Array.from(r.querySelectorAll("#mcp-button-wrapper, .actions-container, .buttons-row, button.stop-button, button.stop-generating"))){if(el&&el.isConnected&&!el.closest(".function-block, .mcp-sidebar"))_cands.push(el)}}let _target=null,_lca=null,_bestDepth=999;for(const _t of _cands){const _hit=_findLca(_t);if(_hit&&_hit.depth<_bestDepth){_bestDepth=_hit.depth;_target=_t;_lca=_hit.el}}let a=null;if(e&&!_isPanel(e)&&(!_target||e.contains(_target)))a=e;if(!a&&_lca)a=_lca;if(!a){const _c=o.closest(".prompt-box-container, .prompt-input-wrapper, .chat-input-container, ms-prompt-box, .input-container, ms-applet-generator-form, form, footer");if(_c&&!_isPanel(_c))a=_c}if(!a&&r&&!_isPanel(r))a=r;if(!a)a=e&&!_isPanel(e)?e:(o.parentElement&&!_isPanel(o.parentElement)?o.parentElement:null);return a?{input:o,container:a,submitButtonSelector:oP,ctrlEnterOnly:!0}:null}';
+replaceExact('Patch 11e (Fix aP() composer-scoped chip anchor — never prepend to ms-code-assistant-chat)', AP_CHIP_ANCHOR_TARGET, AP_CHIP_ANCHOR_REPLACEMENT);
 
 fs.writeFileSync(EXT_BUNDLE, code, 'utf8');
 execFileSync(process.execPath, ['--check', EXT_BUNDLE], { stdio: 'inherit' });
@@ -297,65 +307,171 @@ if (bgCode) {
   const ATP_BG_BRIDGE = readRuntimeJs('supervisor_background.js').replace('__ATP_BRIDGE_URL_JSON__', JSON.stringify(BRIDGE_URL));
   bgCode = bgCode.slice(0, bgIdx) + ATP_BG_BRIDGE + '\n' + bgCode.slice(bgIdx);
   // Patch 10b: Stop 15s steady-state Nt(true) broadcast storm on unchanged connected state (RT3 fix)
+  // + Wave 2 (Issue #24): Skip broadcasting :3006 MCP connection/tools/heartbeat events to Gemini tabs
   const BG_STORM_TARGET = 'else e === t && Nt(t);';
   const bgStormIdx = bgCode.indexOf(BG_STORM_TARGET);
   if (bgStormIdx !== -1 && bgCode.indexOf(BG_STORM_TARGET, bgStormIdx + BG_STORM_TARGET.length) === -1) {
     bgCode = bgCode.slice(0, bgStormIdx) + 'else if (e === t && !t) Nt(t);' + bgCode.slice(bgStormIdx + BG_STORM_TARGET.length);
-    console.log(`Applied Patch 10b (Dampen background 15s steady-state connected broadcast) @ ${bgStormIdx}`);
+    console.log('Applied Patch 10b (Dampen background 15s steady-state connected broadcast) @ ' + bgStormIdx);
+  }
+  bgCode = bgCode.replaceAll(
+    's.id && chrome.tabs.sendMessage(s.id, n)',
+    'globalThis.__mcpIsLegacy3006Tab(s) && chrome.tabs.sendMessage(s.id, n)'
+  );
+  bgCode = bgCode.replace(
+    'f.id && chrome.tabs.sendMessage(f.id, {\n                type: "mcp:heartbeat-response"',
+    'globalThis.__mcpIsLegacy3006Tab(f) && chrome.tabs.sendMessage(f.id, {\n                type: "mcp:heartbeat-response"'
+  );
+  bgCode = bgCode.replace(
+    'n.id && chrome.tabs.sendMessage(n.id, t)',
+    'globalThis.__mcpIsLegacy3006Tab(n) && chrome.tabs.sendMessage(n.id, t)'
+  );
+  if (!bgCode.includes('globalThis.__mcpIsLegacy3006Tab(s)')) {
+    throw new Error('[Patch 10b-W2] Failed to guard background :3006 status broadcast against Gemini tabs');
   }
   fs.writeFileSync(BG_BUNDLE, bgCode, 'utf8');
   execFileSync(process.execPath, ['--check', BG_BUNDLE], { stdio: 'inherit' });
-  console.log('Applied Patch 7b (ATP loopback SSE bridge) & syntax-checked:', BG_BUNDLE);
+  console.log('Applied Patch 7b + 10b-W2 (ATP loopback SSE bridge + Gemini :3006 isolation) & syntax-checked:', BG_BUNDLE);
 }
 
 // =========================================================================
-// Patch 9: MAIN-world read-only XHR/fetch token tap for AI Studio Build
-// Captures exact server-side token usage from LoadCodeAssistantInteractionHistory
-// and StreamRunAgentTask without making extra API calls or consuming quota.
+// Patch 9 + Patch 12 (Wave 2 / Issue #24):
+// 1) MAIN-world read-only XHR/fetch token tap (token_tap_main.js)
+// 2) Standalone Gemini Zero-UI / Zero-instructions / Zero-:3006 silent bridge (gemini_silent_bridge.js)
+// 3) Manifest 3-way site isolation (lock index.iife.js strictly to aistudio.google.com)
 // =========================================================================
 {
   const extRootDir = path.dirname(path.dirname(EXT_BUNDLE));
   const tapPath = path.join(extRootDir, 'content', 'token_tap_main.js');
+  const geminiSilentPath = path.join(extRootDir, 'content', 'gemini_silent_bridge.js');
   const manifestPath = path.join(extRootDir, 'manifest.json');
+  const manifestBackup = path.join(BACKUP_DIR, 'manifest.json.v0.3.0.bak');
 
   const TOKEN_TAP_MAIN_JS = readRuntimeJs('token_tap_main.js');
-
   fs.writeFileSync(tapPath, TOKEN_TAP_MAIN_JS, 'utf8');
   execFileSync(process.execPath, ['--check', tapPath], { stdio: 'inherit' });
   console.log('Wrote & syntax-checked Patch 9 MAIN-world NetworkStreamTap + token tap:', tapPath);
 
+  const GEMINI_SILENT_ADAPTER_JS = readRuntimeJs('gemini_silent_adapter.js');
+  const GEMINI_SILENT_BRIDGE_JS = [
+    '/* Gemigravity Wave 2 (Issue #24) - Gemini Silent :17755 Bridge (Zero UI / Zero legacy prompt / Zero :3006) */',
+    '(() => {',
+    '  "use strict";',
+    '  if (typeof window < "u" && window) {',
+    '    if (window.__mcpGeminiSilentBridgeLoaded) return;',
+    '    window.__mcpGeminiSilentBridgeLoaded = true;',
+    '    window.__mcpSilentBridgeOnly = true;',
+    '  }',
+    GEMINI_SILENT_ADAPTER_JS,
+    SUPERVISOR_HELPER,
+    '  if (typeof chrome < "u" && chrome && chrome.runtime && chrome.runtime.onMessage) {',
+    '    chrome.runtime.onMessage.addListener((o, _sender, e) => {',
+    '      if (!o || typeof o !== "object") return false;',
+    '      if (o.type === "supervisor:cmd") {',
+    '        const act = o.action === "extract" ? "read_full_reply" : o.action;',
+    '        __mcpSupervisorHandleCmd(act, o.payload).then(',
+    '          (_res) => e(_res),',
+    '          (_err) => e({ ok: false, error: _err instanceof Error ? _err.message : String(_err) })',
+    '        );',
+    '        return true;',
+    '      }',
+    '      if (o.type === "atp:inject") {',
+    '        (async () => {',
+    '          try {',
+    '            const _pl = o.payload || {};',
+    '            const _p = typeof window < "u" && window ? window.__mcpSilentAdapter : null;',
+    '            if (!_p || typeof _p.insertText !== "function") {',
+    '              e({ ok: false, error: "no_active_adapter" });',
+    '              return;',
+    '            }',
+    '            const _snap = typeof _p.captureComposerSnapshot === "function" ? _p.captureComposerSnapshot() : { draft: "" };',
+    '            if (_snap && String(_snap.draft || "").trim().length > 0 && !_pl.forceOverwriteDraft) {',
+    '              e({ ok: false, error: "composer_has_user_draft", site: _p.name || "Gemini", inserted: false, attachedCount: 0, submitted: false });',
+    '              return;',
+    '            }',
+    '            const _txt = String(_pl.text || "");',
+    '            const _ins = (await _p.insertText(_txt, { forceOverwriteDraft: !!_pl.forceOverwriteDraft })) !== false;',
+    '            let _att = 0;',
+    '            if (Array.isArray(_pl.images) && _pl.images.length > 0 && typeof _p.attachMediaFiles === "function") {',
+    '              const _files = [];',
+    '              for (const _im of _pl.images) {',
+    '                if (!_im || !_im.dataBase64) continue;',
+    '                try {',
+    '                  const _bin = atob(String(_im.dataBase64).replace(/\\s+/g, ""));',
+    '                  const _b = new Uint8Array(_bin.length);',
+    '                  for (let _k = 0; _k < _bin.length; _k++) _b[_k] = _bin.charCodeAt(_k);',
+    '                  _files.push(new File([_b], _im.fileName || "atp_pick.png", { type: _im.mimeType || "image/png", lastModified: Date.now() }));',
+    '                } catch {}',
+    '              }',
+    '              if (_files.length > 0 && (await _p.attachMediaFiles(_files))) _att = _files.length;',
+    '            }',
+    '            let _sub = false;',
+    '            if (_pl.autoSubmit && _ins && typeof _p.submitForm === "function") {',
+    '              await new Promise((_r) => setTimeout(_r, 180));',
+    '              try { _sub = (await _p.submitForm({ submissionKind: "user", canProceed: () => true })) !== false; } catch {}',
+    '            }',
+    '            e({ ok: !!_ins, site: _p.name || "Gemini", inserted: !!_ins, attachedCount: _att, submitted: _sub });',
+    '          } catch (_err) {',
+    '            e({ ok: false, error: _err instanceof Error ? _err.message : String(_err) });',
+    '          }',
+    '        })();',
+    '        return true;',
+    '      }',
+    '      return false;',
+    '    });',
+    '  }',
+    '})();',
+    '',
+  ].join('\n');
+  fs.writeFileSync(geminiSilentPath, GEMINI_SILENT_BRIDGE_JS, 'utf8');
+  execFileSync(process.execPath, ['--check', geminiSilentPath], { stdio: 'inherit' });
+  console.log('Wrote & syntax-checked Patch 12 Gemini silent bridge:', geminiSilentPath);
+
   if (fs.existsSync(manifestPath)) {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
-    if (Array.isArray(manifest.content_scripts)) {
-      const existingTap = manifest.content_scripts.find(
-        (cs) => Array.isArray(cs.js) && cs.js.includes('content/token_tap_main.js')
-      );
-      if (!existingTap) {
-        manifest.content_scripts.push({
-          matches: ['*://*.aistudio.google.com/*', '*://*.gemini.google.com/*', '*://gemini.google.com/*'],
-          js: ['content/token_tap_main.js'],
-          run_at: 'document_start',
-          world: 'MAIN',
-        });
-        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-        console.log('Patched manifest.json with MAIN-world NetworkStreamTap:', manifestPath);
-      } else {
-        let changed = false;
-        if (Array.isArray(existingTap.matches)) {
-          for (const pat of ['*://*.gemini.google.com/*', '*://gemini.google.com/*']) {
-            if (!existingTap.matches.includes(pat)) {
-              existingTap.matches.push(pat);
-              changed = true;
-            }
-          }
-        }
-        if (changed) {
-          fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-          console.log('Updated manifest.json NetworkStreamTap matches with gemini.google.com:', manifestPath);
-        } else {
-          console.log('manifest.json already contains content/token_tap_main.js for AI Studio + Gemini');
-        }
-      }
+    const rawManifestText = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
+    if (!fs.existsSync(manifestBackup)) {
+      fs.writeFileSync(manifestBackup, rawManifestText, 'utf8');
     }
+    const manifest = JSON.parse(rawManifestText);
+    manifest.host_permissions = [
+      '*://*.aistudio.google.com/*',
+      '*://aistudio.google.com/*',
+      '*://*.gemini.google.com/*',
+      '*://gemini.google.com/*',
+      'http://127.0.0.1:17755/*',
+      'http://127.0.0.1:3006/*',
+    ];
+    delete manifest.optional_host_permissions;
+    manifest.content_scripts = [
+      {
+        matches: ['*://*.aistudio.google.com/*', '*://aistudio.google.com/*'],
+        js: ['content/index.iife.js'],
+        run_at: 'document_idle',
+      },
+      {
+        matches: ['*://*.gemini.google.com/*', '*://gemini.google.com/*'],
+        js: ['content/gemini_silent_bridge.js'],
+        run_at: 'document_idle',
+      },
+      {
+        matches: [
+          '*://*.aistudio.google.com/*',
+          '*://aistudio.google.com/*',
+          '*://*.gemini.google.com/*',
+          '*://gemini.google.com/*',
+        ],
+        js: ['content/token_tap_main.js'],
+        run_at: 'document_start',
+        world: 'MAIN',
+      },
+    ];
+    if (Array.isArray(manifest.web_accessible_resources)) {
+      manifest.web_accessible_resources = manifest.web_accessible_resources.map((entry) => ({
+        ...entry,
+        matches: ['*://*.aistudio.google.com/*', '*://aistudio.google.com/*'],
+      }));
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    console.log('Rewrote manifest.json with Wave 2 3-way physical site isolation:', manifestPath);
   }
 }

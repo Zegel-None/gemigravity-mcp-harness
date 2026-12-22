@@ -7,6 +7,9 @@
     ".git/**",
     ".srclight/**",
     ".codegraph/**",
-    ".venv/**"
+    ".venv/**",
+    ".runtime/**",
+    "logs/**",
+    "**/__pycache__/**"
   ]
 }

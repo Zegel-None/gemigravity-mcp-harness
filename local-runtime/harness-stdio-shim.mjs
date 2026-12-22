@@ -7,8 +7,9 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const V05_DEFAULT_GENERAL_CAP_BYTES = 8192;
-const V05_DEFAULT_EXEC_CAP_BYTES = 4096;
+export const V05_DEFAULT_GENERAL_CAP_BYTES = 11520;
+export const V05_DEFAULT_EXEC_CAP_BYTES = 4096;
+export const V05_STRUCTURED_EXEC_CAP_BYTES = 14336;
 
 const EXEC_TOOLS = new Set(['ctx_execute', 'run_shell', 'run_script', 'run_process']);
 const WRITE_MUTATION_TOOLS = new Set(['edit_file', 'write_file', 'edit_project_files']);
@@ -215,21 +216,36 @@ let cachedToolsListAt = 0;
 let pingCounter = 0;
 
 const SHELL_NUL_RE = /(^|[;&|\s])(&|\d*)>\s*nul(?=$|[;&|\s'"])/gi;
-const PY_SOFT_TIMEOUT_PRELUDE = [
-  'import os as _h_os, sys as _h_sys, threading as _h_threading',
-  'def _harness_soft_timeout():',
-  '    try:',
-  '        _h_sys.stdout.flush()',
-  '        _h_sys.stderr.write("\\n[HARNESS_SOFT_TIMEOUT] Python execution exceeded soft timeout; partial stdout preserved.\\n")',
-  '        _h_sys.stderr.flush()',
-  '    except Exception:',
-  '        pass',
-  '    _h_os._exit(124)',
-  '_h_t = _h_threading.Timer(float(_h_os.environ.get("HARNESS_PYTHON_SOFT_TIMEOUT_SEC", "45")), _harness_soft_timeout)',
-  '_h_t.daemon = True',
-  '_h_t.start()',
-  '',
-].join('\n');
+
+export function computePythonSoftTimeoutSec(rawArgs) {
+  if (!rawArgs || typeof rawArgs !== 'object') return null;
+  const raw = rawArgs.timeoutMs;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const ms = Number(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return Math.min(540, Math.max(5, Math.floor(ms / 1000) - 5));
+}
+
+function buildPySoftTimeoutPrelude(softTimeoutSec = null) {
+  const timerExpr = softTimeoutSec !== null
+    ? `float(${softTimeoutSec})`
+    : 'float(_h_os.environ.get("HARNESS_PYTHON_SOFT_TIMEOUT_SEC", "45"))';
+  return [
+    'import os as _h_os, sys as _h_sys, threading as _h_threading',
+    'def _harness_soft_timeout():',
+    '    try:',
+    '        _h_sys.stdout.flush()',
+    '        _h_sys.stderr.write("\\n[HARNESS_SOFT_TIMEOUT] Python execution exceeded soft timeout; partial stdout preserved.\\n")',
+    '        _h_sys.stderr.flush()',
+    '    except Exception:',
+    '        pass',
+    '    _h_os._exit(124)',
+    `_h_t = _h_threading.Timer(${timerExpr}, _harness_soft_timeout)`,
+    '_h_t.daemon = True',
+    '_h_t.start()',
+    '',
+  ].join('\n');
+}
 
 function sanitizeToolCallParams(tool, params) {
   if (tool !== 'ctx_execute' || !params || typeof params !== 'object') return false;
@@ -244,7 +260,8 @@ function sanitizeToolCallParams(tool, params) {
       changed = true;
     }
   } else if (lang === 'python' && !args.code.includes('_harness_soft_timeout')) {
-    args.code = PY_SOFT_TIMEOUT_PRELUDE + args.code;
+    const softTimeoutSec = computePythonSoftTimeoutSec(args);
+    args.code = buildPySoftTimeoutPrelude(softTimeoutSec) + args.code;
     changed = true;
   }
   return changed;
@@ -407,6 +424,125 @@ function isExecutionOutcomeError(msg) {
   return false;
 }
 
+const ANSI_ESCAPE_GLOBAL_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const STACK_FRAME_LINE_RE = /^\s*(?:Traceback \(most recent call last\):|File "[^"]+", line \d+|at\s+[^\s()]+\s*\(|at\s+[A-Za-z0-9_./\\:-]+:\d+)/;
+const STRUCTURED_LINE_RE = /^(?:\s*#{1,6}\s+\S|\s*\|.+\|\s*$|\s*(?:\d+[.)]|[-*])\s+\S|\s*(?:L?\d+(?:-\d+)?|\S+\.[A-Za-z0-9]{1,8}:\d+):\s|\s*["']?[A-Za-z0-9_./-]+["']?\s*[:=]\s+\S)/;
+
+export function classifyExecOutput(fullText, preSplitLines = null) {
+  const raw = typeof fullText === 'string' ? fullText : '';
+  const origBytes = Buffer.byteLength(raw, 'utf8');
+  const crlfStripped = raw.replace(/\r\n/g, '\n');
+  let bareCrCount = 0;
+  for (let i = 0; i < crlfStripped.length; i++) {
+    if (crlfStripped.charCodeAt(i) === 13) bareCrCount++;
+  }
+  const lines = Array.isArray(preSplitLines)
+    ? preSplitLines
+    : (crlfStripped.length === 0 ? [''] : crlfStripped.split('\n'));
+  const totalLines = lines.length;
+
+  if (totalLines > 140) {
+    return { tier: 'noise', reason: 'TOO_MANY_LINES', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines };
+  }
+  if (totalLines > 0 && bareCrCount / totalLines > 0.05) {
+    return { tier: 'noise', reason: 'PROGRESS_CR_NOISE', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines };
+  }
+  const ansiMatches = raw.match(ANSI_ESCAPE_GLOBAL_RE);
+  if (ansiMatches && ansiMatches.length > 10) {
+    return { tier: 'noise', reason: 'ANSI_CONTROL_NOISE', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines };
+  }
+
+  let maxLineBytes = 0;
+  let consecutiveStackLines = 0;
+  let maxConsecutiveStackLines = 0;
+  let inPyFileFrame = false;
+  let comparablePairs = 0;
+  let repeatedPrefixPairs = 0;
+  let prevPrefix = null;
+  let structuredLineHits = 0;
+
+  for (let i = 0; i < totalLines; i++) {
+    const ln = lines[i];
+    const b = Buffer.byteLength(ln, 'utf8');
+    if (b > maxLineBytes) maxLineBytes = b;
+    if (maxLineBytes > 320) {
+      return { tier: 'noise', reason: 'MAX_LINE_BYTES_EXCEEDED', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines };
+    }
+
+    if (STACK_FRAME_LINE_RE.test(ln)) {
+      consecutiveStackLines += 1;
+      inPyFileFrame = /^\s*File "[^"]+", line \d+/.test(ln);
+      if (consecutiveStackLines > maxConsecutiveStackLines) {
+        maxConsecutiveStackLines = consecutiveStackLines;
+      }
+    } else if (inPyFileFrame && /^\s{4,}\S/.test(ln)) {
+      consecutiveStackLines += 1;
+      inPyFileFrame = false;
+      if (consecutiveStackLines > maxConsecutiveStackLines) {
+        maxConsecutiveStackLines = consecutiveStackLines;
+      }
+    } else if (!(consecutiveStackLines > 0 && /^\s*\^+\s*$/.test(ln))) {
+      consecutiveStackLines = 0;
+      inPyFileFrame = false;
+    }
+
+    const trimmedStart = ln.trimStart();
+    if (trimmedStart.length > 0) {
+      const collapsedPrefix = trimmedStart.replace(/[ \t]+/g, ' ').slice(0, 16);
+      if (prevPrefix !== null && collapsedPrefix.length >= 8) {
+        comparablePairs += 1;
+        if (collapsedPrefix === prevPrefix) repeatedPrefixPairs += 1;
+      }
+      prevPrefix = collapsedPrefix.length >= 8 ? collapsedPrefix : null;
+
+      if (STRUCTURED_LINE_RE.test(ln)) {
+        structuredLineHits += 1;
+      }
+    }
+  }
+
+  if (maxConsecutiveStackLines >= 8) {
+    return { tier: 'noise', reason: 'STACK_TRACE_FLOOD', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines };
+  }
+  const prefixRepeatRatio = comparablePairs >= 6 ? repeatedPrefixPairs / comparablePairs : 0;
+  if (prefixRepeatRatio >= 0.45) {
+    return { tier: 'noise', reason: 'LOG_PREFIX_REPEAT', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines, prefixRepeatRatio };
+  }
+
+  const avgBytesPerLine = origBytes / Math.max(1, totalLines);
+  const trimmedFull = crlfStripped.trim();
+  let isFormattedJson = false;
+  if (
+    totalLines >= 3 &&
+    ((trimmedFull.startsWith('{') && trimmedFull.endsWith('}')) ||
+      (trimmedFull.startsWith('[') && trimmedFull.endsWith(']')))
+  ) {
+    try {
+      JSON.parse(trimmedFull);
+      isFormattedJson = true;
+    } catch {
+      isFormattedJson = false;
+    }
+  }
+
+  if (
+    avgBytesPerLine >= 12 &&
+    avgBytesPerLine <= 160 &&
+    (structuredLineHits >= 3 || isFormattedJson)
+  ) {
+    return {
+      tier: 'structured',
+      reason: isFormattedJson ? 'FORMATTED_JSON_SUMMARY' : 'STRUCTURED_DENSE_SUMMARY',
+      effectiveCap: V05_STRUCTURED_EXEC_CAP_BYTES,
+      totalLines,
+      avgBytesPerLine,
+      prefixRepeatRatio,
+    };
+  }
+
+  return { tier: 'noise', reason: 'UNSTRUCTURED_OUTPUT', effectiveCap: V05_DEFAULT_EXEC_CAP_BYTES, totalLines };
+}
+
 function getLimitBytesForTool(toolName) {
   if (EXEC_TOOLS.has(toolName)) {
     if (opts.cliExecMaxOutputBytes !== null) return opts.cliExecMaxOutputBytes;
@@ -417,20 +553,33 @@ function getLimitBytesForTool(toolName) {
   return opts.maxOutputBytes;
 }
 
+function resolveStructuredExecCap() {
+  if (opts.cliExecMaxOutputBytes !== null) return opts.cliExecMaxOutputBytes;
+  const explicitExec = parseExplicitNonNegInt(process.env.HARNESS_EXEC_MAX_OUTPUT_BYTES);
+  if (explicitExec !== null) return explicitExec;
+  let cap = V05_STRUCTURED_EXEC_CAP_BYTES;
+  if (opts.cliMaxOutputBytes !== null) cap = Math.min(cap, opts.cliMaxOutputBytes);
+  const explicitGeneral = parseExplicitNonNegInt(process.env.HARNESS_MAX_OUTPUT_BYTES);
+  if (explicitGeneral !== null) cap = Math.min(cap, explicitGeneral);
+  const legacyCap = parseExplicitNonNegInt(process.env.HARNESS_MAX_TOOL_OUTPUT_BYTES);
+  if (legacyCap !== null) cap = Math.min(cap, legacyCap);
+  return cap;
+}
+
 function utf8Prefix(str, maxBytes) {
   if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
-  return Buffer.from(str, 'utf8').subarray(0, Math.max(32, maxBytes)).toString('utf8');
+  return Buffer.from(str, 'utf8').subarray(0, Math.max(16, maxBytes)).toString('utf8');
 }
 
 function utf8Suffix(str, maxBytes) {
   const buf = Buffer.from(str, 'utf8');
   if (buf.length <= maxBytes) return str;
-  return buf.subarray(Math.max(0, buf.length - Math.max(32, maxBytes))).toString('utf8');
+  return buf.subarray(Math.max(0, buf.length - Math.max(16, maxBytes))).toString('utf8');
 }
 
 function spillOversizedToolResult(msg, toolName) {
-  const limitBytes = getLimitBytesForTool(toolName);
-  if (!limitBytes || limitBytes <= 0) return null;
+  const baseLimitBytes = getLimitBytesForTool(toolName);
+  if (!baseLimitBytes || baseLimitBytes <= 0) return null;
   if (!msg || typeof msg !== 'object' || !msg.result || typeof msg.result !== 'object') return null;
   const res = msg.result;
   let fullText = '';
@@ -455,7 +604,22 @@ function spillOversizedToolResult(msg, toolName) {
   }
 
   const origBytes = Buffer.byteLength(fullText, 'utf8');
-  if (origBytes <= limitBytes) return null;
+  const crlfNormalized = fullText.replace(/\r\n/g, '\n');
+  const lines = fullText.length === 0 ? [''] : crlfNormalized.split('\n');
+  const totalLines = lines.length;
+
+  let effectiveCap = baseLimitBytes;
+  let execClassification = null;
+  if (EXEC_TOOLS.has(toolName) && origBytes > baseLimitBytes) {
+    execClassification = classifyExecOutput(fullText, lines);
+    if (execClassification.tier === 'structured') {
+      effectiveCap = Math.max(baseLimitBytes, resolveStructuredExecCap());
+    }
+  }
+
+  // Layer 2: Minimum Net-Savings Hysteresis (must save >= max(2048B, 20% * effectiveCap))
+  const minNetSavings = Math.max(2048, Math.floor(effectiveCap * 0.20));
+  if (origBytes <= effectiveCap + minNetSavings) return null;
 
   const sha8 = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex').slice(0, 8);
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
@@ -472,12 +636,13 @@ function spillOversizedToolResult(msg, toolName) {
     fs.writeFileSync(spillPath, fullText, 'utf8');
   }
   const spillNorm = path.resolve(spillPath).replace(/\\/g, '/');
-  const lines = fullText.length === 0 ? [''] : fullText.replace(/\r\n/g, '\n').split('\n');
-  const totalLines = lines.length;
 
-  // Reserve 640 B footer/header metadata budget; split body 35% HEAD + 65% TAIL on complete lines
-  const bodyBudget = Math.max(640, limitBytes - 640);
-  const headBudget = Math.floor(bodyBudget * 0.35);
+  const anchors = extractKeyErrorAnchors(lines, 60);
+  // Adaptive split ratio: 25% HEAD + 75% TAIL when error anchors exist; 55% HEAD + 45% TAIL for pure data
+  const headRatio = anchors.length > 0 ? 0.25 : 0.55;
+  const metadataReserve = Math.min(640, Math.floor(effectiveCap * 0.45));
+  const bodyBudget = Math.max(128, effectiveCap - metadataReserve);
+  const headBudget = Math.floor(bodyBudget * headRatio);
   const tailBudget = bodyBudget - headBudget;
 
   const headLines = [];
@@ -491,7 +656,7 @@ function spillOversizedToolResult(msg, toolName) {
       headEndLine = i + 1;
     } else {
       if (headLines.length === 0) {
-        headLines.push(utf8Prefix(lines[i], Math.max(64, headBudget - 20)) + '...[cut]');
+        headLines.push(utf8Prefix(lines[i], Math.max(32, headBudget - 20)) + '...[cut]');
         headBytes = Buffer.byteLength(headLines[0], 'utf8');
         headEndLine = 1;
       }
@@ -510,7 +675,7 @@ function spillOversizedToolResult(msg, toolName) {
       tailStartLine = j + 1;
     } else {
       if (tailLines.length === 0) {
-        tailLines.unshift('...[cut]' + utf8Suffix(lines[j], Math.max(64, tailBudget - 20)));
+        tailLines.unshift('...[cut]' + utf8Suffix(lines[j], Math.max(32, tailBudget - 20)));
         tailBytes = Buffer.byteLength(tailLines[0], 'utf8');
         tailStartLine = j + 1;
       }
@@ -518,14 +683,12 @@ function spillOversizedToolResult(msg, toolName) {
     }
   }
 
-  const anchors = extractKeyErrorAnchors(lines, 60);
-  const suggestStart = Math.max(1, headEndLine + 1);
-  const suggestEnd = Math.min(totalLines, suggestStart + 199);
-
   const buildSummaryText = (hLines, hEnd, tLines, tStart) => {
+    const suggestStart = Math.max(1, hEnd + 1);
+    const suggestEnd = Math.min(totalLines, suggestStart + 199);
     const omittedLines = Math.max(0, tStart - hEnd - 1);
     const parts = [
-      `[HARNESS_OUTPUT_SPILLED] Tool=${toolName} | ${origBytes}B (${totalLines}L) > cap ${limitBytes}B | spillPath=${spillNorm} (sha256=${sha8})`,
+      `[HARNESS_OUTPUT_SPILLED] Tool=${toolName} | ${origBytes}B (${totalLines}L) > cap ${effectiveCap}B | spillPath=${spillNorm} (sha256=${sha8})`,
       `[KEY_ERROR_ANCHORS] ${anchors.length ? anchors.join(' | ') : 'none'}`,
       `[HEAD lines 1..${Math.max(1, hEnd)}]`,
       hLines.join('\n'),
@@ -542,12 +705,12 @@ function spillOversizedToolResult(msg, toolName) {
   };
 
   let summary = buildSummaryText(headLines, headEndLine, tailLines, tailStartLine);
-  const hardCeiling = Math.max(limitBytes + 220, 1200);
-  while (Buffer.byteLength(summary, 'utf8') > hardCeiling && (headLines.length > 1 || tailLines.length > 2)) {
-    if (headLines.length > 2) {
+  const hardCeiling = effectiveCap;
+  while (Buffer.byteLength(summary, 'utf8') > hardCeiling && (headLines.length > 1 || tailLines.length > 1)) {
+    if (headLines.length >= tailLines.length && headLines.length > 1) {
       headLines.pop();
       headEndLine = Math.max(1, headEndLine - 1);
-    } else if (tailLines.length > 2) {
+    } else if (tailLines.length > 1) {
       tailLines.shift();
       tailStartLine = Math.min(totalLines, tailStartLine + 1);
     } else {
@@ -555,13 +718,27 @@ function spillOversizedToolResult(msg, toolName) {
     }
     summary = buildSummaryText(headLines, headEndLine, tailLines, tailStartLine);
   }
+  if (Buffer.byteLength(summary, 'utf8') > hardCeiling && (headLines.length > 0 || tailLines.length > 0)) {
+    const excess = Buffer.byteLength(summary, 'utf8') - hardCeiling;
+    if (tailLines.length === 1 && Buffer.byteLength(tailLines[0], 'utf8') > excess + 24) {
+      tailLines[0] = '...[cut]' + utf8Suffix(tailLines[0], Buffer.byteLength(tailLines[0], 'utf8') - excess - 16);
+      summary = buildSummaryText(headLines, headEndLine, tailLines, tailStartLine);
+    }
+    if (Buffer.byteLength(summary, 'utf8') > hardCeiling && headLines.length === 1) {
+      const remExcess = Buffer.byteLength(summary, 'utf8') - hardCeiling;
+      if (Buffer.byteLength(headLines[0], 'utf8') > remExcess + 24) {
+        headLines[0] = utf8Prefix(headLines[0], Buffer.byteLength(headLines[0], 'utf8') - remExcess - 16) + '...[cut]';
+        summary = buildSummaryText(headLines, headEndLine, headLines.length ? tailLines : [], tailStartLine);
+      }
+    }
+  }
 
   if (Array.isArray(res.content)) {
     res.content = [...nonTextItems, { type: 'text', text: summary }];
   } else {
     msg.result = { content: [{ type: 'text', text: summary }] };
   }
-  return { origBytes, limitBytes, spillPath: spillNorm, totalLines, sha8, anchors };
+  return { origBytes, limitBytes: effectiveCap, spillPath: spillNorm, totalLines, sha8, anchors, execClassification };
 }
 
 function appendSlashHintIfNeeded(msg) {
@@ -712,6 +889,13 @@ inRl.on('line', (line) => {
     const argBytes = Buffer.byteLength(argsStr, 'utf8');
     const dedupKey = crypto.createHash('sha256').update(tool + '\0' + argsStr).digest('hex');
 
+    // I-04: Write-after-read cache coherence — invalidate prior cached read/tool snapshots on mutation or exec
+    if (WRITE_MUTATION_TOOLS.has(tool) || EXEC_TOOLS.has(tool)) {
+      for (const k of recentCache.keys()) {
+        if (k !== dedupKey) recentCache.delete(k);
+      }
+    }
+
     if (opts.dedupMs > 0) {
       // 1. Completed cache hit (ISS-019 dedup)
       const cached = recentCache.get(dedupKey);
@@ -808,6 +992,11 @@ childRl.on('line', (line) => {
       const outLine = (hinted || spillInfo) ? JSON.stringify(msg) : line;
       const resultBytes = (hinted || spillInfo) ? Buffer.byteLength(outLine, 'utf8') : origLineBytes;
 
+      if (WRITE_MUTATION_TOOLS.has(meta.tool) || EXEC_TOOLS.has(meta.tool)) {
+        for (const k of recentCache.keys()) {
+          if (k !== meta.dedupKey) recentCache.delete(k);
+        }
+      }
       if (WRITE_MUTATION_TOOLS.has(meta.tool) && !isError) {
         spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
       }

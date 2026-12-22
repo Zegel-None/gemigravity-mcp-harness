@@ -35,26 +35,47 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import harness_policy  # noqa: E402
 from transport import quota_policy  # noqa: E402
 
+_POLICY = harness_policy.load_harness_policy()
+_ROT_CFG = _POLICY["sessionRotation"]
+_PRICE_CFG = _POLICY["pricingAndCache"]
+
 LOCKED_POOLS = frozenset({"antigravity", "pool1-agy", "pool3-credits", "credits"})
-PROTECTED_APP_MARKERS: tuple[str, ...] = (
-    "96f9ea4b-bad0-4d6e-a2f2-aea4fb33118c",
-    "96f9ea4b",
-    "c076e051-877b-48c8-9c8a-8238c1d56266",
-    "c076e051",
-)
+PROTECTED_APP_MARKERS: tuple[str, ...] = harness_policy.get_protected_app_markers()
 UNHEALTHY_WORKER_STATES = frozenset({"quota_exhausted", "offline_or_crashed", "error", "circuit_breaker"})
 
-# Dual-watermark session rotation & mid-task ceiling thresholds
-PRE_DISPATCH_ROTATE_TOKENS = 120_000
-PRE_DISPATCH_ROTATE_DOM_NODES = 4_500
-PRE_DISPATCH_ROTATE_TURNS = 28
-PRE_DISPATCH_ROTATE_HEAP_MB = 850.0
-MID_TASK_CEILING_TOKENS = 165_000
-MID_TASK_CEILING_DOM_NODES = 6_500
-MID_TASK_CEILING_HEAP_MB = 1200.0
-IDLE_RECLAIM_SECONDS = 1800.0
+# Three-tier SSOT session rotation & mid-task / hard ceiling thresholds (config/harness-policy.json)
+PRE_DISPATCH_ROTATE_TOKENS = int(_ROT_CFG["contextTokens"]["preDispatch"])
+PRE_DISPATCH_ROTATE_DOM_NODES = int(_ROT_CFG["domNodes"]["preDispatch"])
+PRE_DISPATCH_ROTATE_TURNS = int(_ROT_CFG["turns"]["preDispatch"])
+PRE_DISPATCH_ROTATE_HEAP_MB = float(_ROT_CFG["jsHeapMb"]["preDispatch"])
+MID_TASK_CEILING_TOKENS = int(_ROT_CFG["contextTokens"]["midTaskSoft"])
+MID_TASK_CEILING_DOM_NODES = int(_ROT_CFG["domNodes"]["midTaskSoft"])
+MID_TASK_CEILING_HEAP_MB = float(_ROT_CFG["jsHeapMb"]["midTaskSoft"])
+HARD_ROTATE_TOKENS = int(_ROT_CFG["contextTokens"]["hardRotate"])
+HARD_ROTATE_DOM_NODES = int(_ROT_CFG["domNodes"]["hardRotate"])
+HARD_ROTATE_HEAP_MB = float(_ROT_CFG["jsHeapMb"]["hardRotate"])
+IDLE_RECLAIM_SECONDS = float(_ROT_CFG["idleReclaimSeconds"])
+HOT_REUSE_HYSTERESIS_MULTIPLIER = float(_ROT_CFG["hotReuseHysteresisMultiplier"])
+HOT_CACHE_TTL_SECONDS = float(_PRICE_CFG["hotCacheTtlSeconds"])
+
+_FORBIDDEN_NEW_APP_RE = re.compile(
+    r"(?:^new_app$|^create_app$|/apps/(?:create|new)(?:[/?#]|$)|[?&]create(?:_app|NewApp)=true)",
+    re.IGNORECASE,
+)
+
+
+def assert_no_new_app_navigation(action_or_url: str) -> None:
+    """I-17 hard guardrail: forbid automated Build new-app creation (10 apps/day hard quota)."""
+    raw = str(action_or_url or "").strip()
+    if not raw:
+        return
+    if _FORBIDDEN_NEW_APP_RE.search(raw) or raw.rstrip("/").lower() == "https://aistudio.google.com/apps":
+        raise ValueError(
+            f"Blocked by I-17 new-app guardrail: automated Build new-app navigation/action is forbidden ({raw!r})."
+        )
 TEST_FILE_PATH_RE = re.compile(
     r"(^|/)(?:tests?/|__tests__/|test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$)",
     re.IGNORECASE,
@@ -758,8 +779,10 @@ def decide_session_routing(
     if relation == "maker_to_judge":
         return "ROTATE_NEW_CHAT"
 
-    alpha = 25 if post_jan12_pricing else 20
-    cache_likely_warm = float(state.idle_seconds) <= 270.0
+    _creu = _PRICE_CFG["creuWeights"]["post2027" if post_jan12_pricing else "pre2027"]
+    alpha = int(_creu["uncachedInput"])
+    out_weight = int(_creu["output"])
+    cache_likely_warm = float(state.idle_seconds) <= HOT_CACHE_TTL_SECONDS
     model_l = str(state.model or "").lower()
 
     if state.surface == "aistudio_build":
@@ -777,14 +800,14 @@ def decide_session_routing(
 
         u_boot = 9_100 if "helium" in model_l else 16_800
         o_reboot = 3_500 if ("carbon" in model_l and relation == "same_module") else 1_800
-        h_star = ((alpha - 1) * u_boot + 100 * o_reboot) / max(1, int(expected_turns))
-        return "REUSE_HOT" if net_history_h <= h_star * 1.15 else "ROTATE_WITH_HANDOFF"
+        h_star = ((alpha - 1) * u_boot + out_weight * o_reboot) / max(1, int(expected_turns))
+        return "REUSE_HOT" if net_history_h <= h_star * HOT_REUSE_HYSTERESIS_MULTIPLIER else "ROTATE_WITH_HANDOFF"
 
     # Gemini Web (Pro / Ultra)
     if relation == "unrelated":
         if (not state.has_mcp) or state.prompt_tokens >= 12_000:
             return "ROTATE_NEW_CHAT"
-    if state.prompt_tokens >= 80_000 or state.dom_nodes >= 3_800 or state.turn_count >= 20:
+    if state.prompt_tokens >= 80_000 or state.dom_nodes >= PRE_DISPATCH_ROTATE_DOM_NODES or state.turn_count >= 20:
         return "ROTATE_WITH_HANDOFF"
     if not cache_likely_warm and state.prompt_tokens >= 40_000:
         return "ROTATE_WITH_HANDOFF"
@@ -867,7 +890,9 @@ class AiStudioBuildAppletRegistry:
         tmp.replace(self.state_file)
 
     def register_applet(self, slot_id: str, url_or_uuid: str, *, tab_id: int | None = None) -> str:
+        assert_no_new_app_navigation(url_or_uuid)
         norm = quota_policy.normalize_aistudio_build_url(url_or_uuid)
+        assert_no_new_app_navigation(norm)
         if _is_protected_url(norm):
             raise ValueError(f"Refusing to register protected AI Studio applet URL: {norm}")
         data = self.load()
@@ -1421,9 +1446,11 @@ def prepare_managed_tab_for_subtask(
             # Strictly clear in-app chat thread only; NEVER invoke new_app (10 apps/day hard cap)
             method = "aistudio_in_app_clear_chat_only"
             if intervene_fn is not None:
+                assert_no_new_app_navigation("new_session")
                 intervene_fn("new_session", tab_id)
     else:
         if intervene_fn is not None:
+            assert_no_new_app_navigation("new_session")
             intervene_fn("new_session", tab_id)
 
     return {

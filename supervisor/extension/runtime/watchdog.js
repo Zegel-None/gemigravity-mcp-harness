@@ -1,7 +1,7 @@
 const __mcpInitWatchdog=()=>{
   if(typeof window<"u"&&window.__mcpWatchdog)return;
   const STOP_RE=/\bstop\b|cancel\s*generat|停止|中止/i;
-  const TOOL_NAME_RE=/^(?:webcodex\.[a-z0-9_]+|browser_[a-z0-9_]+|get_tool_schema|tool_lookup)$/;
+  const TOOL_NAME_RE=/^(?:ctx_execute|ctx_search|read_lines|edit_file|write_file|codebase_map|locate_symbol|inspect_symbol_and_callers|file_skeleton|peer_send|peer_[a-z0-9_]+|web_[a-z0-9_]+|browser_[a-z0-9_]+|webcodex\.[a-z0-9_]+|read_files|edit_project_files|read_code_outline|search_project_texts|search_file_context|run_shell|run_script|run_process|work_on_project|list_projects|get_tool_schema|tool_lookup)$/;
   const SEND_SEL='button.send-button, ms-run-button button, button[aria-label*="Send" i], button[aria-label*="Run" i], button[aria-label*="Build" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[aria-label*="运行" i], button[type="submit"]';
   const TITLE_PREFIX="[⚠ 空闲5m] ";
   const IDLE_ALERT_MS=5*60*1e3;
@@ -226,9 +226,29 @@ const __mcpInitWatchdog=()=>{
     const raw=(codeNode.textContent||"").trim();
     if(raw.length<15||raw.length>32000)return null;
 
-    // Signature A: broken/unclosed MCP JSONL protocol block or angle-bracket drift (<<<function_call_start>>>)
+    // Signature A: broken/unclosed/unrendered MCP JSONL protocol block or angle-bracket drift (<<<function_call_start>>>)
     if(raw.includes('"function_call_start"')||raw.includes("<<<function_call_start>>>")||raw.includes("<<<call:")){
-      return {kind:"broken_jsonl",toolName:"(jsonl)",snippet:raw.slice(0,120)};
+      let extractedTool="(jsonl)";
+      const openIds=new Set(),closeIds=new Set();
+      for(const ln of raw.split(/\r?\n/)){
+        const t=ln.trim();
+        if(!t.startsWith("{")||!t.endsWith("}"))continue;
+        try{
+          const row=JSON.parse(t);
+          if(row&&row.type==="function_call_start"){
+            if(typeof row.name==="string"&&/^[a-z][a-z0-9_.]*$/.test(row.name.trim()))extractedTool=row.name.trim();
+            openIds.add(String(row.call_id??1));
+          }else if(row&&row.type==="function_call_end"){
+            closeIds.add(String(row.call_id??1));
+          }
+        }catch{}
+      }
+      if(extractedTool==="(jsonl)"){
+        const nm=raw.match(/"name"\s*:\s*"([a-z][a-z0-9_.]*)"/);
+        if(nm)extractedTool=nm[1];
+      }
+      const paired=openIds.size>0&&Array.from(openIds).every(id=>closeIds.has(id));
+      return {kind:"broken_jsonl",toolName:extractedTool,paired,snippet:raw.slice(0,120)};
     }
     // Signature A2 (v0.3 W6): orphan JSONL tool-call fragment without opening function_call_start
     if(raw.includes('"function_call_end"')||/"type"\s*:\s*"parameter"/.test(raw)){
@@ -255,9 +275,11 @@ const __mcpInitWatchdog=()=>{
           if(!obj||typeof obj!=="object"||Array.isArray(obj))continue;
           if(obj.type==="function_call_start"||obj.type==="function_call_end"||obj.type==="parameter"||obj.type==="description")continue;
           const toolName=obj.tool||obj.tool_name||obj.function||obj.function_name||obj.name;
+          const cleanName=typeof toolName==="string"?toolName.trim():"";
           const hasArgs=("args" in obj)||("arguments" in obj)||("params" in obj)||("parameters" in obj)||("input" in obj)||obj.type==="tool_call"||obj.type==="function_call";
-          if(hasArgs&&isKnownToolName(toolName)){
-            return {kind:"wrong_json_wrapper",toolName:String(toolName).trim(),snippet:cand.slice(0,120)};
+          const isExplicitEnvelope=obj.type==="tool_call"||obj.type==="function_call"||((("tool" in obj)||("tool_name" in obj)||("function_name" in obj))&&(("args" in obj)||("arguments" in obj)||("parameters" in obj)));
+          if(hasArgs&&(isKnownToolName(cleanName)||(isExplicitEnvelope&&/^[a-z][a-z0-9_]+(?:\.[a-z0-9_]+)?$/.test(cleanName)))){
+            return {kind:"wrong_json_wrapper",toolName:cleanName,snippet:cand.slice(0,120)};
           }
         }
       }catch{}

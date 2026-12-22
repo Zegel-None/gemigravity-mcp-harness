@@ -240,15 +240,15 @@ def test_v05_session_rotation_policy_human_vs_managed_and_protected() -> None:
         )
         assert res_prot["action"] == "none", (pid, res_prot)
 
-    # 3. Managed worker tab >= 80K tokens or >= 30 turns triggers rotate_handoff
+    # 3. Managed worker tab >= 140K tokens (SSOT preDispatch) or >= 30 turns triggers rotate_handoff
     res_tok = check_session_rotation_policy(
         agent_managed=True,
         tab_id=202,
         app_id="https://gemini.google.com/app/worker_1",
-        current_ctx_tokens=80_000,
+        current_ctx_tokens=140_000,
         turn_count=12,
     )
-    assert res_tok["action"] == "rotate_handoff" and "80000" in res_tok["reason"]
+    assert res_tok["action"] == "rotate_handoff" and "140000" in res_tok["reason"]
 
     res_turn = check_session_rotation_policy(
         agent_managed=True,

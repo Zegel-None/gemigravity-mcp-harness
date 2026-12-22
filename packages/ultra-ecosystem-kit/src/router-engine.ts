@@ -1,5 +1,5 @@
 import type {HarnessTasksState} from '@harness/shared-contracts';
-import ecosystemRouterJson from '../assets/ecosystem-router.json' with {type: 'json'};
+import ecosystemRouterJson from '../../../local-runtime/ecosystem/ecosystem-router.json' with {type: 'json'};
 import type {CliRunner} from './cli-runner.ts';
 
 export interface EcosystemRouteEntry {

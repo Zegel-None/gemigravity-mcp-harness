@@ -1,4 +1,7 @@
-$log = 'D:\Agent-Studio\antigravity-web-supervisor\logs\overnight_sandbox_stop.log'
+$repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$logDir = Join-Path $repoRoot '.runtime\logs'
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
+$log = Join-Path $logDir 'overnight_sandbox_stop.log'
 "start $(Get-Date -Format o)" | Out-File -FilePath $log -Append -Encoding utf8
 
 # Give the current sandbox turn time to finish writing its reply.

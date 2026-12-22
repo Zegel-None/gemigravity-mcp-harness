@@ -22,9 +22,14 @@
   const JSON_TOOL_RE = /"toolUsePromptTokenCount"\s*:\s*"?(\d{1,9})"?/gi;
   const JSON_THOUGHT_PART_RE = /"text"\s*:\s*"((?:\\.|[^"\\]){1,12000})"[^\{\}]{0,120}"thought"\s*:\s*true/gi;
   const JSON_THOUGHT_PART_REV_RE = /"thought"\s*:\s*true[^\{\}]{0,120}"text"\s*:\s*"((?:\\.|[^"\\]){1,12000})"/gi;
-  const JSON_ANY_TEXT_PART_RE = /"text"\s*:\s*"((?:\\.|[^"\\]){1,24000})"/g;
+  const JSON_ANY_TEXT_PART_RE = /"text"\s*:\s*"((?:\\.|[^"\\]){1,24000})"/gi;
   const PROTO_THOUGHT_PART_RE = /\[\s*(?:null|\d+)\s*,\s*"((?:\\.|[^"\\]){1,12000})"(?:\s*,\s*(?:null|"[^"]*"|\d+|\[[^\]]*\]|\{[^\}]*\}|true|false)){9,11}\s*,\s*true\s*[,\]]/gi;
   const PROTO_REPLY_PART_RE = /\[\s*(?:null|\d+)\s*,\s*"((?:\\.|[^"\\]){1,24000})"(?:\s*,\s*(?:null|"[^"]*"|\d+|\[[^\]]*\]|\{[^\}]*\}|true|false)){9,11}\s*,\s*(?:false|null)\s*[,\]]/gi;
+  const JSON_THOUGHT_KEY_PRE_RE = /"thought"\s*:\s*true/i;
+  const JSON_TEXT_KEY_PRE_RE = /"text"\s*:\s*"/i;
+  const PROTO_HEAD_PRE_RE = /\[\s*(?:null|\d+)\s*,\s*"/;
+  const PROTO_THOUGHT_TAIL_PRE_RE = /,\s*true\s*[,\]]/i;
+  const PROTO_REPLY_TAIL_PRE_RE = /,\s*(?:false|null)\s*[,\]]/i;
 
   let lastHistoryReq = null;
   let lastRefreshAt = 0;
@@ -39,12 +44,30 @@
   const estimateThoughtReplyChars = (text) => {
     if (!text || text.length < 16) return { thoughtChars: 0, replyChars: 0 };
     const scan = text.length > 600000 ? text.slice(-600000) : text;
+    // W4-2 + P1-4: Zero-backtracking O(N) anchor pre-filter supporting multi-line whitespace & case variants,
+    // while skipping heavy 9..11-slot PROTO_REPLY_PART_RE on string-less `,null` control frames.
+    if (scan.indexOf('"') === -1) return { thoughtChars: 0, replyChars: 0 };
+    const hasTextKey = JSON_TEXT_KEY_PRE_RE.test(scan);
+    const hasThoughtKey = hasTextKey && JSON_THOUGHT_KEY_PRE_RE.test(scan);
+    const hasProtoHead = PROTO_HEAD_PRE_RE.test(scan);
+    const hasProtoTrue = hasProtoHead && PROTO_THOUGHT_TAIL_PRE_RE.test(scan);
+    const hasProtoReply = hasProtoHead && PROTO_REPLY_TAIL_PRE_RE.test(scan);
+    if (!hasThoughtKey && !hasTextKey && !hasProtoTrue && !hasProtoReply) {
+      return { thoughtChars: 0, replyChars: 0 };
+    }
     let thoughtChars = 0;
     let replyChars = 0;
     try {
       let m;
       const thoughtSeen = new Set();
-      for (const re of [JSON_THOUGHT_PART_RE, JSON_THOUGHT_PART_REV_RE, PROTO_THOUGHT_PART_RE]) {
+      const thoughtRegexes = [];
+      if (hasThoughtKey && hasTextKey) {
+        thoughtRegexes.push(JSON_THOUGHT_PART_RE, JSON_THOUGHT_PART_REV_RE);
+      }
+      if (hasProtoTrue) {
+        thoughtRegexes.push(PROTO_THOUGHT_PART_RE);
+      }
+      for (const re of thoughtRegexes) {
         re.lastIndex = 0;
         let guard = 0;
         while ((m = re.exec(scan)) !== null && guard < 400) {
@@ -59,7 +82,10 @@
       }
       // R2-H3: Measure ONLY structured non-thought text parts — NEVER raw wire scaffolding length!
       const replySeen = new Set();
-      for (const re of [JSON_ANY_TEXT_PART_RE, PROTO_REPLY_PART_RE]) {
+      const replyRegexes = [];
+      if (hasTextKey) replyRegexes.push(JSON_ANY_TEXT_PART_RE);
+      if (hasProtoReply) replyRegexes.push(PROTO_REPLY_PART_RE);
+      for (const re of replyRegexes) {
         re.lastIndex = 0;
         let guard = 0;
         while ((m = re.exec(scan)) !== null && guard < 600) {

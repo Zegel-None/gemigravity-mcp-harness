@@ -1,7 +1,14 @@
+import harnessPolicyJson from '../../../config/harness-policy.json' with {type: 'json'};
 import type {HarnessTasksState, TokenLedgerRecord, ToolTelemetryRecord} from './types.ts';
 
-export const PRICING_ERA_SWITCH_UTC = '2027-01-12T00:00:00Z';
-export const HOT_CACHE_TTL_SECONDS = 270;
+export const HARNESS_POLICY = harnessPolicyJson;
+export const PRICING_ERA_SWITCH_UTC = HARNESS_POLICY.pricingAndCache.pricingEraSwitchUtc;
+export const HOT_CACHE_TTL_SECONDS = HARNESS_POLICY.pricingAndCache.hotCacheTtlSeconds;
+export const CREU_WEIGHTS_PRE_2027 = HARNESS_POLICY.pricingAndCache.creuWeights.pre2027;
+export const CREU_WEIGHTS_POST_2027 = HARNESS_POLICY.pricingAndCache.creuWeights.post2027;
+export const HARNESS_PORTS = HARNESS_POLICY.ports;
+export const GAS_TRIGGER_INTERVAL_MINUTES = HARNESS_POLICY.timeouts.gasTriggerIntervalMinutes;
+export const GAS_MIN_JITTER_MARGIN_MINUTES = HARNESS_POLICY.timeouts.gasMinJitterMarginMinutes;
 export const GOLDEN_FOUR_TOOLS = [
   'ctx_execute',
   'ctx_search',

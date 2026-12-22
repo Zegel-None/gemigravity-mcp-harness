@@ -1,17 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildDispatcherArgs } from './adapter.mjs';
+import { buildDispatcherArgs, DEFAULT_SANDBOX_REPO, MONOREPO_ROOT } from './adapter.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_JSON_PATH = join(__dirname, 'plugin.json');
 const ADAPTER_JSON_PATH = join(__dirname, 'subagent-adapter.json');
 const ADAPTER_ENTRY_PATH = join(__dirname, 'adapter.mjs');
-const SANDBOX_REPO = 'D:\\Agent-Studio\\_harness\\e2e-sandbox-repo';
+const SANDBOX_REPO = DEFAULT_SANDBOX_REPO;
+mkdirSync(join(SANDBOX_REPO, '.harness'), { recursive: true });
+if (!existsSync(join(SANDBOX_REPO, '.git'))) {
+  spawnSync('git', ['init', '-q'], { cwd: SANDBOX_REPO, windowsHide: true });
+}
+if (!existsSync(join(SANDBOX_REPO, '.harness', 'tasks.json'))) {
+  writeFileSync(join(SANDBOX_REPO, '.harness', 'tasks.json'), JSON.stringify({ tasks: [] }, null, 2) + '\n', 'utf8');
+}
 const POWERTOOLS_MODS_LIB = 'C:\\Users\\Zegel\\.gemini\\config\\plugins\\agy-powertools\\lib\\companion-mods.mjs';
 
 const MOD_ID_RE = /^agy-powertools-mods-[a-z0-9][a-z0-9-]{0,47}$/;
@@ -196,7 +203,7 @@ test('HARNESS_DISPATCHER_SCRIPT override handles non-zero exit with error NDJSON
 });
 
 test('non-existent req.cwd emits tool_end(ok:false) + error(code:repo-not-found) and exits 1', async () => {
-  const missingDir = 'D:\\Agent-Studio\\_harness\\__non_existent_repo_998877__';
+  const missingDir = join(MONOREPO_ROOT, '.runtime', '__non_existent_repo_998877__');
   const res = await runAdapterStdio('run', {
     protocolVersion: 1,
     action: 'run',

@@ -1933,7 +1933,7 @@ class UpstreamClient:
             return data.get("result") or {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {"listChanged": False}, "resources": {"subscribe": False, "listChanged": False}},
-                "serverInfo": {"name": "webcodex", "version": "0.5.1"},
+                "serverInfo": {"name": "webcodex", "version": "0.5.3"},
             }
 
     def request(
@@ -3301,7 +3301,7 @@ def handle_rpc_request(client: UpstreamClient, req: dict[str, Any]) -> dict[str,
                 result = {
                     "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                     "capabilities": {"tools": {"listChanged": False}, "resources": {"subscribe": False, "listChanged": False}},
-                    "serverInfo": {"name": "webcodex", "version": "0.5.1"},
+                    "serverInfo": {"name": "webcodex", "version": "0.5.3"},
                 }
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
 

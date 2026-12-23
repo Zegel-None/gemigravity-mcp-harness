@@ -810,7 +810,7 @@ async function runWave1WatchdogAndSiblingBarrierTests() {
   );
   const v05Tools = [
     'ctx_execute', 'ctx_search', 'read_lines', 'edit_file', 'write_file',
-    'codebase_map', 'locate_symbol', 'inspect_symbol_and_callers', 'file_skeleton', 'peer_send',
+    'codebase_map', 'locate_symbol', 'inspect_symbol_and_callers', 'file_skeleton', 'ast_search', 'peer_send',
   ];
   const makePre = (txt) => ({
     isConnected: true,

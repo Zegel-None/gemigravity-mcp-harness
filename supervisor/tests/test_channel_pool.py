@@ -802,6 +802,88 @@ def test_web_subagent_lifecycle_model_policy_and_build_prompt_hygiene() -> None:
             os.environ["WEB_SUPERVISOR_CALLER"] = orig_caller
 
 
+def test_dispatch_and_rescue_propagate_desired_model_and_submit_diagnostics() -> None:
+    orig_rpc = sup._rpc
+    orig_env = os.environ.get("WEB_SUPERVISOR_MODE_FILE")
+    orig_caller = os.environ.get("WEB_SUPERVISOR_CALLER")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            sf = Path(tmp) / "supervisor-mode.json"
+            os.environ["WEB_SUPERVISOR_MODE_FILE"] = str(sf)
+            os.environ["WEB_SUPERVISOR_CALLER"] = "host"
+            mode_state.update_mode_state(
+                mode="direct",
+                director_tab_id=101,
+                worker_tab_id=202,
+                path=sf,
+            )
+            recorded: list[tuple[str, Any, Any]] = []
+
+            def _mock_rpc(action: str, tab_id: int | None = None, payload: Any = None, timeout_sec: float = 25.0) -> dict[str, Any]:
+                recorded.append((action, tab_id, payload))
+                if action == "inspect":
+                    return {
+                        "ok": True,
+                        "tabId": tab_id,
+                        "site": "AI Studio",
+                        "channelMode": "aistudio_build_app",
+                        "state": "idle",
+                        "turnCount": 0,
+                    }
+                if action == "dispatch":
+                    return {
+                        "ok": False,
+                        "error": "send_button_disabled_after_agent_error",
+                        "hint": "Verify Settings -> Chat -> Model Selection is set via select_model.",
+                        "inserted": True,
+                        "submitted": False,
+                        "submitDiagnostics": {
+                            "sendButtonFound": True,
+                            "sendButtonEnabled": False,
+                            "agentTerminatedError": True,
+                            "liveAnnouncerText": "错误：Agent execution terminated due to error.",
+                        },
+                        "tabDiagnostics": {"tabId": tab_id, "windowState": "normal"},
+                    }
+                if action == "intervene":
+                    return {
+                        "ok": False,
+                        "error": "send_button_disabled_model_unset",
+                        "hint": "Select a model in Settings -> Chat.",
+                        "submitted": False,
+                        "submitDiagnostics": {"sendButtonFound": True, "sendButtonEnabled": False},
+                    }
+                return {"ok": True}
+
+            sup._rpc = _mock_rpc  # type: ignore[assignment]
+            disp_res = sup._handle_tool_call("web_dispatch_task", {"tab_id": 202, "prompt": "Test Build task"})
+            assert disp_res["ok"] is False
+            assert disp_res["error"] == "send_button_disabled_after_agent_error"
+            assert "select_model" in disp_res.get("hint", "")
+            assert disp_res["submitDiagnostics"]["sendButtonEnabled"] is False
+            assert disp_res["submitDiagnostics"]["agentTerminatedError"] is True
+            assert disp_res["tabDiagnostics"]["windowState"] == "normal"
+
+            disp_calls = [c for c in recorded if c[0] == "dispatch"]
+            assert len(disp_calls) == 1 and disp_calls[0][2]["desiredModel"] == "carbon"
+
+            resc_res = sup._handle_tool_call("web_intervene", {"action": "rescue", "tab_id": 202})
+            assert resc_res["ok"] is False
+            assert resc_res["error"] == "send_button_disabled_model_unset"
+            iv_calls = [c for c in recorded if c[0] == "intervene"]
+            assert len(iv_calls) == 1 and iv_calls[0][2]["desiredModel"] == "carbon"
+    finally:
+        sup._rpc = orig_rpc  # type: ignore[assignment]
+        if orig_env is None:
+            os.environ.pop("WEB_SUPERVISOR_MODE_FILE", None)
+        else:
+            os.environ["WEB_SUPERVISOR_MODE_FILE"] = orig_env
+        if orig_caller is None:
+            os.environ.pop("WEB_SUPERVISOR_CALLER", None)
+        else:
+            os.environ["WEB_SUPERVISOR_CALLER"] = orig_caller
+
+
 if __name__ == "__main__":
     tests = [
         test_v1_state_synthesizes_default_pool,
@@ -813,6 +895,7 @@ if __name__ == "__main__":
         test_bug_regressions_ui_lag_stale_429_and_secret_strip,
         test_stale_bound_tab_rebind_hint_and_reload_extension_verify,
         test_web_subagent_lifecycle_model_policy_and_build_prompt_hygiene,
+        test_dispatch_and_rescue_propagate_desired_model_and_submit_diagnostics,
     ]
     for fn in tests:
         fn()

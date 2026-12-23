@@ -77,10 +77,10 @@ DIRECTOR_FIRST_TURN_PREFLIGHT = (
     "confirm Build's global Custom Instructions are clean/project-aligned (host-managed)."
 )
 
-DEFAULT_UNIVERSAL_BUILD_RULES = """[BUILD WORKER RULES — LOCAL WEBCODEX]
-1. Local-Only Tools: Read/edit/test ONLY via WebCodex MCP tools. NEVER call AI Studio's built-in remote workspace tools (write_to_file/run_command/compile_applet).
-2. Lean & Surgical: Batch parallel read/search calls in ONE turn. On >350-line files, call read_code_outline (or `ripwire --defs`) before read_files(start_line, limit). Edit with patch_file (single file) or edit_project_files (multi-file/create/rename); use run_script (not giant PowerShell inline-Python run_shell) for multi-line Python probes. Use `rtk pytest`/`rtk git status` only for noisy logs (never `rtk git show`).
-3. Autonomous, YAGNI & Verified: Minimal clean code, crisp prose, real test outputs. End final summary with plain [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]])."""
+DEFAULT_UNIVERSAL_BUILD_RULES = """[BUILD WORKER RULES — LOCAL MCP]
+1. Local-Only Tools: Read/edit/test ONLY via mounted local MCP tools. NEVER call AI Studio's remote tools, NEVER kill MCP child procs, and NEVER stop/restart edge-3006 from ctx_execute (if gateway restart is needed, emit [[SUPERVISOR_BLOCKED: need host to restart edge-3006]]).
+2. Code-Graph & AST First: Batch parallel calls. Use `codebase_map`/`locate_symbol`/`inspect_symbol_and_callers`/`file_skeleton`/`ast_search` BEFORE `read_lines`. Edit via `edit_file`/`write_file` (fix `[LINT-GUARD]` alerts immediately); run cmds & `stage-gate.mjs` via `ctx_execute`, query spills via `ctx_search`.
+3. Verified: Minimal clean code, real test outputs. End with plain [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]])."""
 
 CLOUD_PUBLISH_APP_RULES = """[BUILD WORKER RULES — CLOUD PUBLISH APP]
 1. Native App Workspace: Build and verify the web app directly in AI Studio Build's native workspace for one-click Publish.
@@ -3182,12 +3182,18 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         effective_inject_instructions = (
             "always" if compaction_tool_reinject else str(args.get("inject_instructions") or "auto")
         )
+        dm_map_all = mstate.get("desiredModels") if isinstance(mstate.get("desiredModels"), dict) else {}
+        desired_dispatch_model = str(
+            dm_map_all.get(str(int(tab_id)))
+            or ("carbon" if profile == "aistudio_build" else (dm_map_all.get("director") or "carbon"))
+        ).strip().lower()
         dispatch_payload = {
             "prompt": final_prompt,
             "injectInstructions": effective_inject_instructions,
             "files": encoded_files,
             "geminiTool": gemini_tool,
             "thinkingLevel": thinking_level,
+            "desiredModel": desired_dispatch_model,
             "autoSubmit": True,
             "forceOverwriteDraft": bool(args.get("force_overwrite_draft", False)),
         }
@@ -3234,7 +3240,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         wm = mode_state.advance_tab_turn_seq(tab_id, updated_by=caller)
         dispatch_payload["missionEpoch"] = wm["missionEpoch"]
         dispatch_payload["turnSeq"] = wm["turnSeq"]
-        disp = _rpc("dispatch", tab_id=tab_id, payload=dispatch_payload, timeout_sec=28.0)
+        disp = _rpc("dispatch", tab_id=tab_id, payload=dispatch_payload, timeout_sec=36.0)
         if isinstance(disp, dict):
             disp.setdefault("missionEpoch", wm["missionEpoch"])
             disp.setdefault("turnSeq", wm["turnSeq"])
@@ -3243,13 +3249,20 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if compaction_tool_reinject and isinstance(disp, dict):
             disp["instructionsAutoUpgraded"] = "compaction_or_tool_loss"
         if not disp.get("ok"):
-            return {
+            fail_out: dict[str, Any] = {
                 "ok": False,
                 "error": disp.get("error") or "dispatch_failed",
                 "profile": profile,
                 "attachmentDiagnostics": disp.get("attachmentDiagnostics"),
                 "dispatch": disp,
             }
+            if disp.get("hint"):
+                fail_out["hint"] = disp.get("hint")
+            if disp.get("submitDiagnostics") is not None:
+                fail_out["submitDiagnostics"] = disp.get("submitDiagnostics")
+            if disp.get("tabDiagnostics") is not None:
+                fail_out["tabDiagnostics"] = disp.get("tabDiagnostics")
+            return fail_out
         if encoded_files:
             actual_attached = int(disp.get("attachedCount") or 0) if isinstance(disp, dict) else 0
             if actual_attached < len(encoded_files):
@@ -3632,7 +3645,17 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 since_ts=since_t,
             )
         if action in ("rescue", "retry_error", "stop", "dismiss_alert", "start_research"):
-            return _rpc("intervene", tab_id=tab_id, payload={"interveneAction": action}, timeout_sec=26.0)
+            dm_map_iv = mstate.get("desiredModels") if isinstance(mstate.get("desiredModels"), dict) else {}
+            wanted_iv_model = str(dm_map_iv.get(str(int(tab_id))) or "carbon").strip().lower()
+            iv_payload: dict[str, Any] = {"interveneAction": action}
+            if action == "rescue":
+                iv_payload["desiredModel"] = wanted_iv_model
+            return _rpc(
+                "intervene",
+                tab_id=tab_id,
+                payload=iv_payload,
+                timeout_sec=42.0 if action == "rescue" else 26.0,
+            )
         return {"ok": False, "error": f"unsupported_action:{action}"}
 
     if name == "web_download_media":

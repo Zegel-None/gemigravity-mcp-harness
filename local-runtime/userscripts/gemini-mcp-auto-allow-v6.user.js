@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Native MCP Auto-Allow (Universal Structural v6.4)
 // @namespace    https://agent-studio.local/gemigravity-harness
-// @version      6.4.1
+// @version      6.4.3
 // @description  Universal structural DOM consent-card locator (lm_task_permissions + Material & generic 2/3-button consent groups, immune to language, >3.3KB payloads & nested wrappers) with Denylist-Only Safe Default (auto-approves all non-blocked MCP/Connected Apps without enumerating names, while hard-blocking Gmail/Drive/Calendar/Workspace/Payments/Delete), optional Harness-only strict mode, CSP-safe scheduler, post-click stuck-consent-draft recovery, Shadow DOM traversal, background visibility/rAF keepalive, and cross-tab sync.
 // @author       Gemigravity MCP Harness v0.5
 // @match        https://gemini.google.com/*
@@ -23,7 +23,7 @@
 })(function (globalRoot) {
   'use strict';
 
-  const SCRIPT_VERSION = '6.4.1';
+  const SCRIPT_VERSION = '6.4.3';
   const STORAGE_KEY_PAUSED = 'harness_mcp_v6_paused';
   const STORAGE_KEY_PREFER_ALWAYS = 'harness_mcp_v6_prefer_always_allow';
   const STORAGE_KEY_BG_SPOOF = 'harness_mcp_v6_bg_visibility_keepalive';
@@ -583,6 +583,88 @@
     return false;
   }
 
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'hidden',
+    'checkbox',
+    'radio',
+    'button',
+    'submit',
+    'reset',
+  ]);
+
+  /**
+   * Physical form-dialog guard (v6.4.2): penetrates open `shadowRoot` trees (skipping `EDGE_EXTENSION_SELECTOR`)
+   * to detect editable form controls (`TEXTAREA`, `RICH-TEXTAREA`, `[contenteditable="true"]`, or text-like `INPUT`).
+   * Ensures user-facing edit modals (e.g. Gemini Notebook "修改文本" with `<textarea>` + `[取消, 保存]`) are NEVER
+   * mistaken for MCP tool-permission cards even if the edited document body mentions `agent-studio` / `harness`.
+   */
+  function containerHasEditableControl(rootEl) {
+    if (!rootEl || typeof rootEl !== 'object') return false;
+    const visited = new Set();
+    let budget = 8000;
+
+    function isEditableElement(node) {
+      if (!node || node.nodeType !== 1) return false;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'RICH-TEXTAREA') return true;
+      const ceAttr =
+        typeof node.getAttribute === 'function'
+          ? node.getAttribute('contenteditable')
+          : node.contentEditable;
+      if (ceAttr !== null && ceAttr !== undefined) {
+        const ceNorm = String(ceAttr).trim().toLowerCase();
+        if (ceNorm === 'true' || ceNorm === 'plaintext-only') return true;
+      }
+      if (tag === 'INPUT') {
+        if (node.disabled || node.readOnly || node.hidden) return false;
+        if (typeof node.hasAttribute === 'function' && (node.hasAttribute('disabled') || node.hasAttribute('readonly') || node.hasAttribute('hidden'))) {
+          return false;
+        }
+        if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') {
+          return false;
+        }
+        const rawType =
+          (typeof node.getAttribute === 'function' ? node.getAttribute('type') : null) ||
+          node.type ||
+          'text';
+        const normType = String(rawType).trim().toLowerCase() || 'text';
+        if (!NON_TEXT_INPUT_TYPES.has(normType)) return true;
+      }
+      return false;
+    }
+
+    function walk(node) {
+      if (!node || budget <= 0 || visited.has(node)) return false;
+      visited.add(node);
+      budget -= 1;
+
+      if (node.nodeType === 1) {
+        if (typeof node.matches === 'function') {
+          try {
+            if (node.matches(EDGE_EXTENSION_SELECTOR)) return false;
+          } catch {
+            // ignore
+          }
+        }
+        if (isEditableElement(node)) return true;
+      }
+
+      if (node.shadowRoot && walk(node.shadowRoot)) {
+        return true;
+      }
+
+      const kids = node.childNodes || node.children;
+      if (kids && typeof kids.length === 'number') {
+        for (let i = 0; i < kids.length && budget > 0; i++) {
+          if (walk(kids[i])) return true;
+        }
+      }
+      return false;
+    }
+
+    return walk(rootEl);
+  }
+
   /**
    * Strips verbose tool parameter bodies (`code:`, `content:`, `patch:`, `diff:`, `script:`, etc.) AFTER the
    * card's header & `Tool: <name>` line so arbitrary code/text inside a Harness `ctx_execute`/`write_file` payload
@@ -623,23 +705,84 @@
     return { matchedApp, matchedTool };
   }
 
+  const TRUSTED_KNOWLEDGE_CONNECTOR_HEADER_RE =
+    /^(?:gemini\s+notebook|notebooklm)\b[\s\S]{0,160}?(?:(?:let|allow)\s+gemini\s+(?:to\s+)?(?:use|run|call)\s+["“']?([^"”'\n]{2,80})["”']?\s+from\s+(?:gemini\s+notebook|notebooklm)|(?:允许|让)\s*gemini\s*(?:使用|调用|运行)\s*(?:gemini\s+notebook|notebooklm)(?:\s*中的\s*["“']?([^"”'\n]{2,80})["”']?)?)/i;
+
+  const TRAILING_CONNECTOR_META_RE =
+    /(?:^|[•|\n])\s*(?:connector|target\s+service|connected\s+service|integration|目标服务|连接器)\s*:\s*[^•\n]{2,200}$/i;
+
+  function extractTrailingConnectorMeta(fullText) {
+    const tailSlice = String(fullText || '').slice(-320);
+    const m = TRAILING_CONNECTOR_META_RE.exec(tailSlice);
+    return m ? normalizeSpace(m[0]) : '';
+  }
+
+  function matchTrustedKnowledgeConnector(text) {
+    const norm = normalizeSpace(text);
+    if (!norm) return null;
+    const m = TRUSTED_KNOWLEDGE_CONNECTOR_HEADER_RE.exec(norm);
+    if (!m) return null;
+    const headerClause = normalizeSpace(m[0]);
+    for (const rule of HARD_BLOCKED_PATTERNS) {
+      if (rule.re.test(headerClause)) return null;
+    }
+    return {
+      connector: 'gemini_notebook',
+      tool: normalizeSpace(m[1] || m[2] || '') || null,
+      headerClause,
+      headerEndIndex: m.index + m[0].length,
+    };
+  }
+
   function extractCardHeaderForDenylist(cardText, options = {}) {
     const text = normalizeSpace(cardText);
     if (!text) return '';
+    const trailingMeta = extractTrailingConnectorMeta(text);
+    const trustedKb = matchTrustedKnowledgeConnector(text);
+    if (trustedKb) {
+      const prefix = text.slice(0, trustedKb.headerEndIndex).trim();
+      return trailingMeta ? `${prefix} ${trailingMeta}` : prefix;
+    }
     const payloadMarkerRe =
-      /(?:^|\s)[•*\-]?\s*(?:code|content|patch|diff|script|new_content|old_content|replacement|stdin)\s*:\s*/i;
+      /(?:^|\s)[•*\-]?\s*(?:code|content|patch|diff|script|new_content|old_content|replacement|stdin|query|queries|search_query|arguments|parameters|params|input|args)\s*:\s*/i;
     const match = payloadMarkerRe.exec(text);
     if (!match || match.index < 24) return text;
     const prefix = text.slice(0, match.index).trim();
-    // P0-2 Hardening: ONLY strip code/content tool payloads when the card HEADER before the payload marker
-    // positively identifies an allowlisted local Harness MCP app or tool. Unknown/third-party apps are scanned
-    // across their FULL text (header + payload + footer) so trailing connector/target metadata can never bypass Gate 2.
+    // P0-2 Hardening: ONLY strip tool argument payloads when the card HEADER before the payload marker
+    // positively identifies an allowlisted local Harness MCP app/tool (or trusted Gemini Notebook knowledge base),
+    // while always preserving any trailing Connector/Target Service metadata.
     const { matchedApp, matchedTool } = matchLocalHarnessIdentity(prefix, options);
-    return matchedApp || matchedTool ? prefix : text;
+    if (matchedApp || matchedTool) {
+      return trailingMeta ? `${prefix} ${trailingMeta}` : prefix;
+    }
+    return text;
+  }
+
+  function isExplicitConfirmButtonLabel(label) {
+    const norm = normalizeSpace(label);
+    if (!norm) return false;
+    return (
+      ALLOW_ONCE_LABEL_RE.test(norm) ||
+      ALLOW_GENERIC_LABEL_RE.test(norm) ||
+      ALLOW_ALWAYS_LABEL_RE.test(norm)
+    );
+  }
+
+  function isExplicitConsentButtonLabel(label) {
+    const norm = normalizeSpace(label);
+    if (!norm) return false;
+    return REJECT_SIBLING_LABEL_RE.test(norm) || isExplicitConfirmButtonLabel(norm);
+  }
+
+  function readActionElementLabel(el) {
+    if (!el) return '';
+    return normalizeSpace(extractDeepText(el, 200) || (el.getAttribute && el.getAttribute('aria-label')) || '');
   }
 
   function isDisclosureOrIconButton(el) {
     if (!el || el.nodeType !== 1) return true;
+    const lbl = readActionElementLabel(el);
+    if (lbl && isExplicitConsentButtonLabel(lbl)) return false;
     try {
       if (
         (typeof el.hasAttribute === 'function' &&
@@ -652,8 +795,19 @@
     } catch {
       // ignore
     }
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'MAT-EXPANSION-PANEL-HEADER') return true;
     const cls = typeof el.className === 'string' ? el.className : '';
     if (ICON_ONLY_BTN_CLASS_RE.test(cls)) return true;
+    if (/\b(?:mat-expansion-panel-header|accordion-header|disclosure|expand-toggle|collapsible-header)\b/i.test(cls)) {
+      return true;
+    }
+    if (lbl && lbl.length > 20) {
+      if (PHRASE_RE.test(lbl)) return true;
+      if (/\b(?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|unfold_more|unfold_less)\b/i.test(lbl)) {
+        return true;
+      }
+    }
     if (typeof el.getBoundingClientRect === 'function') {
       try {
         const r = el.getBoundingClientRect();
@@ -665,6 +819,34 @@
       }
     }
     return false;
+  }
+
+  /**
+   * Distills an exact 2-button ([Reject, Allow]) or 3-button ([Reject, AllowOnce, AlwaysAllow]) consent tuple
+   * out of a container that also includes non-consent buttons (e.g. a collapsible tool-arguments disclosure header
+   * without aria-expanded, or a source chip), while refusing to merge multiple separate consent cards.
+   */
+  function distillConsentActionTuple(buttons) {
+    if (!Array.isArray(buttons) || buttons.length < 2) return null;
+    const ordered = sortElementsInVisualOrder(buttons);
+    const rejectBtns = [];
+    const confirmBtns = [];
+    const tuple = [];
+    for (const b of ordered) {
+      const lbl = readActionElementLabel(b);
+      if (!lbl) continue;
+      if (REJECT_SIBLING_LABEL_RE.test(lbl)) {
+        rejectBtns.push(b);
+        tuple.push(b);
+      } else if (isExplicitConfirmButtonLabel(lbl)) {
+        confirmBtns.push(b);
+        tuple.push(b);
+      }
+    }
+    if (rejectBtns.length !== 1) return null;
+    if (confirmBtns.length !== 1 && confirmBtns.length !== 2) return null;
+    if (tuple[0] !== rejectBtns[0]) return null;
+    return tuple;
   }
 
   function isMaterialActionButton(el) {
@@ -812,6 +994,7 @@
       for (let depth = 0; cur && depth < 9; depth++) {
         if (isPageOrTurnShell(cur)) break;
         if (closestAcrossShadow(cur, EDGE_EXTENSION_SELECTOR)) break;
+        if (containerHasEditableControl(cur)) break;
         const cardText = extractDeepText(cur, 6000);
 
         let insideActionBtns = actionableButtons.filter(
@@ -820,10 +1003,16 @@
             !closestAcrossShadow(b, COMPOSER_SURFACE_SELECTOR) &&
             isDescendantAcrossShadow(b, cur)
         );
-        // Always prefer Material action buttons when 2 or 3 exist (avoids counting non-Material accordion headers like "Tool: ctx execute")
+        // Always prefer Material action buttons when 2 or 3 exist, or distill an exact consent tuple if extra disclosure buttons remain
         const onlyMat = insideActionBtns.filter(isMaterialActionButton);
-        if (onlyMat.length === 2 || onlyMat.length === 3) {
+        const distilledMat = distillConsentActionTuple(onlyMat);
+        const distilledAll = distillConsentActionTuple(insideActionBtns);
+        if (distilledMat) {
+          insideActionBtns = distilledMat;
+        } else if (onlyMat.length === 2 || onlyMat.length === 3) {
           insideActionBtns = onlyMat;
+        } else if (distilledAll) {
+          insideActionBtns = distilledAll;
         }
         insideActionBtns = sortElementsInVisualOrder(insideActionBtns);
         if (insideActionBtns.length === 2 || insideActionBtns.length === 3) {
@@ -842,6 +1031,7 @@
               structuralAnchor: 'lm_task_permissions',
               structuralVerified: true,
               hasRejectSibling: true,
+              hasEditableControl: false,
             });
           }
           break;
@@ -859,12 +1049,12 @@
         Boolean(closestAcrossShadow(b, RESPONSE_OR_MODAL_CONTAINER_SELECTOR))
     );
 
-    const bucketsByHop = [new Map(), new Map(), new Map(), new Map()];
+    const bucketsByHop = [new Map(), new Map(), new Map(), new Map(), new Map(), new Map()];
     for (const btn of materialBtns) {
       if (claimedButtons.has(btn)) continue;
-      // Group across up to 4 ancestor hops (handles deeply wrapped Angular button hosts where each button has sibling_idx=0)
+      // Group across up to 6 ancestor hops (handles deeply wrapped Angular/Shadow-DOM button hosts)
       let anc = getParentAcrossShadow(btn);
-      for (let hop = 0; anc && hop < 4; hop++) {
+      for (let hop = 0; anc && hop < 6; hop++) {
         if (isPageOrTurnShell(anc)) break;
         const bucketMap = bucketsByHop[hop];
         if (!bucketMap.has(anc)) bucketMap.set(anc, []);
@@ -875,14 +1065,16 @@
     }
 
     for (let hop = 0; hop < bucketsByHop.length; hop++) {
-      for (const [groupEl, btns] of bucketsByHop[hop].entries()) {
-        if (btns.length !== 2 && btns.length !== 3) continue;
+      for (const [groupEl, rawBtns] of bucketsByHop[hop].entries()) {
+        const distilledGroup = distillConsentActionTuple(rawBtns);
+        const btns = distilledGroup || ((rawBtns.length === 2 || rawBtns.length === 3) ? rawBtns : null);
+        if (!btns) continue;
         if (btns.some((b) => claimedButtons.has(b))) continue;
         // Walk up from the button group to the smallest card containing header + server/tool name
         let cardEl = groupEl;
-        for (let depth = 0; cardEl && depth < 8; depth++) {
+        for (let depth = 0; cardEl && depth < 9; depth++) {
           if (isPageOrTurnShell(cardEl)) break;
-          if (seenContainers.has(cardEl)) {
+          if (seenContainers.has(cardEl) || containerHasEditableControl(cardEl)) {
             cardEl = null;
             break;
           }
@@ -891,8 +1083,15 @@
             (b) => isMaterialActionButton(b) && isDescendantAcrossShadow(b, cardEl)
           );
           if (allMaterialBtnsInCard.length > 3) {
-            cardEl = null;
-            break;
+            const distilledCardTuple = distillConsentActionTuple(allMaterialBtnsInCard);
+            const sameTuple =
+              distilledCardTuple &&
+              distilledCardTuple.length === btns.length &&
+              distilledCardTuple.every((b, idx) => b === btns[idx]);
+            if (!sameTuple) {
+              cardEl = null;
+              break;
+            }
           }
           // Once container holds meaningful card text beyond just the button labels themselves, accept it as the card
           const buttonsTextLen = btns.reduce((acc, b) => acc + extractDeepText(b, 80).length, 0);
@@ -912,6 +1111,7 @@
                 structuralAnchor: 'material_action_group',
                 structuralVerified: true,
                 hasRejectSibling: true,
+                hasEditableControl: false,
               });
             }
             break;
@@ -930,12 +1130,12 @@
       if (closestAcrossShadow(b, EDGE_EXTENSION_SELECTOR)) return false;
       if (closestAcrossShadow(b, COMPOSER_SURFACE_SELECTOR)) return false;
       if (!closestAcrossShadow(b, RESPONSE_OR_MODAL_CONTAINER_SELECTOR)) return false;
-      const lbl = extractDeepText(b, 80);
+      const lbl = readActionElementLabel(b);
       if (!lbl || lbl.length > 48) return false;
       if (typeof b.getBoundingClientRect === 'function') {
         try {
           const r = b.getBoundingClientRect();
-          if (r && r.width > 0 && r.width < 56) return false;
+          if (r && r.width > 0 && r.width < 56 && !isExplicitConsentButtonLabel(lbl)) return false;
         } catch {
           // ignore
         }
@@ -943,10 +1143,10 @@
       return true;
     });
 
-    const genericBucketsByHop = [new Map(), new Map(), new Map(), new Map()];
+    const genericBucketsByHop = [new Map(), new Map(), new Map(), new Map(), new Map(), new Map()];
     for (const btn of genericBtns) {
       let anc = getParentAcrossShadow(btn);
-      for (let hop = 0; anc && hop < 4; hop++) {
+      for (let hop = 0; anc && hop < 6; hop++) {
         if (isPageOrTurnShell(anc)) break;
         const bucketMap = genericBucketsByHop[hop];
         if (!bucketMap.has(anc)) bucketMap.set(anc, []);
@@ -957,30 +1157,36 @@
     }
 
     for (let hop = 0; hop < genericBucketsByHop.length; hop++) {
-      for (const [groupEl, btns] of genericBucketsByHop[hop].entries()) {
-        if (btns.length !== 2 && btns.length !== 3) continue;
+      for (const [groupEl, rawBtns] of genericBucketsByHop[hop].entries()) {
+        const distilledGeneric = distillConsentActionTuple(rawBtns);
+        const btns = distilledGeneric || ((rawBtns.length === 2 || rawBtns.length === 3) ? rawBtns : null);
+        if (!btns) continue;
         if (btns.some((b) => claimedButtons.has(b))) continue;
         const orderedBtns = sortElementsInVisualOrder(btns);
-        const firstLabel = extractDeepText(orderedBtns[0], 80);
-        const lastLabel = extractDeepText(orderedBtns[orderedBtns.length - 1], 80);
+        const firstLabel = readActionElementLabel(orderedBtns[0]);
+        const lastLabel = readActionElementLabel(orderedBtns[orderedBtns.length - 1]);
         const firstIsReject = REJECT_SIBLING_LABEL_RE.test(firstLabel);
-        const hasConfirmBtnLabel =
-          ALLOW_ONCE_LABEL_RE.test(lastLabel) ||
-          ALLOW_GENERIC_LABEL_RE.test(lastLabel) ||
-          ALLOW_ALWAYS_LABEL_RE.test(lastLabel);
+        const hasConfirmBtnLabel = isExplicitConfirmButtonLabel(lastLabel);
 
         let cardEl = groupEl;
-        for (let depth = 0; cardEl && depth < 8; depth++) {
+        for (let depth = 0; cardEl && depth < 9; depth++) {
           if (isPageOrTurnShell(cardEl)) break;
-          if (seenContainers.has(cardEl)) {
+          if (seenContainers.has(cardEl) || containerHasEditableControl(cardEl)) {
             cardEl = null;
             break;
           }
           const cardText = extractDeepText(cardEl, 6000);
           const allGenericInCard = genericBtns.filter((b) => isDescendantAcrossShadow(b, cardEl));
           if (allGenericInCard.length > 3) {
-            cardEl = null;
-            break;
+            const distilledCardTuple = distillConsentActionTuple(allGenericInCard);
+            const sameTuple =
+              distilledCardTuple &&
+              distilledCardTuple.length === orderedBtns.length &&
+              distilledCardTuple.every((b, idx) => b === orderedBtns[idx]);
+            if (!sameTuple) {
+              cardEl = null;
+              break;
+            }
           }
           const buttonsTextLen = orderedBtns.reduce((acc, b) => acc + extractDeepText(b, 80).length, 0);
           const hasCue = PHRASE_RE.test(cardText) || MCP_CONTEXT_CUE_RE.test(cardText);
@@ -1000,6 +1206,7 @@
                 structuralAnchor: 'response_action_group',
                 structuralVerified: true,
                 hasRejectSibling: firstIsReject,
+                hasEditableControl: false,
               });
             }
             break;
@@ -1042,6 +1249,20 @@
       return {
         allow: false,
         reason: 'SKIPPED_NON_CONSENT_SURFACE',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
+        blockedBy: null,
+      };
+    }
+    if (
+      cardInfo.hasEditableControl === true ||
+      (cardInfo.container && containerHasEditableControl(cardInfo.container))
+    ) {
+      return {
+        allow: false,
+        reason: 'SKIPPED_EDITABLE_FORM_DIALOG',
         matchedApp: null,
         matchedTool: null,
         matchedPhrase: null,
@@ -1118,9 +1339,11 @@
         : `${rawCardText.slice(0, 5487)} ${rawCardText.slice(-512)}`;
     const denylistHeaderOrFull = extractCardHeaderForDenylist(cardText, userConfig);
     const { matchedApp, matchedTool } = matchLocalHarnessIdentity(denylistHeaderOrFull, userConfig);
-    // For unknown/non-Harness apps, ALWAYS scan both head and tail of rawCardText so >6KB payloads never hide trailing denylist metadata.
+    const trustedKnowledge = matchTrustedKnowledgeConnector(denylistHeaderOrFull);
+    // For unknown/non-Harness apps (excluding trusted Gemini Notebook retrieval whose query payload was stripped while preserving trailing metadata),
+    // ALWAYS scan both head and tail of rawCardText so >6KB payloads never hide trailing denylist metadata.
     const denylistScanTarget =
-      matchedApp || matchedTool
+      matchedApp || matchedTool || trustedKnowledge
         ? denylistHeaderOrFull
         : rawCardText.length <= 6000
           ? rawCardText
@@ -1214,16 +1437,35 @@
       };
     }
 
-    // Structural fast-path: Verified DOM permission card (e.g. `lm_task_permissions` or Material 2/3-button consent group)
-    // + passed Hard Denylist + matched Harness/Gemigravity MCP app/tool -> approve WITHOUT requiring localized UI wording!
+    // Structural fast-path (v6.4.2 hardened):
+    // - Official `lm_task_permissions` anchor retains language-independent approval (no localized button regex needed).
+    // - Non-link structural anchors (`material_action_group`, `response_action_group`, or unspecified) MUST carry an
+    //   explicit Allow/Confirm button label (`isAllowOnceBtn || isAllowGenericBtn || isAllowAlwaysBtn`) so ordinary
+    //   2-button dialogs (`[取消, 保存]`, `[Cancel, Save]`, `[取消, 分享]`) whose text happens to mention `agent-studio`
+    //   or `harness` are NEVER auto-clicked.
     if (isStructuralVerified) {
+      const isExplicitPermLinkAnchor =
+        cardInfo.structuralAnchor === 'lm_task_permissions_link' ||
+        cardInfo.structuralAnchor === 'lm_task_permissions';
+      const hasConfirmBtnLabel = isAllowOnceBtn || isAllowGenericBtn || isAllowAlwaysBtn;
+      if (isExplicitPermLinkAnchor || hasConfirmBtnLabel) {
+        return {
+          allow: true,
+          reason: 'APPROVED_HARNESS_MCP_STRUCTURAL',
+          matchedApp,
+          matchedTool,
+          matchedPhrase: cardInfo.structuralAnchor || 'structural',
+          phraseArmed: true,
+          blockedBy: null,
+        };
+      }
       return {
-        allow: true,
-        reason: 'APPROVED_HARNESS_MCP_STRUCTURAL',
-        matchedApp,
-        matchedTool,
-        matchedPhrase: cardInfo.structuralAnchor || 'structural',
-        phraseArmed: true,
+        allow: false,
+        reason: 'NOT_CONFIRM_BUTTON',
+        matchedApp: null,
+        matchedTool: null,
+        matchedPhrase: null,
+        phraseArmed: false,
         blockedBy: null,
       };
     }
@@ -1679,7 +1921,10 @@
       isDisclosureOrIconButton,
       isMaterialActionButton,
       isPageOrTurnShell,
+      containerHasEditableControl,
+      matchTrustedKnowledgeConnector,
       extractCardHeaderForDenylist,
+      distillConsentActionTuple,
       selectStructuralActionButton,
       findStructuralConsentCards,
       createPhraseGateState,
@@ -1923,6 +2168,7 @@
     for (let depth = 0; cur && depth < 12; depth++) {
       if (isPageOrTurnShell(cur)) break;
       if (closestAcrossShadow(cur, EDGE_EXTENSION_SELECTOR)) return null;
+      if (containerHasEditableControl(cur)) return null;
       const cardText = extractDeepText(cur, 6000);
 
       const siblingButtons = actionableButtons.filter(
@@ -1934,7 +2180,7 @@
           getButtonLabel(btn).length +
           siblingButtons.reduce((acc, b) => acc + getButtonLabel(b).length, 0);
         if (cardText.length >= buttonsTextLen + 10) {
-          return { container: cur, cardText, siblingButtons, hasRejectSibling: true };
+          return { container: cur, cardText, siblingButtons, hasRejectSibling: true, hasEditableControl: false };
         }
       }
       cur = getParentAcrossShadow(cur);
@@ -1975,8 +2221,9 @@
       badge.style.color = '#fef3c7';
     } else {
       const armedTag = phraseSnap.armed ? ' [ARMED]' : '';
+      const vetoTag = state.blockedCount > 0 ? ` [VETO:${state.blockedCount}]` : '';
       const modeTag = state.allowAllNonBlocked ? 'AllSafe' : 'Harness';
-      badge.textContent = `MCP Allow v${SCRIPT_VERSION}: ${modeTag} (${state.approvedCount})${armedTag}`;
+      badge.textContent = `MCP Allow v${SCRIPT_VERSION}: ${modeTag} (${state.approvedCount})${vetoTag}${armedTag}`;
       badge.style.background = 'rgba(6, 78, 59, 0.86)';
       badge.style.borderColor = 'rgba(16, 185, 129, 0.55)';
       badge.style.color = '#d1fae5';
@@ -2298,13 +2545,19 @@
     );
     for (const sc of structuralCards) {
       if (!sc || !sc.btn || clickedButtons.has(sc.btn)) continue;
+      const scLabel = getButtonLabel(sc.btn) || sc.selectedSlot;
+      const isPermLinkAnchor =
+        sc.structuralAnchor === 'lm_task_permissions' ||
+        sc.structuralAnchor === 'lm_task_permissions_link';
+      const scRank = isPermLinkAnchor || rankConfirmButton(scLabel, state.preferAlwaysAllow) > 0 ? 100 : 0;
       candidatesByContainer.set(sc.container, {
         btn: sc.btn,
-        label: getButtonLabel(sc.btn) || sc.selectedSlot,
-        rank: 100,
+        label: scLabel,
+        rank: scRank,
         container: sc.container,
         cardText: sc.cardText,
-        hasRejectSibling: true,
+        hasRejectSibling: Boolean(sc.hasRejectSibling),
+        hasEditableControl: Boolean(sc.hasEditableControl),
         structuralVerified: true,
         structuralAnchor: sc.structuralAnchor,
         selectedSlot: sc.selectedSlot,
@@ -2334,6 +2587,7 @@
           container: found.container,
           cardText: found.cardText,
           hasRejectSibling: found.hasRejectSibling,
+          hasEditableControl: Boolean(found.hasEditableControl),
           structuralVerified: false,
           structuralAnchor: null,
           selectedSlot: null,
@@ -2358,9 +2612,11 @@
 
       const verdict = evaluateConsentCardScope(
         {
+          container: cand.container,
           cardText,
           buttonLabel: cand.label,
           hasRejectSibling: cand.hasRejectSibling,
+          hasEditableControl: Boolean(cand.hasEditableControl) || containerHasEditableControl(cand.container),
           structuralVerified: cand.structuralVerified,
           structuralAnchor: cand.structuralAnchor,
           selectedSlot: cand.selectedSlot,

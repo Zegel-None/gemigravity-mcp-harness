@@ -82,21 +82,23 @@
 
     _syncQuillAndHostEvents(el, str) {
       if (!el) return;
+      const s = String(str || "");
+      const isMultiline = /[\r\n]/.test(s);
       try {
-        if (el.classList && typeof el.classList.remove === "function" && String(str || "").trim().length > 0) {
+        if (el.classList && typeof el.classList.remove === "function" && s.trim().length > 0) {
           el.classList.remove("ql-blank");
         }
       } catch {}
       try {
         if (typeof el.dispatchEvent === "function") {
-          if (typeof InputEvent < "u") {
+          if (typeof InputEvent < "u" && !isMultiline) {
             el.dispatchEvent(
               new InputEvent("beforeinput", {
                 bubbles: true,
                 cancelable: true,
                 composed: true,
                 inputType: "insertText",
-                data: str,
+                data: s,
               })
             );
             el.dispatchEvent(
@@ -104,7 +106,16 @@
                 bubbles: true,
                 composed: true,
                 inputType: "insertText",
-                data: str,
+                data: s,
+              })
+            );
+          } else if (typeof InputEvent < "u") {
+            el.dispatchEvent(
+              new InputEvent("input", {
+                bubbles: true,
+                composed: true,
+                inputType: "insertFromPaste",
+                data: null,
               })
             );
           } else {
@@ -127,21 +138,30 @@
 
     async insertText(text, opts) {
       if (opts && opts.source === "instructions") return false;
-      const str = String(text ?? "");
+      const str = String(text ?? "").replace(/\r\n?/g, "\n");
       if (!str.trim()) return false;
       const el = resolveEditor();
-      if (!el) return false;
-      const currentDraft = readEditorRawDraft(el);
-      if (currentDraft.trim().length > 0 && !(opts && opts.forceOverwriteDraft === true)) {
+      if (!el) {
+        this._lastInsertDiagnostics = { ok: false, reason: "editor_not_found" };
         return false;
       }
+      const currentDraft = readEditorRawDraft(el);
+      if (currentDraft.trim().length > 0 && !(opts && opts.forceOverwriteDraft === true)) {
+        this._lastInsertDiagnostics = { ok: false, reason: "draft_not_empty", draftLen: currentDraft.trim().length };
+        return false;
+      }
+      const wasBusyBefore = !!this.findVisibleStopControl(document);
+      const hasNewline = str.includes("\n");
+      const lines = str.split("\n");
+      let lastPara = null;
       try { if (typeof el.focus === "function") el.focus(); } catch {}
       if ("value" in el) {
         el.value = str;
       } else {
-        // Place DOM Selection/Range inside .ql-editor so background/unfocused tabs can run execCommand or Quill Delta sync
+        // Place DOM Selection/Range inside .ql-editor so single-line execCommand or Quill Delta sync starts cleanly
         try {
           if (
+            !hasNewline &&
             typeof window < "u" &&
             typeof window.getSelection === "function" &&
             typeof document.createRange === "function"
@@ -157,27 +177,34 @@
           }
         } catch {}
         let applied = false;
-        try {
-          if (typeof document.execCommand === "function") {
-            applied = document.execCommand("insertText", false, str) === true && readEditorRawDraft(el).trim().length > 0;
-          }
-        } catch {}
+        // CRITICAL: Never pass multiline strings containing '\n' to document.execCommand('insertText'),
+        // because Chromium Blink converts '\n' into InsertParagraphSeparator (inputType: 'insertParagraph'),
+        // which Gemini Web's Quill/rich-textarea intercepts as unmodified Enter -> immediate Send of line 1 only!
+        if (!hasNewline) {
+          try {
+            if (typeof document.execCommand === "function") {
+              applied = document.execCommand("insertText", false, str) === true && readEditorRawDraft(el).trim().length > 0;
+            }
+          } catch {}
+        }
         if (!applied) {
           if ("_text" in el) {
             el._text = str;
             try { if ("innerText" in el) el.innerText = str; } catch {}
+            applied = true;
           } else if (
-            el.classList &&
-            typeof el.classList.contains === "function" &&
-            el.classList.contains("ql-editor") &&
+            ((el.classList && typeof el.classList.contains === "function" && el.classList.contains("ql-editor")) || hasNewline) &&
             typeof document.createElement === "function" &&
             typeof el.appendChild === "function"
           ) {
             try {
-              while (el.firstChild && typeof el.removeChild === "function") {
-                el.removeChild(el.firstChild);
+              if (typeof el.removeChild === "function") {
+                while (el.firstChild) {
+                  el.removeChild(el.firstChild);
+                }
+              } else {
+                el.textContent = "";
               }
-              const lines = str.replace(/\r\n/g, "\n").split("\n");
               for (const line of lines) {
                 const p = document.createElement("p");
                 if (line.length > 0) {
@@ -186,6 +213,7 @@
                   p.appendChild(document.createElement("br"));
                 }
                 el.appendChild(p);
+                lastPara = p;
               }
               applied = readEditorRawDraft(el).trim().length > 0;
             } catch {}
@@ -196,7 +224,33 @@
           }
         }
       }
+      if (lastPara && typeof lastPara.dispatchEvent === "function") {
+        try {
+          lastPara.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          lastPara.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        } catch {}
+      }
       this._syncQuillAndHostEvents(el, str);
+      const afterDraft = readEditorRawDraft(el).replace(/\r\n?/g, "\n");
+      const prematureSubmit = !wasBusyBefore && !!this.findVisibleStopControl(document);
+      let lastNonEmptyLine = "";
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const t = lines[i].trim();
+        if (t) { lastNonEmptyLine = t; break; }
+      }
+      const tailAnchor = lastNonEmptyLine.slice(-Math.min(80, lastNonEmptyLine.length));
+      const tailVerified = !tailAnchor || afterDraft.includes(tailAnchor);
+      this._lastInsertDiagnostics = {
+        ok: !prematureSubmit && tailVerified && afterDraft.trim().length > 0,
+        expectedLen: str.length,
+        actualLen: afterDraft.length,
+        expectedLines: lines.length,
+        prematureSubmit,
+        tailVerified,
+      };
+      if (prematureSubmit || !tailVerified || afterDraft.trim().length === 0) {
+        return false;
+      }
       return true;
     },
 

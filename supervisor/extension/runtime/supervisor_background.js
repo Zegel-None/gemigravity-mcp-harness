@@ -415,13 +415,44 @@
           await postSupAck({ requestId: reqId, ok: false, error: "tab_not_allowed_ai_worker", tabId });
           return;
         }
-        const timeoutMs = action === "extract_media" ? 42000 : (action === "dispatch" ? 26000 : (action === "intervene" ? ((payload && (payload.interveneAction === "select_model" || payload.interveneAction === "download_zip")) ? 40000 : 22000) : 14000));
-        const resp = await sendTabMsgTimeout(tabId, {
+        const interveneAct = (action === "intervene" && payload && payload.interveneAction) ? String(payload.interveneAction) : "";
+        if (action === "dispatch" || interveneAct === "rescue" || interveneAct === "select_model" || interveneAct === "new_chat") {
+          try {
+            const liveTab = await chrome.tabs.get(tabId);
+            if (liveTab && !liveTab.active) {
+              await chrome.tabs.update(tabId, { active: true });
+            }
+          } catch {}
+        }
+        const timeoutMs = action === "extract_media" ? 42000 : (action === "dispatch" ? 34000 : (action === "intervene" ? ((interveneAct === "select_model" || interveneAct === "download_zip" || interveneAct === "rescue") ? 40000 : 22000) : 14000));
+        let resp = await sendTabMsgTimeout(tabId, {
           type: "supervisor:cmd",
           expectResponse: true,
           action,
           payload,
         }, timeoutMs);
+        if (resp && !resp.ok && resp.error === "tab_timeout") {
+          let tabDiagnostics = { tabId };
+          try {
+            const tInfo = await chrome.tabs.get(tabId);
+            const wInfo = tInfo && tInfo.windowId ? await chrome.windows.get(tInfo.windowId) : null;
+            tabDiagnostics = {
+              tabId,
+              active: Boolean(tInfo && tInfo.active),
+              discarded: Boolean(tInfo && tInfo.discarded),
+              status: tInfo && tInfo.status ? String(tInfo.status) : "",
+              windowId: tInfo && tInfo.windowId ? tInfo.windowId : null,
+              windowState: wInfo && wInfo.state ? String(wInfo.state) : "",
+              windowFocused: Boolean(wInfo && wInfo.focused),
+            };
+          } catch {}
+          resp = {
+            ...resp,
+            error: "tab_timeout_or_window_occluded",
+            hint: "Target tab timed out (Chromium throttles/freezes fully occluded or minimized windows on secondary monitors). Un-minimize or uncover the worker browser window and retry.",
+            tabDiagnostics,
+          };
+        }
         await postSupAck({ requestId: reqId, tabId, ...(resp || { ok: false, error: "no_response" }) });
         return;
       }

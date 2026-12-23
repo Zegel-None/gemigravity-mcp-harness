@@ -183,4 +183,5 @@ When a long mission has a JSON contract (e.g. `<REPO_ROOT>/config/missions/*.con
 - Never touch unbound/protected personal tabs.
 - Never call `new_app` for context rotation on an existing project.
 - Never approve a Tier-2 CR that relaxes quality gates or weakens hard red lines (must escalate to User).
+- Never kill underlying stdio MCP child processes (`lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`, `harness-stdio-shim.mjs`, `context-mode`) AND never let Build run `harness-services.ps1 stop|restart edge-3006` from inside `ctx_execute` (hard-blocked by `REFUSED_SELF_KILL`; Build must emit `[[SUPERVISOR_BLOCKED: need local host to restart edge-3006]]` and only the external local host restarts gateways when Build is idle).
 - Never hide or silently skip tool errors, failed reloads, or degraded monitoring.

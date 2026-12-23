@@ -212,7 +212,7 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   };
   vm.createContext(sandbox);
   vm.runInContext(fnSource, sandbox);
-  return { handle: sandbox.__testHandle, calls, root };
+  return { handle: sandbox.__testHandle, calls, root, sandbox, adapter };
 }
 
 // Test A: AI Studio Build inspect + sentinel parsing
@@ -1375,5 +1375,179 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   const bgSubOk = await bgAd.submitForm();
   assert.equal(bgSubOk, true);
   assert.equal(bgSendClicks, 1, 'Unlocked Send button in background tab must be clicked cleanly');
+
+  // Test C4 (Fact 1B): Foreground Gemini tab where execCommand('insertText') WOULD truncate & prematurely fire Enter-to-Send on '\n'
+  let fgExecCalls = 0;
+  let fgPrematureSent = false;
+  const fgQl = {
+    tagName: 'DIV',
+    isConnected: true,
+    hidden: false,
+    firstChild: null,
+    children: [],
+    textContent: '',
+    innerText: '',
+    _classes: new Set(['ql-editor', 'ql-blank']),
+    classList: {
+      contains(c) { return fgQl._classes.has(c); },
+      remove(c) { fgQl._classes.delete(c); },
+    },
+    closest(sel) { return sel.includes('rich-textarea') ? realHost : null; },
+    appendChild(ch) {
+      fgQl.children.push(ch);
+      fgQl.firstChild = fgQl.children[0] || null;
+      fgQl.textContent = fgQl.children.map((p) => p.textContent || '').join('\n');
+      fgQl.innerText = fgQl.textContent;
+    },
+    removeChild(ch) {
+      fgQl.children = fgQl.children.filter((x) => x !== ch);
+      fgQl.firstChild = fgQl.children[0] || null;
+    },
+    focus() {},
+    dispatchEvent() { return true; },
+  };
+  const fgAdapterSb = {
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    document: {
+      execCommand: (_cmd, _ui, val) => {
+        fgExecCalls += 1;
+        // Simulate Chromium Blink + Gemini rich-textarea bug: if '\n' reaches execCommand, only line 1 is kept and Enter-submit fires!
+        if (String(val || '').includes('\n')) {
+          fgPrematureSent = true;
+          fgQl.textContent = String(val).split('\n')[0];
+          fgQl.innerText = fgQl.textContent;
+          return true;
+        }
+        fgQl.textContent = String(val || '');
+        fgQl.innerText = fgQl.textContent;
+        return true;
+      },
+      createElement: (t) => ({ tagName: t.toUpperCase(), textContent: '', appendChild() {}, dispatchEvent() { return true; } }),
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        if (sel.includes('ql-editor')) return [fgQl];
+        if (sel.includes('stop') && fgPrematureSent) {
+          return [{ tagName: 'BUTTON', isConnected: true, hidden: false, disabled: false, getAttribute: () => 'Stop response', textContent: 'Stop' }];
+        }
+        if (sel.includes('send-button')) return [bgSendBtn];
+        return [];
+      },
+    },
+    Event: class { constructor(t, o) { this.type = t; this.opts = o; } },
+    InputEvent: class { constructor(t, o) { this.type = t; this.inputType = o?.inputType; this.data = o?.data; } },
+    KeyboardEvent: class { constructor(t, o) { this.type = t; this.key = o?.key; } },
+    setTimeout: (fn) => { fn(); return 1; },
+  };
+  fgAdapterSb.globalThis = fgAdapterSb;
+  vm.createContext(fgAdapterSb);
+  vm.runInContext(fs.readFileSync(path.resolve(__TEST_DIR, '..', 'extension', 'runtime', 'gemini_silent_adapter.js'), 'utf8'), fgAdapterSb);
+  const fgAd = fgAdapterSb.window.__mcpSilentAdapter;
+  const multilinePrompt = 'Header Line 1\n\nMiddle Line 3 with details\nFinal Tail Anchor Line 4';
+  const fgInsOk = await fgAd.insertText(multilinePrompt);
+  assert.equal(fgInsOk, true, 'Foreground multiline insertText must succeed without premature Enter truncation');
+  assert.equal(fgExecCalls, 0, 'Must NEVER pass multiline prompt containing \\n to document.execCommand("insertText")');
+  assert.equal(fgPrematureSent, false, 'Must NEVER trigger premature Enter-to-Send during multiline insertion');
+  assert.equal(fgQl.children.length, 4, 'All 4 multiline lines (including blank line) must be built as Quill <p> paragraphs');
+  assert.ok(fgQl.textContent.includes('Final Tail Anchor Line 4'), 'Tail line after \\n must remain intact in composer');
 }
-console.log('ALL SUPERVISOR BRIDGE VM TESTS PASSED (26/26, including Wave 2 Test C3 Gemini silent bridge + manifest 3-way isolation)!');
+
+// --- Test C5 (Fact 1A): AI Studio Build disabled Send button auto-heals unset Model Selection (None -> Carbon) & surfaces submitDiagnostics when unhealable ---
+{
+  // 5a) Auto-heal path: Send button starts disabled because Settings -> Chat -> #mat-select-1 is "None"; selecting Gemini 4 Carbon unlocks Send button!
+  const sbHeal = makeSandbox({ siteMode: 'aistudio_build', draft: '' });
+  let curHealDraft = '';
+  sbHeal.adapter.captureComposerSnapshot = () => ({ draft: curHealDraft });
+  sbHeal.adapter.insertText = async (txt) => { curHealDraft = String(txt || ''); return true; };
+  const sendBtn = new MockEl('button', { class: 'send-button', 'aria-label': '发送', 'aria-disabled': 'true' }, '发送');
+  sendBtn.disabled = true;
+  let modelValue = 'None';
+  const matSelectVal = new MockEl('span', { class: 'mat-mdc-select-value-text' }, 'None');
+  const matSelect = new MockEl('mat-select', { id: 'mat-select-1', role: 'combobox', 'aria-label': 'Select model for chat' }, '');
+  matSelect.appendChild(matSelectVal);
+  const settingsDlg = new MockEl('mat-dialog-container', { role: 'dialog' }, 'Select model for chat');
+  settingsDlg.appendChild(matSelect);
+  const closeDlgBtn = new MockEl('button', { 'aria-label': 'Close' }, 'Close');
+  settingsDlg.appendChild(closeDlgBtn);
+  let dlgOpen = false;
+  let optsOpen = false;
+  const settingsBtn = new MockEl('button', { 'aria-label': 'Settings' }, 'Settings');
+  settingsBtn.click = () => { dlgOpen = true; };
+  matSelect.click = () => { optsOpen = true; };
+  const optCarbon = new MockEl('mat-option', { role: 'option' }, 'Gemini 4 Carbon');
+  optCarbon.click = () => {
+    modelValue = 'Gemini 4 Carbon';
+    matSelectVal._text = 'Gemini 4 Carbon';
+    sendBtn.disabled = false;
+    sendBtn.attrs['aria-disabled'] = 'false';
+    optsOpen = false;
+  };
+  closeDlgBtn.click = () => { dlgOpen = false; };
+  sendBtn.click = () => {
+    if (!sendBtn.disabled) {
+      curHealDraft = '';
+    }
+  };
+  sbHeal.adapter.submitForm = async () => {
+    if (sendBtn.disabled) return false;
+    curHealDraft = '';
+    return true;
+  };
+  const origQsa = sbHeal.sandbox.document.querySelectorAll.bind(sbHeal.sandbox.document);
+  const origQs = sbHeal.sandbox.document.querySelector.bind(sbHeal.sandbox.document);
+  sbHeal.sandbox.document.querySelector = (sel) => {
+    if (sel === '#mat-select-1') return dlgOpen ? matSelect : null;
+    return origQs(sel);
+  };
+  sbHeal.sandbox.document.querySelectorAll = (sel) => {
+    if (sel.includes('button.send-button')) return [sendBtn];
+    if (sel.includes('mat-dialog-container') && sel.includes('aside')) return dlgOpen ? [settingsDlg] : [];
+    if (sel === 'mat-select, [role="combobox"]') return dlgOpen ? [matSelect] : [];
+    if (sel === 'button, [role=button]') return [settingsBtn, sendBtn];
+    if (sel.includes('mat-option')) return (dlgOpen && optsOpen) ? [optCarbon] : [];
+    return origQsa(sel);
+  };
+  const healRes = await sbHeal.handle('dispatch', {
+    prompt: 'Build multi-kilobyte verification task',
+    desiredModel: 'carbon',
+    autoSubmit: true,
+  });
+  assert.equal(healRes.ok, true, `Auto-heal should unlock disabled Build Send button and submit cleanly: ${JSON.stringify(healRes)}`);
+  assert.equal(healRes.submitted, true);
+  assert.equal(modelValue, 'Gemini 4 Carbon');
+  assert.equal(healRes.modelAutoHeal?.healed, true);
+  assert.equal(healRes.modelAutoHeal?.wasUnset, true);
+
+  // 5b) Unhealable disabled Send button after "Agent execution terminated due to error." -> returns explicit error, hint & submitDiagnostics (never blind!)
+  const sbLocked = makeSandbox({ siteMode: 'aistudio_build', draft: '' });
+  let curLockedDraft = '';
+  sbLocked.adapter.captureComposerSnapshot = () => ({ draft: curLockedDraft });
+  sbLocked.adapter.insertText = async (txt) => { curLockedDraft = String(txt || ''); return true; };
+  sbLocked.adapter.submitForm = async () => false;
+  const lockedBtn = new MockEl('button', { class: 'send-button', 'aria-label': '发送', 'aria-disabled': 'true' }, '发送');
+  lockedBtn.disabled = true;
+  const liveAnnouncer = new MockEl('div', { id: 'cdk-live-announcer-0' }, '错误：Agent execution terminated due to error.');
+  const origQsa2 = sbLocked.sandbox.document.querySelectorAll.bind(sbLocked.sandbox.document);
+  sbLocked.sandbox.document.querySelectorAll = (sel) => {
+    if (sel.includes('button.send-button')) return [lockedBtn];
+    if (sel.includes('#cdk-live-announcer-0')) return [liveAnnouncer];
+    return origQsa2(sel);
+  };
+  const lockRes = await sbLocked.handle('dispatch', {
+    prompt: 'Attempt dispatch while Build Send button is locked',
+    autoSubmit: true,
+  });
+  assert.equal(lockRes.ok, false);
+  assert.equal(lockRes.submitted, false);
+  assert.equal(lockRes.error, 'send_button_disabled_after_agent_error');
+  assert.ok(lockRes.hint && lockRes.hint.includes('select_model'));
+  assert.equal(lockRes.submitDiagnostics?.sendButtonFound, true);
+  assert.equal(lockRes.submitDiagnostics?.sendButtonEnabled, false);
+  assert.equal(lockRes.submitDiagnostics?.agentTerminatedError, true);
+
+  // Rescue also returns structured error & submitDiagnostics instead of blind {ok: false, submitted: false}
+  const rescueLockRes = await sbLocked.handle('intervene', { interveneAction: 'rescue' });
+  assert.equal(rescueLockRes.ok, false);
+  assert.equal(rescueLockRes.error, 'send_button_disabled_after_agent_error');
+  assert.equal(rescueLockRes.submitDiagnostics?.sendButtonEnabled, false);
+}
+console.log('ALL SUPERVISOR BRIDGE VM TESTS PASSED (28/28, including Wave 2 Test C3-C5 multiline + Build self-heal & diagnostics)!');

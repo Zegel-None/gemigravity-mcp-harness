@@ -9,7 +9,7 @@
   powershell -ExecutionPolicy Bypass -File D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\harness-services.ps1 stop
 #>
 param(
-  [ValidateSet('start', 'stop', 'restart', 'status')]
+  [ValidateSet('start', 'stop', 'restart', 'status', 'self-test')]
   [string]$Action = 'status',
   [string[]]$Services = @('bridge17755', 'slot1-17881', 'edge-3006', 'streamable-3008', 'dashboard-3000', 'watch-minimize')
 )
@@ -192,6 +192,45 @@ function Get-ServicePid($def) {
   return (Get-ListeningPid $def.Port)
 }
 
+function Get-AncestorPidSet([int]$startPid = $PID) {
+  $ancestors = New-Object System.Collections.Generic.HashSet[int]
+  [void]$ancestors.Add($startPid)
+  try {
+    $parentByPid = @{}
+    foreach ($p in (Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+      $parentByPid[[int]$p.ProcessId] = [int]$p.ParentProcessId
+    }
+    $cur = $startPid
+    for ($hop = 0; $hop -lt 64; $hop++) {
+      if (-not $parentByPid.ContainsKey($cur)) { break }
+      $par = $parentByPid[$cur]
+      if ($par -le 0 -or $ancestors.Contains($par)) { break }
+      [void]$ancestors.Add($par)
+      $cur = $par
+    }
+  } catch {}
+  return $ancestors
+}
+
+function Find-SelfKillConflict($targetNames, $pidMap, [int]$callerPid = $PID) {
+  $ancestors = Get-AncestorPidSet $callerPid
+  foreach ($name in $targetNames) {
+    $def = $ServiceDefs[$name]
+    $candidatePids = New-Object System.Collections.Generic.HashSet[int]
+    if ($pidMap.ContainsKey($name) -and [int]$pidMap[$name] -gt 0) {
+      [void]$candidatePids.Add([int]$pidMap[$name])
+    }
+    $livePid = Get-ServicePid $def
+    if ($livePid) { [void]$candidatePids.Add([int]$livePid) }
+    foreach ($cp in $candidatePids) {
+      if ($ancestors.Contains($cp)) {
+        return [PSCustomObject]@{ Service = $name; TargetPid = $cp; CallerPid = $callerPid }
+      }
+    }
+  }
+  return $null
+}
+
 function Stop-OneService($name, $pidMap) {
   $def = $ServiceDefs[$name]
   $pidsToKill = New-Object System.Collections.Generic.HashSet[int]
@@ -233,14 +272,66 @@ function Start-OneService($name, $pidMap) {
   $pidMap[$name] = [int]$res.ProcessId
 }
 
+if ($Action -eq 'self-test') {
+  $anc = Get-AncestorPidSet $PID
+  if (-not $anc.Contains($PID)) {
+    [Console]::Error.WriteLine("SELF_TEST_FAIL: current PID $PID missing from ancestor set")
+    exit 1
+  }
+  $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction SilentlyContinue).ParentProcessId
+  if ($parentId -and [int]$parentId -gt 0 -and (-not $anc.Contains([int]$parentId))) {
+    [Console]::Error.WriteLine("SELF_TEST_FAIL: parent PID $parentId missing from ancestor set")
+    exit 1
+  }
+  $fakeMap = @{ 'edge-3006' = [int]$parentId }
+  $conflict = Find-SelfKillConflict @('edge-3006') $fakeMap $PID
+  if (-not $conflict -or $conflict.Service -ne 'edge-3006') {
+    [Console]::Error.WriteLine("SELF_TEST_FAIL: failed to detect self-kill conflict against parent PID $parentId")
+    exit 1
+  }
+  $safeMap = @{ 'edge-3006' = 999999 }
+  $ancOnlySelf = $anc.Contains(999999)
+  if ($ancOnlySelf) {
+    [Console]::Error.WriteLine("SELF_TEST_FAIL: false positive on nonexistent PID 999999")
+    exit 1
+  }
+  Write-Output "SELF_TEST_OK caller=$PID parent=$parentId ancestors=$($anc.Count) detected=$($conflict.Service):$($conflict.TargetPid)"
+  exit 0
+}
+
 $pidMap = Read-PidMap
+# Split comma-delimited strings (e.g. pwsh -File harness-services.ps1 restart -Services edge-3006,streamable-3008)
+$expandedServices = foreach ($svc in $Services) {
+  foreach ($part in ([string]$svc -split ',')) {
+    $trimmed = $part.Trim()
+    if ($trimmed) { $trimmed }
+  }
+}
 # Accept legacy alias 'streamable-hub-3008' transparently and map to canonical 'streamable-3008'
-$normalizedServices = foreach ($svc in $Services) {
+$normalizedServices = foreach ($svc in $expandedServices) {
   if ($svc -eq 'streamable-hub-3008') { 'streamable-3008' } else { $svc }
 }
-$targets = $normalizedServices | Select-Object -Unique | Where-Object { $ServiceDefs.Contains($_) }
+$unknownServices = @($normalizedServices | Select-Object -Unique | Where-Object { -not $ServiceDefs.Contains($_) })
+if ($unknownServices.Count -gt 0) {
+  [Console]::Error.WriteLine("ERROR: Unknown service name(s): $($unknownServices -join ', '). Valid services: $($ServiceDefs.Keys -join ', ')")
+  exit 1
+}
+$targets = @($normalizedServices | Select-Object -Unique | Where-Object { $ServiceDefs.Contains($_) })
+if ($targets.Count -eq 0) {
+  [Console]::Error.WriteLine("ERROR: No target services specified. Valid services: $($ServiceDefs.Keys -join ', ')")
+  exit 1
+}
 
 if ($Action -eq 'stop' -or $Action -eq 'restart') {
+  $selfKill = Find-SelfKillConflict $targets $pidMap $PID
+  if ($selfKill) {
+    [Console]::Error.WriteLine(
+      "REFUSED_SELF_KILL: Caller (PID=$($selfKill.CallerPid)) is running inside target service '$($selfKill.Service)' (PID=$($selfKill.TargetPid)) process tree. " +
+      "Stopping/restarting it from inside would kill this script mid-flight and sever the active MCP SSE session. " +
+      "Do NOT retry from ctx_execute; emit [[SUPERVISOR_BLOCKED: need local host to restart $($selfKill.Service)]] so the local host/user restarts it externally when idle."
+    )
+    exit 2
+  }
   foreach ($s in $targets) { Stop-OneService $s $pidMap }
   Save-PidMap $pidMap
   if ($Action -eq 'restart') { Start-Sleep -Milliseconds 600 }

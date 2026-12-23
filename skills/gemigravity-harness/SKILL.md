@@ -45,6 +45,15 @@ Run `supergateway` v4.5.0 (`--outputTransport streamableHttp --stateful`) over f
 3. `edit_file` — stateless surgical patch via `lean-fs-mcp.mjs` (`<150B` folded output, zero `structuredContent`)
 4. `write_file` — new/small file write locked to `<= 150 lines / 6KB` to prevent `100x` full-file rewrites
 
+- **Edge `:3006` & Streamable `:3008` Workspace Roots, Post-Edit Guard & Stage Gate (`local-runtime/engines/`)**:
+  - `local-runtime/gateway-edge3006.json` (`edge-3006`) and `local-runtime/streamable-servers.json` (`streamable-3008`) MUST keep `HARNESS_ALLOWED_ROOTS` and `REPO_INTEL_SCAN_DIRS` aligned to cover `D:\Agent-Studio\gemigravity-mcp-harness` and the full workspace parent `D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini` so all existing and newly created sibling projects under `Gemini/` are automatically readable and indexed by CodeGraph/Srclight/ast-grep (`codebase_map`, `locate_symbol`, `inspect_symbol_and_callers`, `file_skeleton`, `ast_search`) without manual edits or restarts.
+  - `lean-fs-mcp.mjs` embeds `local-runtime/engines/lint-guard.mjs` (`ruff` / `biome` / `node --check` / `sqlite` / JSON / AI-elide guard): clean edits stay `<150B` silent; broken writes return immediate `[LINT-GUARD]` feedback.
+  - Run milestone verification via `node D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\engines\stage-gate.mjs --target <REPO_DIR> --profile quick|full|py|ts|sec|arch|api` (`ruff`, `ty`, `biome`, `knip`, `gitleaks`, `semgrep`, `depcruise`, `lint-imports`, `schemathesis`; `--doctor` checks all 10 binaries).
+  - Before orchestrating a project **outside** `D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini`, add its root (or parent workspace) to `HARNESS_ALLOWED_ROOTS` and `REPO_INTEL_ROOTS`/`REPO_INTEL_SCAN_DIRS` in `gateway-edge3006.json` & `streamable-servers.json`, then restart `edge-3006`/`streamable-3008` (only when Build is idle).
+  - **MCP Gateway Restart Boundary (Host-Only — NEVER from Build `ctx_execute`)**:
+    - **Build Worker**: NEVER kill child stdio MCP processes (`lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`, `harness-stdio-shim.mjs`, `context-mode`) AND NEVER run `harness-services.ps1 -Action stop|restart` against `edge-3006` from `ctx_execute` (standing inside `edge-3006`'s process tree severs the active SSE session and is hard-blocked by `REFUSED_SELF_KILL`). If harness gateway code changed and needs a restart, emit `[[SUPERVISOR_BLOCKED: need local host to restart edge-3006]]` instead.
+    - **Local Host / Human Terminal**: Only the external host (outside `edge-3006`'s tree, when Build is idle) restarts gateways via `harness-services.ps1 -Action restart -Services @('edge-3006','streamable-3008')`.
+
 ## 4. Zero-Token Supervision, Export & Single-Screen Ops
 
 - **0-Token Watching** (never poll in LLM loops):

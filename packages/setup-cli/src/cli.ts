@@ -49,9 +49,12 @@ if (
   typeof window === 'undefined' &&
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  typeof process.argv[1] === 'string'
+  typeof process.argv[1] === 'string' &&
+  typeof process.getBuiltinModule === 'function'
 ) {
-  void Promise.all([import('node:path'), import('node:url')]).then(([pathMod, urlMod]) => {
+  const pathMod = process.getBuiltinModule('node:path') as typeof import('node:path') | undefined;
+  const urlMod = process.getBuiltinModule('node:url') as typeof import('node:url') | undefined;
+  if (pathMod && urlMod) {
     const isDirectRun =
       pathMod.resolve(process.argv[1]) === pathMod.resolve(urlMod.fileURLToPath(import.meta.url));
     if (isDirectRun) {
@@ -65,5 +68,5 @@ if (
           process.exitCode = 1;
         });
     }
-  });
+  }
 }

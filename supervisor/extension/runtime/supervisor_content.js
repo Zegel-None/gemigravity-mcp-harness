@@ -871,6 +871,233 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const txt=String(snap.lastAssistantReply||"");
     return {ok:!0,source:"extension_dom_full",text:txt,length:txt.length,sentinel:snap.sentinel,network:snap.network||null};
   }
+  const fireMainComposerSync=()=>{
+    try{
+      if(typeof window<"u"&&typeof window.dispatchEvent==="function"&&typeof CustomEvent==="function"){
+        window.dispatchEvent(new CustomEvent("mcp-main-sync-composer"));
+      }
+    }catch{}
+  };
+  const collectSubmitDiagnostics=(adapter,modeHint)=>{
+    const mode=modeHint||getChannelMode();
+    const normS=(s)=>String(s||"").replace(/\s+/g," ").trim();
+    const isExtNode=(el)=>!!(el&&el.closest&&el.closest("#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar"));
+    const STOP_RE=/\b(stop|cancel)\b|停止|取消生成/i;
+    let sendBtn=null;
+    try{
+      const q=Array.from(document.querySelectorAll('button.send-button, ms-run-button button, button[data-test-id="send-button"], button[data-testid="send-button"], button[aria-label*="Send" i], button[aria-label*="Run" i], button[aria-label*="发送"], button[type="submit"]'));
+      for(const b of q){
+        if(!b||!isVis(b)||isExtNode(b))continue;
+        const lbl=normS(((b.getAttribute&&b.getAttribute("aria-label"))||"")+" "+(b.textContent||""));
+        if(STOP_RE.test(lbl)||(b.classList&&(b.classList.contains("stop-button")||b.classList.contains("stop-generating"))))continue;
+        sendBtn=b;
+        break;
+      }
+    }catch{}
+    const ariaDis=sendBtn&&sendBtn.getAttribute?String(sendBtn.getAttribute("aria-disabled")||""):"";
+    const classDis=Boolean(sendBtn&&sendBtn.classList&&typeof sendBtn.classList.contains==="function"&&sendBtn.classList.contains("disabled"));
+    const sendBtnEnabled=Boolean(sendBtn&&!sendBtn.disabled&&ariaDis!=="true"&&!classDis);
+    let liveAnnouncerText="";
+    try{
+      const alerts=Array.from(document.querySelectorAll('#cdk-live-announcer-0, [id^="cdk-live-announcer"], [role="alert"], .error-message, .error-banner, .mat-mdc-snack-bar-container'));
+      const parts=[];
+      for(const a of alerts){
+        const t=normS(a&&a.textContent);
+        if(t&&!parts.includes(t))parts.push(t);
+      }
+      liveAnnouncerText=parts.join(" | ").slice(0,260);
+    }catch{}
+    let visibleModelSelect="";
+    try{
+      const ms=document.querySelector&&document.querySelector("#mat-select-1");
+      if(ms){
+        const mv=ms.querySelector&&ms.querySelector(".mat-mdc-select-value-text, .mat-mdc-select-value");
+        visibleModelSelect=normS((mv&&mv.textContent)||ms.textContent||"");
+      }
+    }catch{}
+    const uiMod=readUiSelectedModel(mode);
+    return {
+      channelMode:mode,
+      sendButtonFound:Boolean(sendBtn),
+      sendButtonEnabled:sendBtnEnabled,
+      sendButtonDisabledAttr:Boolean(sendBtn&&sendBtn.disabled),
+      sendButtonAriaDisabled:ariaDis,
+      sendButtonLabel:sendBtn?normS(((sendBtn.getAttribute&&sendBtn.getAttribute("aria-label"))||"")+" "+(sendBtn.textContent||"")).slice(0,80):"",
+      stopVisible:Boolean(findStopBtn(adapter)),
+      draftLen:readDraft(adapter).trim().length,
+      liveAnnouncerText,
+      agentTerminatedError:/agent execution terminated due to error/i.test(liveAnnouncerText),
+      visibleModelSelect,
+      uiSelectedModel:(uiMod&&uiMod.uiSelectedModel)||"",
+      liveDomModelLabel:(uiMod&&uiMod.liveDomModelLabel)||"",
+      documentHidden:Boolean(typeof document<"u"&&document.hidden),
+      visibilityState:String((typeof document<"u"&&document.visibilityState)||"visible"),
+      insertDiagnostics:(adapter&&adapter._lastInsertDiagnostics)||null,
+      _sendBtnRef:sendBtn
+    };
+  };
+  const stripDiagInternal=(d)=>{
+    if(!d||typeof d!=="object")return d;
+    const copy={...d};
+    delete copy._sendBtnRef;
+    return copy;
+  };
+  const healBuildModelIfDisabled=async(wantedRaw,adapter,savedDraft)=>{
+    const site=getChannelMode();
+    if(site!=="aistudio_build_app"&&site!=="aistudio_build_landing"){return {attempted:!1,healed:!1,reason:"not_build_channel"};}
+    const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+    const norm=(s)=>String(s||"").replace(/\s+/g," ").trim();
+    const isExtUi=(el)=>!!(el&&el.closest&&el.closest("#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar"));
+    const isActionable=(el)=>!!(el&&isVis(el)&&!el.disabled&&!isExtUi(el));
+    const labelOf=(el)=>{
+      if(!el)return "";
+      let t=String((el.getAttribute&&el.getAttribute("aria-label"))||"");
+      try{
+        const ids=String((el.getAttribute&&el.getAttribute("aria-labelledby"))||"");
+        if(ids&&typeof document.getElementById==="function"){
+          t+=" "+ids.split(/\s+/).map(id=>{const n=document.getElementById(id);return n&&n.textContent?n.textContent:"";}).join(" ");
+        }
+      }catch{}
+      t+=" "+String(el.textContent||"");
+      return norm(t);
+    };
+    const clickEl=(el)=>{try{el.click();return !0;}catch{return !1;}};
+    const waitFor=async(fn,ms,step)=>{
+      const end=Date.now()+ms;
+      let v=null;
+      while(Date.now()<end){try{v=fn();}catch{}if(v)return v;await sleep(step||100);}
+      try{v=fn();}catch{}
+      return v||null;
+    };
+    const panel=()=>Array.from(document.querySelectorAll('mat-dialog-container, [role="dialog"], .mat-mdc-dialog-container, .cdk-overlay-pane, [id^="mat-mdc-dialog"], aside')).filter(isVis).find(d=>{
+      const s=String(d.textContent||"").toLowerCase();
+      if((s.includes("select")&&s.includes("model")&&s.includes("chat"))||s.includes("custom instructions")||s.includes("自定义指令")||s.includes("integrations"))return !0;
+      return !!(d.querySelector&&d.querySelector("#mat-select-1"));
+    })||null;
+    const selectIn=(p)=>{
+      if(p&&p.querySelectorAll){
+        const sels=Array.from(p.querySelectorAll('mat-select, [role="combobox"]')).filter(isVis);
+        const hit=sels.find(x=>{const s=labelOf(x).toLowerCase();return s.includes("select")&&s.includes("model")&&s.includes("chat");});
+        if(hit)return hit;
+        const byId=p.querySelector&&p.querySelector("#mat-select-1");
+        if(byId&&isVis(byId))return byId;
+      }
+      const globalHit=Array.from(document.querySelectorAll('mat-select, [role="combobox"]')).filter(isVis).find(x=>{const s=labelOf(x).toLowerCase();return s.includes("select")&&s.includes("model")&&s.includes("chat");});
+      if(globalHit)return globalHit;
+      const byId=document.querySelector&&document.querySelector("#mat-select-1");
+      if(byId&&isVis(byId))return byId;
+      return null;
+    };
+    const findSettingsBtn=()=>Array.from(document.querySelectorAll("button, [role=button]")).filter(isActionable).find(b=>{
+      const s=labelOf(b).toLowerCase();
+      return s==="设置"||s==="settings"||s.indexOf("设置 ")===0||s.indexOf("settings ")===0;
+    })||null;
+    const readSelect=(el)=>{
+      if(!el)return "";
+      const v=el.querySelector&&el.querySelector(".mat-mdc-select-value-text, .mat-mdc-select-value");
+      return norm((v&&v.textContent)||el.textContent||"");
+    };
+    const closeSettings=(selEl)=>{
+      let closed=!1;
+      try{
+        let panelEl=panel();
+        if(!panelEl&&selEl&&selEl.closest)panelEl=selEl.closest('mat-dialog-container, [role="dialog"], .mat-mdc-dialog-container, .cdk-overlay-pane, [id^="mat-mdc-dialog"], aside');
+        if(panelEl&&panelEl.querySelectorAll){
+          const closeBtn=Array.from(panelEl.querySelectorAll("button")).filter(b=>isVis(b)&&/关闭|close/i.test(labelOf(b)))[0]||null;
+          if(closeBtn){clickEl(closeBtn);closed=!0;}
+        }
+        if(!closed&&typeof KeyboardEvent==="function"&&document.dispatchEvent){
+          try{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:!0}));closed=!0;}catch{}
+        }
+      }catch{}
+      return closed;
+    };
+    const isUnsetLabel=(txt)=>!txt||/^(?:none|无|未选择|select\b|choose\b|--)/i.test(norm(txt));
+    const wantedNorm=["carbon","neon","hydrogen"].includes(String(wantedRaw||"").toLowerCase())?String(wantedRaw).toLowerCase():"carbon";
+    const tierOrder=[wantedNorm,...["carbon","neon","hydrogen"].filter(x=>x!==wantedNorm)];
+    const matchTierOption=(opts,tier)=>opts.find(o=>{const s=labelOf(o).toLowerCase();return s.includes(tier)&&(s.includes("gemini")||s.includes(" 4 ")||s.includes("4 "+tier)||s.includes("4"+tier));})||null;
+    let p=panel();
+    let sel=selectIn(p);
+    let openedByUs=!1;
+    let closed=!1;
+    if(!sel){
+      const sb=findSettingsBtn();
+      if(!sb)return {attempted:!0,healed:!1,wasUnset:!1,reason:"build_settings_button_not_found"};
+      clickEl(sb);
+      openedByUs=!0;
+      await waitFor(()=>panel()||selectIn(null),2500,100);
+      p=panel();
+      sel=selectIn(p);
+      if(!sel&&p&&p.querySelectorAll){
+        const chatTab=Array.from(p.querySelectorAll('button, [role="tab"], a, li')).filter(isActionable).find(el=>/^(?:chat|对话|聊天)$/i.test(labelOf(el)))||null;
+        if(chatTab){clickEl(chatTab);sel=await waitFor(()=>selectIn(panel()),2500,100);}
+      }
+      if(!sel)sel=await waitFor(()=>selectIn(panel()),1500,100);
+    }
+    try{
+      if(!sel)return {attempted:!0,healed:!1,wasUnset:!1,reason:"build_model_selector_not_found"};
+      const before=readSelect(sel);
+      const wasUnset=isUnsetLabel(before);
+      const trigger=(sel.querySelector&&sel.querySelector(".mat-mdc-select-trigger"))||sel;
+      clickEl(trigger);
+      let visOpts=await waitFor(()=>{const arr=Array.from(document.querySelectorAll('mat-option, .mat-mdc-option, [role="option"]')).filter(isVis);return arr.length>0?arr:null;},2200,90);
+      if(!visOpts){clickEl(sel);visOpts=await waitFor(()=>{const arr=Array.from(document.querySelectorAll('mat-option, .mat-mdc-option, [role="option"]')).filter(isVis);return arr.length>0?arr:null;},2200,90);}
+      if(!visOpts||visOpts.length===0)return {attempted:!0,healed:!1,wasUnset,before,reason:"model_options_empty"};
+      let chosenOpt=null;
+      let chosenTier="";
+      for(const t of tierOrder){
+        const hit=matchTierOption(visOpts,t);
+        if(hit){chosenOpt=hit;chosenTier=t;break;}
+      }
+      if(!chosenOpt){
+        chosenOpt=visOpts.find(o=>{const l=labelOf(o);return !isUnsetLabel(l)&&/gemini/i.test(l);})||visOpts.find(o=>!isUnsetLabel(labelOf(o)))||null;
+        chosenTier=chosenOpt?labelOf(chosenOpt):"";
+      }
+      if(!chosenOpt)return {attempted:!0,healed:!1,wasUnset,before,reason:"no_valid_model_option"};
+      clickEl(chosenOpt);
+      await sleep(300);
+      const after=readSelect(sel);
+      const healed=!isUnsetLabel(after);
+      if(healed&&chosenTier){
+        try{
+          if(document.documentElement&&document.documentElement.dataset){
+            const m=String(location.pathname||"").match(/\/(?:app\/)?apps\/([^/?#]+)/i);
+            document.documentElement.dataset.mcpSelectedModel=["carbon","neon","hydrogen"].includes(chosenTier)?"models/gemini-4-"+chosenTier:chosenTier;
+            document.documentElement.dataset.mcpSelectedModelTs=String(Date.now());
+            document.documentElement.dataset.mcpSelectedModelApp=m?m[1]:"";
+          }
+        }catch{}
+      }
+      closed=closeSettings(sel);
+      await sleep(220);
+      if(savedDraft&&String(savedDraft).trim().length>0&&readDraft(adapter).trim().length===0&&adapter&&typeof adapter.insertText==="function"){
+        try{await adapter.insertText(savedDraft,{source:"supervisor-restore",forceOverwriteDraft:!0});}catch{}
+      }
+      fireMainComposerSync();
+      await sleep(120);
+      return {attempted:!0,healed,wasUnset,before,after,selectedModel:chosenTier,settingsClosed:closed};
+    }finally{
+      if((openedByUs||panel())&&!closed){closeSettings(sel);await sleep(120);}
+    }
+  };
+  const classifySubmitFailure=(diag,healInfo)=>{
+    if(diag&&diag.insertDiagnostics&&diag.insertDiagnostics.prematureSubmit){
+      return {error:"multiline_premature_submit_detected",hint:"Composer triggered premature Enter-submit during multiline insertion before full prompt was written."};
+    }
+    if(diag&&(diag.documentHidden||diag.visibilityState==="hidden")){
+      return {error:"window_hidden_or_occluded",hint:"Target browser tab/window is hidden or occluded (Chromium freezes rendering on minimized or occluded secondary-monitor windows). Uncover or focus the window and retry."};
+    }
+    if(diag&&diag.sendButtonFound&&!diag.sendButtonEnabled){
+      if(healInfo&&healInfo.wasUnset&&!healInfo.healed){
+        return {error:"send_button_disabled_model_unset",hint:"AI Studio Build Send button is disabled because Settings -> Chat -> Model Selection is unset (None) and automatic selection failed. Open Settings -> Chat and select a model (e.g. Gemini 4 Carbon)."};
+      }
+      if(diag.agentTerminatedError){
+        return {error:"send_button_disabled_after_agent_error",hint:"AI Studio Build Send button remains disabled after 'Agent execution terminated due to error.' Verify Settings -> Chat -> Model Selection is set (not None) via web_intervene(action='select_model', model='carbon') or start a clean session."};
+      }
+      return {error:"send_button_disabled",hint:"Send button is present in DOM but disabled (enabled=false). Inspect submitDiagnostics (Settings -> Chat -> Model Selection, required env vars, or active modal blocker)."};
+    }
+    return {error:"submit_not_accepted",hint:"submitForm() completed without clearing composer draft or starting generation. Inspect submitDiagnostics for UI blockers."};
+  };
   if(action==="dispatch"){
     const adapter=await getAdapter();
     if(!adapter||typeof adapter.insertText!=="function")return {ok:!1,error:"no_active_adapter"};
@@ -1238,16 +1465,53 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     }
     let submitted=!1;
     let landingSubmitFailed=!1;
+    let modelAutoHeal=null;
+    if(!inserted){
+      const insDiag=stripDiagInternal(collectSubmitDiagnostics(adapter,pre.channelMode));
+      const insErr=(insDiag&&insDiag.insertDiagnostics&&insDiag.insertDiagnostics.prematureSubmit)?"multiline_premature_submit_detected":"insert_text_failed";
+      return {
+        ok:!1,
+        error:insErr,
+        hint:insErr==="multiline_premature_submit_detected"?"Composer prematurely submitted during multiline text insertion.":"Adapter failed to insert prompt into composer.",
+        inserted:!1,
+        submitted:!1,
+        submitDiagnostics:insDiag,
+        channelMode:pre.channelMode,
+        beforeTurnCount:pre.turnCount,
+        beforeResultCount:pre.toolResultCount,
+        beforeReplyLen:pre.lastReplyLen
+      };
+    }
     if(pl.autoSubmit!==!1&&typeof adapter.submitForm==="function"){
       await new Promise(r=>setTimeout(r,200));
+      if(pre.channelMode.startsWith("aistudio_build")){
+        const preDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
+        if(preDiag.sendButtonFound&&!preDiag.sendButtonEnabled&&readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){
+          fireMainComposerSync();
+          await new Promise(r=>setTimeout(r,100));
+          const afterSyncDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
+          if(afterSyncDiag.sendButtonFound&&!afterSyncDiag.sendButtonEnabled){
+            modelAutoHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,readDraft(adapter));
+          }
+        }
+      }
       try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
       try{submitted=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;}catch{}
       if(pre.channelMode.startsWith("aistudio_build")&&pre.channelMode!=="aistudio_build_landing"){
         await new Promise(r=>setTimeout(r,700));
         const remDraft=readDraft(adapter).trim();
         if(remDraft.length>0&&!findStopBtn(adapter)){
+          const midDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
+          if(midDiag.sendButtonFound&&!midDiag.sendButtonEnabled&&!modelAutoHeal){
+            modelAutoHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,remDraft);
+          }
           try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
-          try{const retryOk=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(retryOk)submitted=!0;}catch{}
+          const postHealDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
+          if(postHealDiag._sendBtnRef&&postHealDiag.sendButtonEnabled){
+            try{postHealDiag._sendBtnRef.click();submitted=!0;}catch{}
+          }else{
+            try{const retryOk=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(retryOk)submitted=!0;}catch{}
+          }
           await new Promise(r=>setTimeout(r,350));
           if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){submitted=!1;}
         }
@@ -1297,8 +1561,14 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         beforeReplyLen:pre.lastReplyLen
       };
     }
+    const finalOk=pl.autoSubmit===!1?inserted:submitted;
+    const finalSubmitDiag=finalOk?null:stripDiagInternal(collectSubmitDiagnostics(adapter,pre.channelMode));
+    if(finalSubmitDiag&&modelAutoHeal)finalSubmitDiag.modelAutoHeal=modelAutoHeal;
+    const failInfo=finalOk?null:classifySubmitFailure(finalSubmitDiag,modelAutoHeal);
     return {
-      ok:pl.autoSubmit===!1?inserted:submitted,
+      ok:finalOk,
+      ...(failInfo?{error:failInfo.error,hint:failInfo.hint,submitDiagnostics:finalSubmitDiag}:{}),
+      ...(modelAutoHeal?{modelAutoHeal}:{}),
       inserted,
       submitted,
       instructionsInjected,
@@ -1704,16 +1974,49 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       const hasRes=_hasResFn(draft)||chipList.some(c=>c&&(c.source==="tool-result"||_hasResFn(c.text)));
       const hasPlainStuckDraft=draft.trim().length>0&&!findStopBtn(adapter);
       if((hasRes||hasPlainStuckDraft)&&adapter&&typeof adapter.submitForm==="function"){
+        let rescueModelHeal=null;
+        const rescueMode=getChannelMode();
+        if(rescueMode.startsWith("aistudio_build")){
+          const rPreDiag=collectSubmitDiagnostics(adapter,rescueMode);
+          if(rPreDiag.sendButtonFound&&!rPreDiag.sendButtonEnabled){
+            fireMainComposerSync();
+            await new Promise(r=>setTimeout(r,100));
+            const rSyncDiag=collectSubmitDiagnostics(adapter,rescueMode);
+            if(rSyncDiag.sendButtonFound&&!rSyncDiag.sendButtonEnabled){
+              rescueModelHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,draft);
+            }
+          }
+        }
         try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
         let subOk=await adapter.submitForm({submissionKind:"auto",canProceed:()=>!0})!==!1;
         await new Promise(r=>setTimeout(r,700));
         if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){
-          try{const r2=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(r2)subOk=!0;}catch{}
+          if(rescueMode.startsWith("aistudio_build")&&!rescueModelHeal){
+            const rMidDiag=collectSubmitDiagnostics(adapter,rescueMode);
+            if(rMidDiag.sendButtonFound&&!rMidDiag.sendButtonEnabled){
+              rescueModelHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,readDraft(adapter));
+            }
+          }
+          const rPostDiag=collectSubmitDiagnostics(adapter,rescueMode);
+          if(rPostDiag._sendBtnRef&&rPostDiag.sendButtonEnabled){
+            try{rPostDiag._sendBtnRef.click();subOk=!0;}catch{}
+          }else{
+            try{const r2=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(r2)subOk=!0;}catch{}
+          }
           await new Promise(r=>setTimeout(r,350));
           if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter))subOk=!1;
         }
         if(subOk)window.__mcpLastSubmitAt=Date.now();
-        return {ok:subOk,rescueAction:hasRes?"submitted_stuck_composer":"submitted_stuck_draft",submitted:subOk};
+        const rFinalDiag=subOk?null:stripDiagInternal(collectSubmitDiagnostics(adapter,rescueMode));
+        if(rFinalDiag&&rescueModelHeal)rFinalDiag.modelAutoHeal=rescueModelHeal;
+        const rFail=subOk?null:classifySubmitFailure(rFinalDiag,rescueModelHeal);
+        return {
+          ok:subOk,
+          rescueAction:hasRes?"submitted_stuck_composer":"submitted_stuck_draft",
+          submitted:subOk,
+          ...(rescueModelHeal?{modelAutoHeal:rescueModelHeal}:{}),
+          ...(rFail?{error:rFail.error,hint:rFail.hint,submitDiagnostics:rFinalDiag}:{})
+        };
       }
       const insBtns=Array.from(root.querySelectorAll(".insert-result-button")).filter(b=>b.isConnected&&isAfter(b,lastBoundary)&&!b.disabled&&!b.classList.contains("insert-success")&&isVis(b));
       if(insBtns.length>0){

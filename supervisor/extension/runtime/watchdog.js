@@ -1,7 +1,7 @@
 const __mcpInitWatchdog=()=>{
   if(typeof window<"u"&&window.__mcpWatchdog)return;
   const STOP_RE=/\bstop\b|cancel\s*generat|停止|中止/i;
-  const TOOL_NAME_RE=/^(?:ctx_execute|ctx_search|read_lines|edit_file|write_file|codebase_map|locate_symbol|inspect_symbol_and_callers|file_skeleton|peer_send|peer_[a-z0-9_]+|web_[a-z0-9_]+|browser_[a-z0-9_]+|webcodex\.[a-z0-9_]+|read_files|edit_project_files|read_code_outline|search_project_texts|search_file_context|run_shell|run_script|run_process|work_on_project|list_projects|get_tool_schema|tool_lookup)$/;
+  const TOOL_NAME_RE=/^(?:ctx_execute|ctx_search|read_lines|edit_file|write_file|codebase_map|locate_symbol|inspect_symbol_and_callers|file_skeleton|ast_search|peer_send|peer_[a-z0-9_]+|web_[a-z0-9_]+|browser_[a-z0-9_]+|webcodex\.[a-z0-9_]+|read_files|edit_project_files|read_code_outline|search_project_texts|search_file_context|run_shell|run_script|run_process|work_on_project|list_projects|get_tool_schema|tool_lookup)$/;
   const SEND_SEL='button.send-button, ms-run-button button, button[aria-label*="Send" i], button[aria-label*="Run" i], button[aria-label*="Build" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[aria-label*="运行" i], button[type="submit"]';
   const TITLE_PREFIX="[⚠ 空闲5m] ";
   const IDLE_ALERT_MS=5*60*1e3;

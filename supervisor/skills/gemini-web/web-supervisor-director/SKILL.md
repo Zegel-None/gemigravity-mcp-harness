@@ -44,6 +44,7 @@ Use `webcodex.*` only within whitelisted local projects, and restrict `web-super
 - Never touch unbound personal browser tabs.
 - Never write local business source code back into the AI Studio browser preview sandbox.
 - Never run `git push` or mutate the main branch on behalf of the human user.
+- Never kill underlying stdio MCP child processes (`lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`, `harness-stdio-shim.mjs`, `context-mode`) AND never instruct Build to run `harness-services.ps1 stop|restart edge-3006` from `ctx_execute` (self-kill severs the active SSE session and is blocked by `REFUSED_SELF_KILL`); only the external local host restarts MCP gateways when Build is idle.
 
 ### 3. Manage Build Scheduling, 400K Cap, Quota Hygiene, and Model Routing
 

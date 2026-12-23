@@ -1,5 +1,5 @@
 {
-  "version": "0.5.2",
+  "version": "0.5.3",
   "serviceName": "streamable-3008",
   "description": "Core MCP tool servers bridged behind streamable-mcp-hub.mjs (:3008) with automatic harness-stdio-shim.mjs 8KB/4KB head+tail spill and loop guards. Built-in lean-fs (read_lines, edit_file, write_file) is always mounted first.",
   "servers": [
@@ -20,7 +20,7 @@
       ],
       "env": {
         "CONTEXT_MODE_DATA_DIR": "${STUDIO_ROOT}/.runtime/data/streamable-3008",
-        "HARNESS_IGNORE_DIRS": "node_modules,.git,.venv,__pycache__,dist,build,.archify,.runtime",
+        "HARNESS_IGNORE_DIRS": "node_modules,.git,.venv,.train-venv,__pycache__,dist,build,.archify,output_corpus_v1,.srclight,.codegraph,.runtime",
         "HARNESS_SPILL_DIR": "${STUDIO_ROOT}/.runtime/artifacts"
       }
     },
@@ -36,10 +36,14 @@
         "codebase_map",
         "locate_symbol",
         "inspect_symbol_and_callers",
-        "file_skeleton"
+        "file_skeleton",
+        "ast_search"
       ],
       "env": {
         "REPO_INTEL_ROOTS": "${STUDIO_ROOT}",
+        "REPO_INTEL_SCAN_DIRS": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
+        "CONTEXT_MODE_DATA_DIR": "${STUDIO_ROOT}/.runtime/data/streamable-3008",
+        "HARNESS_ALLOWED_ROOTS": "${STUDIO_ROOT},D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
         "REPO_INTEL_MAP_PATH": "${STUDIO_ROOT}/.runtime/blackboard/REPO_MAP_LIVE.md",
         "HARNESS_SPILL_DIR": "${STUDIO_ROOT}/.runtime/artifacts"
       }

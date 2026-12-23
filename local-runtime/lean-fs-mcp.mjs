@@ -1,4 +1,5 @@
 import { formatAstSkeleton, isSkeletonCodeFile } from './ast-skeleton.mjs';
+import { runPostEditLintGuard } from './engines/lint-guard.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,10 +17,15 @@ const extraRootsRaw = [
 ];
 const allowedRootsList = Array.from(new Set([allowedRoot, ...extraRootsRaw.map((r) => path.resolve(r))])).map((absRoot) => {
   const lower = absRoot.toLowerCase();
+  let realRoot = absRoot;
+  try { realRoot = fs.realpathSync(absRoot); } catch {}
+  const realLower = realRoot.toLowerCase();
   return {
     absRoot,
     lower,
     prefix: lower.endsWith(path.sep) ? lower : lower + path.sep,
+    realLower,
+    realPrefix: realLower.endsWith(path.sep) ? realLower : realLower + path.sep,
   };
 });
 const rootLower = allowedRootsList[0].lower;
@@ -45,24 +51,85 @@ function getSpillDirPrefix() {
   return resolved.endsWith(path.sep) ? resolved : resolved + path.sep;
 }
 
+function matchAllowedRoot(absPath) {
+  const lower = absPath.toLowerCase();
+  const hit = allowedRootsList.find((r) => lower === r.lower || lower.startsWith(r.prefix));
+  if (!hit) return null;
+  let probe = absPath;
+  while (probe && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (probe && fs.existsSync(probe)) {
+    try {
+      const realLower = fs.realpathSync(probe).toLowerCase();
+      const realOk = allowedRootsList.some(
+        (r) => realLower === r.realLower || realLower.startsWith(r.realPrefix) || realLower === r.lower || realLower.startsWith(r.prefix),
+      );
+      if (!realOk) return null;
+    } catch {}
+  }
+  return hit;
+}
+
 function resolveSafe(inputPath, { allowSpillRead = false } = {}) {
   if (typeof inputPath !== 'string' || !inputPath.trim()) throw new Error('Invalid path');
-  const normalizedInput = inputPath.replace(/\\/g, '/');
+  const trimmedInput = inputPath.trim();
+  const normalizedInput = trimmedInput.replace(/\\/g, '/');
   const segments = normalizedInput.split('/').filter(Boolean);
   for (const seg of segments) {
     if (WIN_RESERVED_RE.test(seg)) {
       throw new Error(`Windows reserved device name blocked: '${seg}' in '${inputPath}'`);
     }
   }
-  const abs = path.resolve(allowedRoot, inputPath);
-  const lower = abs.toLowerCase();
-  const matchedRoot = allowedRootsList.find((r) => lower === r.lower || lower.startsWith(r.prefix));
+
+  let abs = path.resolve(allowedRoot, trimmedInput);
+  let matchedRoot = matchAllowedRoot(abs);
+
+  if (!path.isAbsolute(trimmedInput) && allowedRootsList.length > 1) {
+    let foundExisting = null;
+    for (const r of allowedRootsList) {
+      const cand = path.resolve(r.absRoot, trimmedInput);
+      const candMatch = matchAllowedRoot(cand);
+      if (candMatch && fs.existsSync(cand)) {
+        foundExisting = { abs: cand, matchedRoot: candMatch };
+        break;
+      }
+    }
+    if (foundExisting) {
+      abs = foundExisting.abs;
+      matchedRoot = foundExisting.matchedRoot;
+    } else if (segments.length > 1 && segments[0] !== '.' && segments[0] !== '..') {
+      const firstSeg = segments[0];
+      const primaryTop = path.join(allowedRootsList[0].absRoot, firstSeg);
+      if (!fs.existsSync(primaryTop)) {
+        for (let i = 1; i < allowedRootsList.length; i++) {
+          const r = allowedRootsList[i];
+          const altTop = path.join(r.absRoot, firstSeg);
+          try {
+            if (fs.existsSync(altTop) && fs.statSync(altTop).isDirectory()) {
+              const cand = path.resolve(r.absRoot, trimmedInput);
+              const candMatch = matchAllowedRoot(cand);
+              if (candMatch) {
+                abs = cand;
+                matchedRoot = candMatch;
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
+    }
+  }
+
   if (!matchedRoot) {
     if (allowSpillRead) {
       const spillPrefix = getSpillDirPrefix();
+      const lower = abs.toLowerCase();
       const baseName = path.basename(abs);
       if (lower.startsWith(spillPrefix) && SPILL_FILE_RE.test(baseName)) {
-        return { abs, rel: inputPath.replace(/\\/g, '/') };
+        return { abs, rel: normalizedInput };
       }
     }
     throw new Error(`Path escapes allowed root: '${inputPath}'`);
@@ -125,6 +192,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           startLine: { type: 'integer', minimum: 1 },
           endLine: { type: 'integer', minimum: 1 },
           skeletonOnly: { type: 'boolean' },
+          pattern: { type: 'string' },
+          contextLines: { type: 'integer', minimum: 0, maximum: 10 },
         },
         required: ['path'],
       },
@@ -167,13 +236,93 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (name === 'read_lines') {
       if (!fs.existsSync(abs)) return fail(`Error: File not found: '${rel}'`);
       const raw = fs.readFileSync(abs, 'utf8');
-      if (args.skeletonOnly === true && isSkeletonCodeFile(abs)) {
+      const skelOnly = Boolean(args.skeletonOnly ?? args.skeleton_only);
+      if (skelOnly && isSkeletonCodeFile(abs)) {
         return ok(formatAstSkeleton(raw, rel, { maxBytes: 2400 }));
+      }
+      const rawStart = args.startLine ?? args.start_line;
+      const rawEnd = args.endLine ?? args.end_line;
+      const rawPattern = args.pattern ?? args.regex;
+      const rawCtx = args.contextLines ?? args.context_lines;
+      if (
+        rawStart === undefined &&
+        rawEnd === undefined &&
+        !skelOnly &&
+        (rawPattern === undefined || rawPattern === '') &&
+        (args.offset !== undefined || args.limit !== undefined)
+      ) {
+        return fail("Error: Unsupported pagination field ('offset'/'limit'). Pass 1-based 'startLine' and 'endLine' (or 'start_line'/'end_line').");
       }
       const allLines = raw.length === 0 ? [] : raw.replace(/\r\n/g, '\n').split('\n');
       const total = allLines.length;
-      const start = Math.max(1, Number.isFinite(Number(args.startLine)) ? Math.floor(Number(args.startLine)) : 1);
-      const reqEnd = Number.isFinite(Number(args.endLine)) ? Math.floor(Number(args.endLine)) : Math.min(total, start + MAX_READ_LINES - 1);
+      const capKbLabel = `${Math.max(1, Math.round(MAX_READ_BYTES / 1024))}KB`;
+
+      if (typeof rawPattern === 'string' && rawPattern.trim().length > 0) {
+        let patSource = rawPattern;
+        let patFlags = '';
+        if (patSource.startsWith('(?i)')) {
+          patSource = patSource.slice(4);
+          patFlags = 'i';
+        }
+        let re;
+        try {
+          re = new RegExp(patSource, patFlags);
+        } catch (e) {
+          return fail(`Error: Invalid pattern regex '${rawPattern}': ${e.message}`);
+        }
+        const scanStart = Math.max(1, Number.isFinite(Number(rawStart)) ? Math.floor(Number(rawStart)) : 1);
+        const scanEnd = Number.isFinite(Number(rawEnd)) ? Math.min(total, Math.floor(Number(rawEnd))) : total;
+        if (scanEnd < scanStart && total > 0) return fail(`Error: endLine (${scanEnd}) < startLine (${scanStart}).`);
+        const ctx = Math.min(10, Math.max(0, Number.isFinite(Number(rawCtx)) ? Math.floor(Number(rawCtx)) : 2));
+        const windows = [];
+        let matchCount = 0;
+        for (let ln = scanStart; ln <= scanEnd; ln++) {
+          if (re.test(allLines[ln - 1])) {
+            matchCount++;
+            const wLo = Math.max(scanStart, ln - ctx);
+            const wHi = Math.min(scanEnd, ln + ctx);
+            if (windows.length > 0 && wLo <= windows[windows.length - 1][1] + 1) {
+              windows[windows.length - 1][1] = Math.max(windows[windows.length - 1][1], wHi);
+            } else {
+              windows.push([wLo, wHi]);
+            }
+          }
+        }
+        const out = [];
+        let usedBytes = 0;
+        let emittedLines = 0;
+        let truncated = false;
+        const effByteCap = Math.max(512, MAX_READ_BYTES - 160);
+        outerWin: for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+          if (wIdx > 0) {
+            const sepBytes = 4;
+            if (usedBytes + sepBytes > effByteCap) { truncated = true; break; }
+            out.push('---');
+            usedBytes += sepBytes;
+          }
+          const [wLo, wHi] = windows[wIdx];
+          for (let ln = wLo; ln <= wHi; ln++) {
+            if (emittedLines >= MAX_READ_LINES) { truncated = true; break outerWin; }
+            const formatted = `${ln}: ${allLines[ln - 1]}`;
+            const b = Buffer.byteLength(formatted + '\n', 'utf8');
+            if (usedBytes + b > effByteCap && out.length > 0) { truncated = true; break outerWin; }
+            if (out.length === 0 && b > effByteCap) {
+              const clipped = Buffer.from(formatted, 'utf8').subarray(0, Math.max(64, effByteCap - 32)).toString('utf8');
+              out.push(`${clipped}...[line-truncated]`);
+              truncated = true;
+              break outerWin;
+            }
+            out.push(formatted);
+            usedBytes += b;
+            emittedLines++;
+          }
+        }
+        const header = `# ${rel} (pattern /${patSource}/${patFlags}: ${matchCount} match(es) in lines ${total === 0 ? 0 : scanStart}-${Math.max(0, scanEnd)} of ${total}${truncated ? `, truncated at ${capKbLabel}` : ''})`;
+        return ok(out.length ? `${header}\n${out.join('\n')}` : header);
+      }
+
+      const start = Math.max(1, Number.isFinite(Number(rawStart)) ? Math.floor(Number(rawStart)) : 1);
+      const reqEnd = Number.isFinite(Number(rawEnd)) ? Math.floor(Number(rawEnd)) : Math.min(total, start + MAX_READ_LINES - 1);
       if (reqEnd < start && total > 0) return fail(`Error: endLine (${reqEnd}) < startLine (${start}).`);
       const end = Math.min(total, start + MAX_READ_LINES - 1, reqEnd);
       const out = [];
@@ -204,7 +353,6 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         usedBytes += b;
         actualEnd = ln;
       }
-      const capKbLabel = `${Math.max(1, Math.round(MAX_READ_BYTES / 1024))}KB`;
       const wasSliced = truncated || actualEnd < total;
       const header = `# ${rel} (lines ${total === 0 ? 0 : start}-${Math.max(0, actualEnd)} of ${total}${truncated ? `, truncated at ${capKbLabel}` : ''})`;
       let largeHint = '';
@@ -221,14 +369,14 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
     if (name === 'write_file') {
       if (typeof args.content !== 'string') return fail('Error: content must be a string.');
-      const isAppend = Boolean(args.append);
+      const isAppend = Boolean(args.append || args.mode === 'append');
       const isDoc = DOC_EXT_RE.test(rel);
       const contentLines = countLines(args.content);
       const contentBytes = Buffer.byteLength(args.content, 'utf8');
       const exists = fs.existsSync(abs);
       if (isDoc) {
         if (contentLines > 1200 || contentBytes > 65536) {
-          return fail(`Error: Refusing doc write exceeding 1200 lines / 64KB (${contentLines} lines,${contentBytes} bytes). Split with append=true.`);
+          return fail(`Error: Refusing doc write exceeding 1200 lines / 64KB (${contentLines} lines, ${contentBytes} bytes). Split with append=true.`);
         }
       } else if (exists && !isAppend) {
         const existing = fs.readFileSync(abs, 'utf8');
@@ -250,7 +398,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const finalBuf = fs.readFileSync(abs);
       const finalText = finalBuf.toString('utf8');
       const digest = sha256_8(finalBuf);
-      return ok(`OK: ${isAppend ? 'appended' : 'wrote'} ${rel} (${countLines(finalText)} lines, ${finalBuf.length} bytes, sha256=${digest})`);
+      const guard = runPostEditLintGuard(abs, finalText);
+      return ok(`OK: ${isAppend ? 'appended' : 'wrote'} ${rel} (${countLines(finalText)} lines, ${finalBuf.length} bytes, sha256=${digest})${guard}`);
     }
     if (name === 'edit_file') {
       let edits = args.edits;
@@ -274,9 +423,11 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         del += normOld.split('\n').length;
       }
       const total = countLines(current);
-      if (args.dryRun) return ok(`DRY-RUN: ${edits.length} edit(s) for${rel} (+${add}/-${del} lines, total ${total} lines)`);
+      const isDryRun = Boolean(args.dryRun ?? args.dry_run);
+      if (isDryRun) return ok(`DRY-RUN: ${edits.length} edit(s) for ${rel} (+${add}/-${del} lines, total ${total} lines)`);
       fs.writeFileSync(abs, eol === '\r\n' ? current.replace(/\n/g, '\r\n') : current, 'utf8');
-      return ok(`OK: applied ${edits.length} edit(s) to ${rel} (+${add}/-${del} lines, total${total} lines)`);
+      const guard = runPostEditLintGuard(abs, current);
+      return ok(`OK: applied ${edits.length} edit(s) to ${rel} (+${add}/-${del} lines, total ${total} lines)${guard}`);
     }
     return fail(`Error: Unknown tool '${name}'`);
   } catch (err) {

@@ -1,4 +1,5 @@
 import { extractAstSymbols, formatAstSkeleton, isSkeletonCodeFile } from './ast-skeleton.mjs';
+import { runAstSearch } from './engines/ast-search.mjs';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -44,6 +45,76 @@ export function parseRootsInput(rawRoots) {
     if (!seen.has(key) && fs.existsSync(resolved)) {
       seen.add(key);
       out.push(resolved);
+    }
+  }
+  return out;
+}
+
+export function resolveScanDirs(env = process.env) {
+  const raw = String(env.REPO_INTEL_SCAN_DIRS || '').trim();
+  if (!raw) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw.split(/[,;]+/).map((s) => s.trim()).filter(Boolean)) {
+    const resolved = path.resolve(item);
+    const key = resolved.toLowerCase();
+    if (!seen.has(key) && fs.existsSync(resolved)) {
+      try {
+        if (fs.statSync(resolved).isDirectory()) {
+          seen.add(key);
+          out.push(resolved);
+        }
+      } catch {}
+    }
+  }
+  return out;
+}
+
+function hasCodeOrGitMarker(dir) {
+  try {
+    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const e of entries) {
+      if (e.isFile() && CODE_EXTS.has(path.extname(e.name).toLowerCase())) return true;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || IGNORE_DIRS.has(e.name)) continue;
+      let subEntries = [];
+      try { subEntries = fs.readdirSync(path.join(dir, e.name), { withFileTypes: true }); } catch { continue; }
+      for (const se of subEntries) {
+        if (se.isFile() && CODE_EXTS.has(path.extname(se.name).toLowerCase())) return true;
+        if (se.isDirectory() && !se.name.startsWith('.') && !IGNORE_DIRS.has(se.name)) {
+          let deepEntries = [];
+          try { deepEntries = fs.readdirSync(path.join(dir, e.name, se.name), { withFileTypes: true }); } catch { continue; }
+          if (deepEntries.some((de) => de.isFile() && CODE_EXTS.has(path.extname(de.name).toLowerCase()))) return true;
+        }
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export function expandRootsWithScanDirs(baseRoots, env = process.env, { includeAllSubdirs = false } = {}) {
+  const seen = new Set();
+  const out = [];
+  const addRoot = (r) => {
+    const resolved = path.resolve(r);
+    const key = resolved.toLowerCase();
+    if (!seen.has(key) && fs.existsSync(resolved)) {
+      seen.add(key);
+      out.push(resolved);
+    }
+  };
+  for (const r of baseRoots || []) addRoot(r);
+  for (const scanDir of resolveScanDirs(env)) {
+    let entries = [];
+    try { entries = fs.readdirSync(scanDir, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || IGNORE_DIRS.has(e.name)) continue;
+      const child = path.join(scanDir, e.name);
+      if (includeAllSubdirs || hasCodeOrGitMarker(child)) {
+        addRoot(child);
+      }
     }
   }
   return out;
@@ -650,8 +721,12 @@ export function generateLiveRepoMap(roots, { writePath = '' } = {}) {
     if (topFiles.length > 0) {
       out.push('- **Core Modules**: ' + topFiles.slice(0, 7).map((f) => `\`${normRel(f.file_path)}\`(${f.sym_cnt})`).join(', '));
     }
-    // Ensure curated critical entrypoints appear alongside graph hotspots
-    const curatedNames = ['parseSentinel', 'inspectNow', 'evaluate_snapshot', 'run_watcher', 'select_85_15_route_detail', 'execute_single_task', 'inspectSymbolAndCallers'];
+    // Ensure curated critical entrypoints appear alongside graph hotspots for harness/supervisor repos
+    const repoLower = String(info.name || '').toLowerCase();
+    const isHarnessOrSupervisor = repoLower.includes('harness') || repoLower.includes('supervisor');
+    const curatedNames = isHarnessOrSupervisor
+      ? ['parseSentinel', 'inspectNow', 'evaluate_snapshot', 'run_watcher', 'select_85_15_route_detail', 'execute_single_task', 'inspectSymbolAndCallers']
+      : [];
     const curatedHits = [];
     for (const cn of curatedNames) {
       const hit = queryRepoSymbols(info, cn, { limit: 1 }).find((s) => s.name === cn);
@@ -675,30 +750,38 @@ export function generateLiveRepoMap(roots, { writePath = '' } = {}) {
 }
 
 export function handleCodebaseMap(roots, args = {}, env = process.env) {
+  const allRoots = expandRootsWithScanDirs(roots, env);
   const filterRepo = String(args.focus_repo || '').trim().toLowerCase();
   const targetRoots = filterRepo
-    ? roots.filter((r) => path.basename(r).toLowerCase().includes(filterRepo))
+    ? allRoots.filter((r) => path.basename(r).toLowerCase().includes(filterRepo))
     : roots;
-  const activeRoots = targetRoots.length > 0 ? targetRoots : roots;
+  const activeRoots = targetRoots.length > 0 ? targetRoots : allRoots;
   const isDefaultHarness =
     !filterRepo &&
     activeRoots.some((r) => path.basename(r).toLowerCase() === 'antigravity-web-supervisor') &&
     activeRoots.some((r) => path.basename(r).toLowerCase() === 'gemigravity-mcp-harness');
   const mapPath = env.REPO_INTEL_MAP_PATH || (isDefaultHarness ? DEFAULT_MAP_PATH : '');
-  return generateLiveRepoMap(activeRoots, { writePath: mapPath });
+  const baseMd = generateLiveRepoMap(activeRoots, { writePath: filterRepo ? '' : mapPath });
+  const extraScanned = allRoots.filter((r) => !activeRoots.some((a) => a.toLowerCase() === r.toLowerCase()));
+  if (!filterRepo && extraScanned.length > 0) {
+    const extraLine = `\n> Scanned Workspace Repos (pass \`focus_repo\` / \`repo\` to inspect): ${extraScanned.map((r) => path.basename(r)).join(', ')}\n`;
+    return enforce4Kb(baseMd.trimEnd() + extraLine);
+  }
+  return baseMd;
 }
 
-export function handleLocateSymbol(roots, args = {}) {
+export function handleLocateSymbol(roots, args = {}, env = process.env) {
   const query = String(args.query || '').trim();
   if (!query) return 'Error: `query` is required for locate_symbol.';
   const repoFilter = String(args.repo || '').trim().toLowerCase();
   const kind = String(args.kind || '').trim();
   const limit = Math.max(1, Math.min(25, Number(args.limit) || 12));
 
+  const allRoots = expandRootsWithScanDirs(roots, env);
   const activeRoots = repoFilter
-    ? roots.filter((r) => path.basename(r).toLowerCase().includes(repoFilter))
-    : roots;
-  const repoInfos = (activeRoots.length > 0 ? activeRoots : roots).map((r) => ensureFreshIndex(r));
+    ? allRoots.filter((r) => path.basename(r).toLowerCase().includes(repoFilter))
+    : allRoots;
+  const repoInfos = (activeRoots.length > 0 ? activeRoots : allRoots).map((r) => ensureFreshIndex(r));
   const freshSummary = repoInfos.map((i) => `${i.name}@${i.freshTag}`).join(', ');
 
   const allHits = [];
@@ -723,16 +806,19 @@ export function handleLocateSymbol(roots, args = {}) {
   return enforce4Kb(lines.join('\n'));
 }
 
-export function handleInspectSymbolAndCallers(roots, args = {}) {
+export function handleInspectSymbolAndCallers(roots, args = {}, env = process.env) {
   const symbol = String(args.symbol || '').trim();
   if (!symbol) return 'Error: `symbol` is required for inspect_symbol_and_callers.';
   const fileFilter = normRel(args.file || '').toLowerCase();
   const repoFilter = String(args.repo || '').trim().toLowerCase();
 
-  const repoInfos = roots.map((r) => ensureFreshIndex(r));
-  const candidateRepos = repoFilter
-    ? repoInfos.filter((i) => i.name.toLowerCase().includes(repoFilter))
-    : repoInfos;
+  const allRoots = expandRootsWithScanDirs(roots, env);
+  const filteredRoots = repoFilter
+    ? allRoots.filter((r) => path.basename(r).toLowerCase().includes(repoFilter))
+    : allRoots;
+  const targetRoots = filteredRoots.length > 0 ? filteredRoots : allRoots;
+  const repoInfos = targetRoots.map((r) => ensureFreshIndex(r));
+  const candidateRepos = repoInfos;
 
   let candidates = [];
   for (const info of (candidateRepos.length > 0 ? candidateRepos : repoInfos)) {
@@ -825,7 +911,7 @@ export function handleInspectSymbolAndCallers(roots, args = {}) {
 }
 
 
-export function handleFileSkeleton(roots, args = {}) {
+export function handleFileSkeleton(roots, args = {}, env = process.env) {
   const rawPath = String(args.path || args.file || '').trim();
   if (!rawPath) return 'Error: `path` is required for file_skeleton.';
   const repoFilter = String(args.repo || '').trim().toLowerCase();
@@ -837,55 +923,64 @@ export function handleFileSkeleton(roots, args = {}) {
     ),
   );
 
-  const repoInfos = roots.map((r) => ensureFreshIndex(r));
-  const searchInfos = repoFilter
-    ? repoInfos.filter((i) => i.name.toLowerCase().includes(repoFilter))
-    : repoInfos;
-  const activeInfos = searchInfos.length > 0 ? searchInfos : repoInfos;
+  const allRoots = expandRootsWithScanDirs(roots, env, { includeAllSubdirs: true });
+  const scanDirs = resolveScanDirs(env);
+  const candidateRoots = repoFilter
+    ? allRoots.filter((r) => path.basename(r).toLowerCase().includes(repoFilter))
+    : allRoots;
+  const activeRoots = candidateRoots.length > 0 ? candidateRoots : allRoots;
+  const searchRoots = [...activeRoots, ...scanDirs.filter((d) => !activeRoots.some((r) => r.toLowerCase() === d.toLowerCase()))];
 
-  let matchedInfo = null;
+  let matchedRoot = '';
   let resolvedFull = '';
   let resolvedRel = normRel(rawPath);
 
   if (path.isAbsolute(rawPath)) {
     const absCand = path.resolve(rawPath);
     const absLower = absCand.toLowerCase();
-    for (const info of activeInfos) {
-      const rLower = path.resolve(info.root).toLowerCase();
+    // Prefer the most specific (longest) matching root so child repo wins over scanDir parent
+    const sortedRoots = [...searchRoots].sort((a, b) => b.length - a.length);
+    for (const root of sortedRoots) {
+      const rLower = path.resolve(root).toLowerCase();
       const rPrefix = rLower.endsWith(path.sep) ? rLower : rLower + path.sep;
       if ((absLower === rLower || absLower.startsWith(rPrefix)) && fs.existsSync(absCand) && fs.statSync(absCand).isFile()) {
-        matchedInfo = info;
+        matchedRoot = root;
         resolvedFull = absCand;
-        resolvedRel = normRel(path.relative(info.root, absCand));
+        resolvedRel = normRel(path.relative(root, absCand));
         break;
       }
     }
   }
   if (!resolvedFull) {
-    for (const info of activeInfos) {
-      const cand = path.resolve(info.root, rawPath);
-      const rLower = path.resolve(info.root).toLowerCase();
+    for (const root of searchRoots) {
+      const cand = path.resolve(root, rawPath);
+      const rLower = path.resolve(root).toLowerCase();
       const rPrefix = rLower.endsWith(path.sep) ? rLower : rLower + path.sep;
       if (cand.toLowerCase().startsWith(rPrefix) && fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-        matchedInfo = info;
+        matchedRoot = root;
         resolvedFull = cand;
-        resolvedRel = normRel(path.relative(info.root, cand));
+        resolvedRel = normRel(path.relative(root, cand));
         break;
       }
     }
   }
   if (!resolvedFull) {
-    return `Error: File "${rawPath}" not found inside configured roots (${activeInfos.map((i) => i.name).join(', ')}).`;
+    return `Error: File "${rawPath}" not found inside configured roots (${activeRoots.map((r) => path.basename(r)).join(', ')}).`;
   }
+
+  const isParentScanDir = scanDirs.some((d) => path.resolve(d).toLowerCase() === path.resolve(matchedRoot).toLowerCase());
+  const matchedInfo = isParentScanDir
+    ? { name: path.basename(matchedRoot), freshTag: 'live', cgDb: '' }
+    : ensureFreshIndex(matchedRoot);
 
   const content = fs.readFileSync(resolvedFull, 'utf8');
   const centrality = new Map();
-  if (matchedInfo && matchedInfo.dbPath) {
-    const db = openSqliteReadOnly(matchedInfo.dbPath);
+  if (matchedInfo && matchedInfo.cgDb) {
+    const db = openSqliteReadOnly(matchedInfo.cgDb);
     if (db) {
       try {
         const rows = db.prepare(
-          'SELECT s.name AS name, COUNT(e.source_id) AS deg FROM symbols s LEFT JOIN edges e ON e.target_id = s.id WHERE s.file_path = ? GROUP BY s.name'
+          "SELECT n.name AS name, COUNT(e.id) AS deg FROM nodes n LEFT JOIN edges e ON e.target = n.id AND e.kind IN ('calls', 'references') WHERE n.file_path = ? AND n.kind != 'file' GROUP BY n.name"
         ).all(resolvedRel);
         for (const r of rows) {
           if (r && r.name) centrality.set(String(r.name), Number(r.deg) || 0);
@@ -904,6 +999,12 @@ export function handleFileSkeleton(roots, args = {}) {
     centralityBySymbol: centrality,
   });
   return enforce4Kb(tagPrefix + skel);
+}
+
+export function handleAstSearch(roots, args = {}, env = process.env) {
+  const allRoots = expandRootsWithScanDirs(roots, env, { includeAllSubdirs: true });
+  const scanDirs = resolveScanDirs(env);
+  return runAstSearch(allRoots, scanDirs, args);
 }
 
 export function getToolDefinitions() {
@@ -967,6 +1068,23 @@ export function getToolDefinitions() {
         additionalProperties: false,
       },
     },
+    {
+      name: 'ast_search',
+      description: 'Structural AST pattern search via ast-grep across configured & dynamically discovered repos (<4KB, zero comment/string false positives).',
+      annotations: READ_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'Valid ast-grep structural pattern (e.g. "return $X", "@router.get($$$)", "def $FN($$$):\\n    $$$").' },
+          lang: { type: 'string', description: 'Optional language hint (python, typescript, tsx, javascript, json, etc.).' },
+          repo: { type: 'string', description: 'Optional repository name filter.' },
+          path: { type: 'string', description: 'Optional relative or in-root file/directory path filter.' },
+          limit: { type: 'integer', minimum: 1, maximum: 40, description: 'Max matches to return (default 20).' },
+        },
+        required: ['pattern'],
+        additionalProperties: false,
+      },
+    },
   ];
 }
 
@@ -977,6 +1095,7 @@ export function dispatchRepoIntelTool(roots, name, rawArgs = {}) {
   else if (name === 'locate_symbol') text = handleLocateSymbol(roots, args);
   else if (name === 'inspect_symbol_and_callers') text = handleInspectSymbolAndCallers(roots, args);
   else if (name === 'file_skeleton') text = handleFileSkeleton(roots, args);
+  else if (name === 'ast_search') text = handleAstSearch(roots, args);
   else throw new Error(`Unknown tool: ${name}`);
   return enforce4Kb(text);
 }

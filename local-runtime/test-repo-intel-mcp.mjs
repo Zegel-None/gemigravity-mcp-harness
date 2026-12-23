@@ -32,8 +32,7 @@ function createMcpClient(scriptPath, extraEnv = {}, cliArgs = []) {
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
     buf += chunk;
-    let idx;
-    while ((idx = buf.indexOf('\n')) !== -1) {
+    for (let idx = buf.indexOf('\n'); idx !== -1; idx = buf.indexOf('\n')) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
       if (!line) continue;
@@ -85,7 +84,7 @@ test('repo-intel-mcp live monorepo stdio handshake, tools/list, codebase_map, fi
 
   const listRes = await client.request('tools/list', {});
   const toolNames = listRes.tools.map((x) => x.name);
-  assert.deepEqual(toolNames, ['codebase_map', 'locate_symbol', 'inspect_symbol_and_callers', 'file_skeleton']);
+  assert.deepEqual(toolNames, ['codebase_map', 'locate_symbol', 'inspect_symbol_and_callers', 'file_skeleton', 'ast_search']);
   for (const tool of listRes.tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
   }
@@ -214,4 +213,94 @@ test('repo-intel-mcp dirty-file Lazy Sync-on-Read and <4KB giant symbol structur
   assert.ok(giantBytes < 4096, `Expected giant symbol response < 4096B, got ${giantBytes}B`);
   assert.match(giantText, /Symbol: giantMonolith \(\d+L, closed\)/);
   assert.match(giantText, /structural outline & exact line pointers/);
+});
+
+test('repo-intel-mcp REPO_INTEL_SCAN_DIRS dynamically discovers child repos without restart', async (t) => {
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-intel-scan-'));
+  t.after(() => fs.rmSync(parentDir, { recursive: true, force: true }));
+
+  const baseRepo = path.join(parentDir, 'base-repo');
+  const scanParent = path.join(parentDir, 'workspace-parent');
+  const childA = path.join(scanParent, 'child-alpha');
+  const docsOnly = path.join(scanParent, 'docs-archive');
+  fs.mkdirSync(baseRepo, { recursive: true });
+  fs.mkdirSync(path.join(childA, 'src'), { recursive: true });
+  fs.mkdirSync(docsOnly, { recursive: true });
+
+  fs.writeFileSync(path.join(baseRepo, 'index.mjs'), 'export function baseHelper() { return 1; }\n', 'utf8');
+  const alphaFile = path.join(childA, 'src', 'engine.py');
+  fs.writeFileSync(
+    alphaFile,
+    'class AlphaSchema:\n    pass\n\ndef extract_alpha_fields(doc):\n    return AlphaSchema()\n',
+    'utf8',
+  );
+  fs.writeFileSync(path.join(docsOnly, 'README.md'), '# Docs only\n', 'utf8');
+
+  const client = createMcpClient(localServerScript, {
+    REPO_INTEL_ROOTS: baseRepo,
+    REPO_INTEL_SCAN_DIRS: scanParent,
+  });
+  t.after(() => client.close());
+
+  await client.request('initialize', {
+    protocolVersion: '2024-11-05',
+    capabilities: {},
+    clientInfo: { name: 'scan-dir-test', version: '1.0.0' },
+  });
+
+  const skelRes = await client.request('tools/call', {
+    name: 'file_skeleton',
+    arguments: { path: alphaFile },
+  });
+  const skelText = skelRes.content[0].text;
+  assert.match(skelText, /AlphaSchema/);
+  assert.match(skelText, /extract_alpha_fields/);
+
+  // Create a brand-new sibling project AFTER the server started — must work without restart
+  const childB = path.join(scanParent, 'child-beta');
+  fs.mkdirSync(childB, { recursive: true });
+  const betaFile = path.join(childB, 'parser.py');
+  fs.writeFileSync(betaFile, 'def parse_beta_record(x):\n    return x\n', 'utf8');
+
+  const locRes = await client.request('tools/call', {
+    name: 'locate_symbol',
+    arguments: { query: 'parse_beta_record', repo: 'child-beta' },
+  });
+  const locText = locRes.content[0].text;
+  assert.match(locText, /\[child-beta\]/);
+  assert.match(locText, /parse_beta_record/);
+
+  // Structural AST pattern search via ast-grep across dynamically discovered child repos (spaces + $ + newline safe)
+  const astRes = await client.request('tools/call', {
+    name: 'ast_search',
+    arguments: { pattern: 'return $X', lang: 'python', repo: 'child-alpha' },
+  });
+  const astText = astRes.content[0].text;
+  assert.match(astText, /\[AST-SEARCH/);
+  assert.match(astText, /\[child-alpha\]/);
+  assert.match(astText, /AlphaSchema\(\)/);
+
+  const astFnRes = await client.request('tools/call', {
+    name: 'ast_search',
+    arguments: { pattern: 'def $FN($ARG):\n    $$$', lang: 'python', repo: 'child-alpha' },
+  });
+  assert.match(astFnRes.content[0].text, /extract_alpha_fields/);
+
+  // Without `lang`, ast_search MUST skip .md prose files (no tree-sitter-markdown wildcard false positives)
+  fs.writeFileSync(path.join(childA, 'NOTES.md'), '# Notes\n\nRelative `$id` paragraph with prose.\n', 'utf8');
+  const astNoLangRes = await client.request('tools/call', {
+    name: 'ast_search',
+    arguments: { pattern: 'AlphaSchema($$$)' },
+  });
+  const astNoLangText = astNoLangRes.content[0].text;
+  assert.match(astNoLangText, /AlphaSchema\(\)/);
+  assert.ok(!astNoLangText.includes('.md:'), `Unexpected Markdown false positive in lang-less ast_search: ${astNoLangText}`);
+
+  // Non-harness repos must NOT query/emit harness-specific curated Key Anchors
+  fs.writeFileSync(path.join(childB, 'sentinel_collision.py'), 'def parseSentinel(x):\n    return x\n', 'utf8');
+  const mapNonHarness = await client.request('tools/call', {
+    name: 'codebase_map',
+    arguments: { focus_repo: 'child-beta' },
+  });
+  assert.ok(!mapNonHarness.content[0].text.includes('Key Anchors'), 'Business repo must skip harness-only Key Anchors');
 });

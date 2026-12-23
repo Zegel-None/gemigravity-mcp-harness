@@ -15,8 +15,7 @@ function createClient(tmpDir, extraEnv = {}) {
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
     buf += chunk;
-    let idx;
-    while ((idx = buf.indexOf('\n')) !== -1) {
+    for (let idx = buf.indexOf('\n'); idx !== -1; idx = buf.indexOf('\n')) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
       if (!line) continue;
@@ -177,5 +176,167 @@ test('v0.5 P0: lean-fs-mcp caps read_lines to <=200 lines / <=10.5KB and emits s
   assert.match(txt, /\bof 1200\b/);
   assert.ok(!txt.includes('201: def func_201'), 'Must clamp at 200 lines');
   assert.match(txt, /ctx_search|locate_symbol/);
+});
+
+test('Post-edit [LINT-GUARD]: flags broken Python/JSON/SQL/AI-elide immediately while staying silent on clean code', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-fs-lint-guard-'));
+  const client = createClient(tmpDir);
+  t.after(() => { client.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  client.notify('notifications/initialized');
+
+  // Clean Python & clean MJS (even with unsorted imports / single quotes) -> zero extra bytes, no [LINT-GUARD]
+  const cleanPy = await client.request('tools/call', {
+    name: 'write_file',
+    arguments: { path: 'clean.py', content: 'def add(a: int, b: int) -> int:\n    return a + b\n' },
+  });
+  assert.equal(Boolean(cleanPy.isError), false);
+  assert.ok(!cleanPy.content[0].text.includes('[LINT-GUARD]'));
+
+  const cleanMjs = await client.request('tools/call', {
+    name: 'write_file',
+    arguments: { path: 'clean.mjs', content: "import path from 'node:path';\nimport fs from 'node:fs';\nexport const ok = Boolean(path && fs);\n" },
+  });
+  assert.equal(Boolean(cleanMjs.isError), false);
+  assert.ok(!cleanMjs.content[0].text.includes('[LINT-GUARD]'), `Unexpected LINT-GUARD on clean MJS: ${cleanMjs.content[0].text}`);
+
+  // Broken Python (undefined symbol + 'rest of existing code' AI elide comment) -> immediate [LINT-GUARD] alert
+  const badPy = await client.request('tools/call', {
+    name: 'write_file',
+    arguments: { path: 'bad.py', content: ['def broken():', '    # ' + '... rest of existing code unchanged', '    return undefined_var + 1', ''].join('\n') },
+  });
+  assert.equal(Boolean(badPy.isError), false);
+  assert.match(badPy.content[0].text, /\[LINT-GUARD\]/);
+  assert.match(badPy.content[0].text, /elide/i);
+  assert.match(badPy.content[0].text, /ruff|undefined_var/i);
+
+  // Broken JSON -> immediate [LINT-GUARD]
+  const badJson = await client.request('tools/call', {
+    name: 'write_file',
+    arguments: { path: 'bad.json', content: '{"a": 1,}' },
+  });
+  assert.match(badJson.content[0].text, /\[LINT-GUARD\]/);
+  assert.match(badJson.content[0].text, /json:/i);
+
+  // Broken SQL -> immediate [LINT-GUARD]
+  const badSql = await client.request('tools/call', {
+    name: 'write_file',
+    arguments: { path: 'bad.sql', content: 'CREATE TABL broken (id INT;' },
+  });
+  assert.match(badSql.content[0].text, /\[LINT-GUARD\]/);
+  assert.match(badSql.content[0].text, /sqlite-syntax/i);
+});
+
+test('lean-fs-mcp snake_case aliases, offset/limit guard, regex pattern filter, and clean receipt spacing', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-fs-ergonomics-'));
+  const client = createClient(tmpDir);
+  t.after(() => { client.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  client.notify('notifications/initialized');
+
+  const sampleLines = Array.from({ length: 80 }, (_, i) => {
+    if (i + 1 === 18) return 'INFO startup ok';
+    if (i + 1 === 42) return 'CRITICAL: ValueError dimension mismatch 768 != 1024';
+    if (i + 1 === 71) return 'critical: secondary failure anchor';
+    return `row_${i + 1} = ${i + 1}`;
+  }).join('\n');
+  fs.writeFileSync(path.join(tmpDir, 'trace.py'), sampleLines, 'utf8');
+
+  // 1) snake_case start_line / end_line must slice accurately (never silently dumping line 1)
+  const rSnake = await client.request('tools/call', {
+    name: 'read_lines',
+    arguments: { path: 'trace.py', start_line: 40, end_line: 44 },
+  });
+  assert.equal(Boolean(rSnake.isError), false);
+  assert.ok(!rSnake.content[0].text.includes('1: row_1'), 'Must not fall back to line 1');
+  assert.ok(rSnake.content[0].text.includes('42: CRITICAL: ValueError'));
+
+  // 2) Unsupported offset/limit rejected explicitly
+  const rBadPage = await client.request('tools/call', {
+    name: 'read_lines',
+    arguments: { path: 'trace.py', offset: 30, limit: 10 },
+  });
+  assert.equal(rBadPage.isError, true);
+  assert.match(rBadPage.content[0].text, /Unsupported pagination field/);
+
+  // 3) Regex pattern + contextLines window filtering with (?i)
+  const rPat = await client.request('tools/call', {
+    name: 'read_lines',
+    arguments: { path: 'trace.py', pattern: '(?i)critical:', contextLines: 1 },
+  });
+  assert.equal(Boolean(rPat.isError), false);
+  const patTxt = rPat.content[0].text;
+  assert.match(patTxt, /2 match\(es\)/);
+  assert.ok(patTxt.includes('41: row_41 = 41'));
+  assert.ok(patTxt.includes('42: CRITICAL: ValueError'));
+  assert.ok(patTxt.includes('---'));
+  assert.ok(patTxt.includes('71: critical: secondary failure anchor'));
+  assert.ok(!patTxt.includes('10: row_10'));
+
+  // 4) write_file mode: 'append' and edit_file dry_run spacing
+  await client.request('tools/call', { name: 'write_file', arguments: { path: 'log.md', content: 'line1\n' } });
+  const wApp = await client.request('tools/call', { name: 'write_file', arguments: { path: 'log.md', content: 'line2\n', mode: 'append' } });
+  assert.equal(Boolean(wApp.isError), false);
+  assert.match(wApp.content[0].text, /^OK: appended log\.md/);
+  assert.equal(fs.readFileSync(path.join(tmpDir, 'log.md'), 'utf8'), 'line1\nline2\n');
+
+  const eDry = await client.request('tools/call', {
+    name: 'edit_file',
+    arguments: { path: 'log.md', dry_run: true, edits: [{ oldText: 'line2', newText: 'LINE2' }] },
+  });
+  assert.match(eDry.content[0].text, /^DRY-RUN: 1 edit\(s\) for log\.md \(\+1\/-1 lines, total \d+ lines\)$/);
+  const eReal = await client.request('tools/call', {
+    name: 'edit_file',
+    arguments: { path: 'log.md', edits: [{ oldText: 'line2', newText: 'LINE2' }] },
+  });
+  assert.match(eReal.content[0].text, /total \d+ lines\)/);
+});
+
+test('lean-fs-mcp multi-root HARNESS_ALLOWED_ROOTS resolves relative paths across sibling roots safely', async (t) => {
+  const rootPrimary = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-fs-root1-'));
+  const rootSecondary = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-fs-root2-'));
+  fs.mkdirSync(path.join(rootSecondary, 'RAG-8', 'contracts'), { recursive: true });
+  fs.writeFileSync(path.join(rootSecondary, 'RAG-8', 'contracts', 'models.txt'), 'alpha\nbeta\n', 'utf8');
+
+  const client = createClient(rootPrimary, { HARNESS_ALLOWED_ROOTS: `${rootPrimary},${rootSecondary}` });
+  t.after(() => {
+    client.close();
+    fs.rmSync(rootPrimary, { recursive: true, force: true });
+    fs.rmSync(rootSecondary, { recursive: true, force: true });
+  });
+
+  await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  client.notify('notifications/initialized');
+
+  // Relative read & edit resolve to rootSecondary
+  const r1 = await client.request('tools/call', { name: 'read_lines', arguments: { path: 'RAG-8/contracts/models.txt' } });
+  assert.equal(Boolean(r1.isError), false);
+  assert.ok(r1.content[0].text.includes('1: alpha'));
+
+  const e1 = await client.request('tools/call', {
+    name: 'edit_file',
+    arguments: { path: 'RAG-8/contracts/models.txt', edits: [{ oldText: 'beta', newText: 'BETA_UPDATED' }] },
+  });
+  assert.equal(Boolean(e1.isError), false);
+  assert.ok(fs.readFileSync(path.join(rootSecondary, 'RAG-8', 'contracts', 'models.txt'), 'utf8').includes('BETA_UPDATED'));
+
+  // New file under existing top-level dir 'RAG-8' routes to rootSecondary
+  const wNew = await client.request('tools/call', {
+    name: 'write_file',
+    arguments: { path: 'RAG-8/contracts/new_doc.md', content: '# Created in secondary root\n' },
+  });
+  assert.equal(Boolean(wNew.isError), false);
+  assert.ok(fs.existsSync(path.join(rootSecondary, 'RAG-8', 'contracts', 'new_doc.md')));
+  assert.ok(!fs.existsSync(path.join(rootPrimary, 'RAG-8', 'contracts', 'new_doc.md')));
+
+  // Traversal escaping all allowed roots is still blocked
+  const esc = await client.request('tools/call', {
+    name: 'read_lines',
+    arguments: { path: '../../outside_escape_probe.txt' },
+  });
+  assert.equal(esc.isError, true);
+  assert.match(esc.content[0].text, /escapes allowed root/i);
 });
 

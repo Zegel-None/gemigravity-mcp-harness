@@ -249,7 +249,7 @@ class ShimProtectedStdioBridge {
     await this._rawRequest('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'harness-streamable-mcp-hub', version: '0.5.2' },
+      clientInfo: { name: 'harness-streamable-mcp-hub', version: '0.5.3' },
     });
     this._rawNotify('notifications/initialized', {});
     this.lastError = null;
@@ -408,7 +408,13 @@ function buildDownstreamBridges({ workspaceRoot, superDir = SUPER_DIR, serversCo
       ],
       cwd: workspaceRoot,
       optional: false,
-      env: { HARNESS_WORKSPACE_ROOT: workspaceRoot, MCP_SUPERASSISTANT_DIR: superDir },
+      env: {
+        HARNESS_WORKSPACE_ROOT: workspaceRoot,
+        MCP_SUPERASSISTANT_DIR: superDir,
+        HARNESS_SPILL_DIR: process.env.HARNESS_SPILL_DIR || path.join(STUDIO_ROOT, '.runtime', 'artifacts'),
+        CONTEXT_MODE_DATA_DIR: process.env.CONTEXT_MODE_DATA_DIR || path.join(STUDIO_ROOT, '.runtime', 'data', 'streamable-3008'),
+        ...(process.env.HARNESS_ALLOWED_ROOTS ? { HARNESS_ALLOWED_ROOTS: process.env.HARNESS_ALLOWED_ROOTS } : {}),
+      },
     }),
   ];
   const seenNames = new Set(['lean-fs', 'fs']);
@@ -575,7 +581,7 @@ class ToolAggregatorWithSwrCache {
 
 function createPerRequestMcpServer(aggregator, onCacheHeader) {
   const server = new Server(
-    { name: 'gemigravity-streamable-mcp-hub', version: '0.5.2' },
+    { name: 'gemigravity-streamable-mcp-hub', version: '0.5.3' },
     { capabilities: { tools: {} } }
   );
 

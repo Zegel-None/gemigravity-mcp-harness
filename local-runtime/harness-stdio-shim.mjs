@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 export const V05_DEFAULT_GENERAL_CAP_BYTES = 11520;
@@ -20,6 +21,7 @@ const INDEX_SEARCH_TOOLS = new Set([
   'inspect_symbol_and_callers',
   'codebase_map',
   'file_skeleton',
+  'ast_search',
   'read_code_outline',
   'search_project_texts',
   'search_file_context',
@@ -161,23 +163,55 @@ if (isMainModule && !opts.childCmd) {
   process.exit(2);
 }
 
-const candidateRoots = [];
+const rawCandidateRoots = [];
 if (process.env.HARNESS_WORKSPACE_ROOT) {
-  candidateRoots.push(path.resolve(process.env.HARNESS_WORKSPACE_ROOT));
+  rawCandidateRoots.push(path.resolve(process.env.HARNESS_WORKSPACE_ROOT));
+}
+for (const extra of String(process.env.HARNESS_ALLOWED_ROOTS || '').split(/[;,]/)) {
+  const trimmed = extra.trim();
+  if (trimmed) {
+    try {
+      const resolved = path.resolve(trimmed);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) rawCandidateRoots.push(resolved);
+    } catch {}
+  }
 }
 for (const arg of opts.childArgs) {
   if (typeof arg === 'string' && arg && !arg.startsWith('-') && !/\.(?:m?js|cjs|py|ts)$/i.test(arg)) {
     try {
       const resolved = path.resolve(arg);
       if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-        candidateRoots.push(resolved);
+        rawCandidateRoots.push(resolved);
       }
     } catch {
       // ignore non-directory args
     }
   }
 }
-candidateRoots.push(process.cwd());
+rawCandidateRoots.push(process.cwd());
+const candidateRoots = Array.from(new Set(rawCandidateRoots));
+
+const coherenceDir = path.join(path.resolve(opts.spillDir || process.env.HARNESS_SPILL_DIR || DEFAULT_SPILL_DIR), '.coherence');
+function readCoherenceStampMs(stampName) {
+  try {
+    return Math.round(fs.statSync(path.join(coherenceDir, stampName)).mtimeMs);
+  } catch {
+    return 0;
+  }
+}
+function touchCoherenceStamp(stampName) {
+  try {
+    fs.mkdirSync(coherenceDir, { recursive: true });
+    const fp = path.join(coherenceDir, stampName);
+    const nextMs = Math.max(Date.now(), readCoherenceStampMs(stampName) + 1);
+    fs.writeFileSync(fp, String(nextMs), 'utf8');
+    const sec = nextMs / 1000;
+    fs.utimesSync(fp, sec, sec);
+    return nextMs;
+  } catch {
+    return Date.now();
+  }
+}
 
 const child = isMainModule
   ? spawn(opts.childCmd, opts.childArgs, {
@@ -205,9 +239,11 @@ const pendingById = new Map(); // idKey -> { reqId, tool, dedupKey, execSig, sta
 const inflightByKey = new Map(); // dedupKey -> idKey
 const recentCache = new Map(); // dedupKey -> { expiresAt, responseTemplate, isError, resultBytes }
 
-// v0.5 P0 deterministic 0-token local guards
+// v0.5 P0 deterministic 0-token local guards + cross-process coherence cursors
 const blindReadStreakByFile = new Map(); // normalizedPath -> consecutiveCount
 let spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
+let lastSeenIndexStampMs = readCoherenceStampMs('index_search.stamp');
+let spinLoopLastWriteStampMs = readCoherenceStampMs('write_mutation.stamp');
 
 // v0.5 P1 tools/list 60s SWR cache + 1/50 ping noise sampling
 const TOOLS_LIST_SWR_MS = Math.max(0, Number(process.env.HARNESS_SHIM_TOOLS_CACHE_MS || 60_000));
@@ -323,10 +359,26 @@ function countFileLinesFast(filePath) {
 
 function evaluateBlindReadGuard(tool, rawArgs) {
   if (process.env.HARNESS_DISABLE_BLIND_READ_GUARD === '1') return null;
-  if (INDEX_SEARCH_TOOLS.has(tool) || (tool === 'read_lines' && rawArgs && rawArgs.skeletonOnly === true)) {
+  const remoteIdxMs = readCoherenceStampMs('index_search.stamp');
+  if (remoteIdxMs > lastSeenIndexStampMs) {
     blindReadStreakByFile.clear();
+    lastSeenIndexStampMs = remoteIdxMs;
+  }
+  const isSkeletonRead =
+    tool === 'read_lines' &&
+    rawArgs &&
+    (rawArgs.skeletonOnly === true || rawArgs.skeleton_only === true);
+  const isPatternRead =
+    tool === 'read_lines' &&
+    rawArgs &&
+    typeof (rawArgs.pattern ?? rawArgs.regex) === 'string' &&
+    String(rawArgs.pattern ?? rawArgs.regex).trim().length > 0;
+  if (INDEX_SEARCH_TOOLS.has(tool) || isSkeletonRead) {
+    blindReadStreakByFile.clear();
+    lastSeenIndexStampMs = touchCoherenceStamp('index_search.stamp');
     return null;
   }
+  if (isPatternRead) return null;
   if (!BLIND_READ_TOOLS.has(tool) || !rawArgs || typeof rawArgs !== 'object') return null;
 
   const rawPaths = [];
@@ -363,8 +415,8 @@ function evaluateBlindReadGuard(tool, rawArgs) {
         `[HARNESS_GUARD:BLIND_READ_BLOCKED] Blocked consecutive unindexed ${tool} #${nextCount} on '${displayPath}' ` +
         `(${lineCount} lines > 200-line threshold).\n` +
         `Stop sequential paging! Call one search/index tool first (` +
-        `ctx_search, file_skeleton, locate_symbol, inspect_symbol_and_callers, codebase_map, or read_code_outline) ` +
-        `to locate exact symbol lines; calling any search/index tool automatically resets this guard.` +
+        `ctx_search, ast_search, file_skeleton, locate_symbol, inspect_symbol_and_callers, codebase_map, or read_lines({path, skeletonOnly:true})) ` +
+        `to locate exact symbol lines; calling any search/index tool automatically resets this guard across all MCP processes.` +
         inlineSkeleton
       );
     }
@@ -385,21 +437,168 @@ function extractKeyErrorAnchors(lines, tailCount = 60) {
 
   // 1) Python: File "...", line N
   const pyRe = /File "([^"\r\n]+)", line (\d+)/g;
-  let m;
-  while ((m = pyRe.exec(slice)) !== null && anchors.length < 6) {
+  for (const m of slice.matchAll(pyRe)) {
+    if (anchors.length >= 6) break;
     pushAnchor(`${m[1]}:${m[2]}`);
   }
   // 2) JS/TS stack: (path:line:col) or at path:line:col
   const jsRe = /(?:\(|at\s+)([A-Za-z]:[\\/][^\s():]+|[A-Za-z0-9_./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|ps1)):(\d+)(?::(\d+))?\)?/g;
-  while ((m = jsRe.exec(slice)) !== null && anchors.length < 6) {
+  for (const m of slice.matchAll(jsRe)) {
+    if (anchors.length >= 6) break;
     pushAnchor(`${m[1]}:${m[2]}${m[3] ? ':' + m[3] : ''}`);
   }
   // 3) Generic compiler/grep: path:line:
   const genRe = /(?:^|\s)([A-Za-z]:[\\/][^\s:]+|[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8}):(\d+):/gm;
-  while ((m = genRe.exec(slice)) !== null && anchors.length < 6) {
+  for (const m of slice.matchAll(genRe)) {
+    if (anchors.length >= 6) break;
     pushAnchor(`${m[1]}:${m[2]}`);
   }
   return anchors;
+}
+
+function extractSpillErrorLineNumbers(lines, maxScan = 120) {
+  const hitLines = [];
+  const startIdx = Math.max(0, lines.length - maxScan);
+  const errLineRe = /(?:Traceback \(most recent call last\)|^\s*File ".+", line \d+|\b(?:AssertionError|ValueError|TypeError|SyntaxError|RuntimeError|KeyError|ImportError|Exception|ERROR|FAILED)\b)/;
+  for (let i = startIdx; i < lines.length; i++) {
+    if (errLineRe.test(lines[i])) {
+      hitLines.push(`L${i + 1}`);
+      if (hitLines.length >= 5) break;
+    }
+  }
+  return hitLines;
+}
+
+export function dualWriteSpillToContextMode({ fullText, toolName, sha8, env = process.env }) {
+  if (env.HARNESS_DISABLE_SPILL_DUAL_WRITE === '1') return null;
+  const cmDataDir = String(env.CONTEXT_MODE_DATA_DIR || '').trim();
+  if (!cmDataDir) return null;
+  const projectsDir = path.join(path.resolve(cmDataDir), 'projects');
+  if (!fs.existsSync(projectsDir)) return null;
+
+  const dbCandidates = [];
+  try {
+    for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dbFile = path.join(projectsDir, entry.name, 'context.db');
+      if (fs.existsSync(dbFile)) {
+        dbCandidates.push({ dbFile, mtimeMs: fs.statSync(dbFile).mtimeMs });
+      }
+    }
+  } catch {
+    return null;
+  }
+  if (dbCandidates.length === 0) return null;
+  dbCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const normText = String(fullText || '').replace(/\r\n/g, '\n');
+  if (!normText.trim()) return null;
+
+  const primaryRoot = (candidateRoots[0] || process.cwd()).toLowerCase();
+  let targetDbFile = dbCandidates[0].dbFile;
+  if (dbCandidates.length > 1) {
+    for (const cand of dbCandidates) {
+      let probeDb = null;
+      try {
+        probeDb = new DatabaseSync(cand.dbFile);
+        probeDb.exec('PRAGMA busy_timeout = 500;');
+        const row =
+          (probeDb.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()
+            ? probeDb.prepare('SELECT worktree FROM events ORDER BY seq DESC LIMIT 1').get()
+            : null) ||
+          probeDb.prepare('SELECT worktree FROM sources ORDER BY id DESC LIMIT 1').get();
+        if (row && typeof row.worktree === 'string' && row.worktree.toLowerCase() === primaryRoot) {
+          targetDbFile = cand.dbFile;
+          break;
+        }
+      } catch {} finally {
+        try { probeDb?.close(); } catch {}
+      }
+    }
+  }
+
+  let db = null;
+  try {
+    db = new DatabaseSync(targetDbFile);
+    db.exec('PRAGMA busy_timeout = 1500;');
+    const hasSources = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='sources'").get();
+    const hasChunks = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE name='chunks'").get();
+    if (!hasSources || !hasChunks) return null;
+    const hasChunksTri = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE name='chunks_tri'").get());
+    const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get());
+
+    const ctxRow =
+      (hasEvents ? db.prepare('SELECT session_id, worktree, agent FROM events ORDER BY seq DESC LIMIT 1').get() : null) ||
+      db.prepare('SELECT session_id, worktree, agent FROM sources ORDER BY id DESC LIMIT 1').get();
+
+    const sessionId = String(ctxRow?.session_id || 'mcp:harness-shim');
+    const worktree = String(ctxRow?.worktree || candidateRoots[0] || process.cwd());
+    const agent = String(ctxRow?.agent || 'codex');
+    const label = `spill:${toolName}:${sha8}`.slice(0, 80);
+
+    const existing = db
+      .prepare('SELECT id FROM sources WHERE session_id = ? AND worktree = ? AND label = ? LIMIT 1')
+      .get(sessionId, worktree, label);
+    if (existing && existing.id !== undefined) {
+      return { sourceId: Number(existing.id), label };
+    }
+
+    const srcLines = normText.split('\n');
+    const chunks = [];
+    let buf = [];
+    let bufBytes = 0;
+    const TARGET_CHUNK_BYTES = 1800;
+    for (const ln of srcLines) {
+      const b = Buffer.byteLength(ln, 'utf8') + (buf.length > 0 ? 1 : 0);
+      if (buf.length > 0 && bufBytes + b > TARGET_CHUNK_BYTES) {
+        const text = buf.join('\n');
+        chunks.push({ ord: chunks.length, text, bytes: Buffer.byteLength(text, 'utf8'), title: label });
+        buf = [ln];
+        bufBytes = Buffer.byteLength(ln, 'utf8');
+      } else {
+        buf.push(ln);
+        bufBytes += b;
+      }
+    }
+    if (buf.length > 0) {
+      const text = buf.join('\n');
+      chunks.push({ ord: chunks.length, text, bytes: Buffer.byteLength(text, 'utf8'), title: label });
+    }
+    if (chunks.length === 0) return null;
+
+    const totalBytes = chunks.reduce((acc, c) => acc + c.bytes, 0);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const insSrc = db.prepare(
+        `INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts)
+         VALUES (?, ?, ?, 'content', ?, ?, ?, ?, ?, ?) RETURNING id`
+      );
+      const srcRow = insSrc.get(sessionId, worktree, agent, label, totalBytes, chunks.length, nowMs, nowIso, nowMs);
+      const sourceId = Number(srcRow.id);
+      const insChunk = db.prepare(
+        'INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body, title) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      const insTri = hasChunksTri
+        ? db.prepare('INSERT INTO chunks_tri(rowid, body, title) VALUES (?, ?, ?)')
+        : null;
+      for (const c of chunks) {
+        const r = insChunk.run(sourceId, sessionId, worktree, agent, c.ord, c.text, c.title);
+        if (insTri) insTri.run(r.lastInsertRowid, c.text, c.title);
+      }
+      db.exec('COMMIT');
+      return { sourceId, label };
+    } catch {
+      try { db.exec('ROLLBACK'); } catch {}
+      return null;
+    }
+  } catch {
+    return null;
+  } finally {
+    try { db?.close(); } catch {}
+  }
 }
 
 function isExecutionOutcomeError(msg) {
@@ -424,7 +623,7 @@ function isExecutionOutcomeError(msg) {
   return false;
 }
 
-const ANSI_ESCAPE_GLOBAL_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const ANSI_ESCAPE_GLOBAL_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g');
 const STACK_FRAME_LINE_RE = /^\s*(?:Traceback \(most recent call last\):|File "[^"]+", line \d+|at\s+[^\s()]+\s*\(|at\s+[A-Za-z0-9_./\\:-]+:\d+)/;
 const STRUCTURED_LINE_RE = /^(?:\s*#{1,6}\s+\S|\s*\|.+\|\s*$|\s*(?:\d+[.)]|[-*])\s+\S|\s*(?:L?\d+(?:-\d+)?|\S+\.[A-Za-z0-9]{1,8}:\d+):\s|\s*["']?[A-Za-z0-9_./-]+["']?\s*[:=]\s+\S)/;
 
@@ -636,8 +835,10 @@ function spillOversizedToolResult(msg, toolName) {
     fs.writeFileSync(spillPath, fullText, 'utf8');
   }
   const spillNorm = path.resolve(spillPath).replace(/\\/g, '/');
+  const dualIndexed = dualWriteSpillToContextMode({ fullText, toolName, sha8 });
 
   const anchors = extractKeyErrorAnchors(lines, 60);
+  const spillErrLines = extractSpillErrorLineNumbers(lines, 120);
   // Adaptive split ratio: 25% HEAD + 75% TAIL when error anchors exist; 55% HEAD + 45% TAIL for pure data
   const headRatio = anchors.length > 0 ? 0.25 : 0.55;
   const metadataReserve = Math.min(640, Math.floor(effectiveCap * 0.45));
@@ -687,20 +888,24 @@ function spillOversizedToolResult(msg, toolName) {
     const suggestStart = Math.max(1, hEnd + 1);
     const suggestEnd = Math.min(totalLines, suggestStart + 199);
     const omittedLines = Math.max(0, tStart - hEnd - 1);
+    const anchorLineSuffix = spillErrLines.length ? ` [spillLines=${spillErrLines.join(',')}]` : '';
+    const anchorText = anchors.length ? `${anchors.join(' | ')}${anchorLineSuffix}` : (spillErrLines.length ? `spillLines=${spillErrLines.join(',')}` : 'none');
+    const dualTag = dualIndexed ? ` | ctxSource=${dualIndexed.label}` : '';
     const parts = [
-      `[HARNESS_OUTPUT_SPILLED] Tool=${toolName} | ${origBytes}B (${totalLines}L) > cap ${effectiveCap}B | spillPath=${spillNorm} (sha256=${sha8})`,
-      `[KEY_ERROR_ANCHORS] ${anchors.length ? anchors.join(' | ') : 'none'}`,
+      `[HARNESS_OUTPUT_SPILLED] Tool=${toolName} | ${origBytes}B (${totalLines}L) > cap ${effectiveCap}B | spillPath=${spillNorm} (sha256=${sha8})${dualTag}`,
+      `[KEY_ERROR_ANCHORS] ${anchorText}`,
       `[HEAD lines 1..${Math.max(1, hEnd)}]`,
       hLines.join('\n'),
     ];
     if (omittedLines > 0) {
-      parts.push(`... [${omittedLines} lines omitted; inspect via read_lines({path: '${spillNorm}', startLine: ${suggestStart}, endLine: ${suggestEnd}})] ...`);
+      parts.push(`... [${omittedLines} lines omitted; inspect via read_lines({path: '${spillNorm}', startLine: ${suggestStart}, endLine: ${suggestEnd}}) or pattern filter] ...`);
     }
     if (tLines.length > 0) {
       parts.push(`[TAIL lines ${tStart}..${totalLines}]`);
       parts.push(tLines.join('\n'));
     }
-    parts.push(`[SPILL_POINTER] read_lines({path: '${spillNorm}', startLine: ${Math.max(1, totalLines - 80)}, endLine: ${totalLines}})`);
+    const ctxHint = dualIndexed ? ` | ctx_search({queries: ['<term>']})` : '';
+    parts.push(`[SPILL_POINTER] read_lines({path: '${spillNorm}', startLine: ${Math.max(1, totalLines - 80)}, endLine: ${totalLines}}) | read_lines({path: '${spillNorm}', pattern: '<regex>'})${ctxHint}`);
     return parts.join('\n');
   };
 
@@ -844,9 +1049,14 @@ inRl.on('line', (line) => {
       return;
     }
 
-    // Guard 2: 0-Token Spin-Loop Guard (<2ms deterministic local block on 3rd identical failing command)
+    // Guard 2: 0-Token Spin-Loop Guard (<2ms deterministic local block on 3rd identical failing command; auto-reset on cross-process write)
     let execSig = '';
     if (EXEC_TOOLS.has(tool)) {
+      const remoteWriteMs = readCoherenceStampMs('write_mutation.stamp');
+      if (remoteWriteMs > spinLoopLastWriteStampMs) {
+        spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
+        spinLoopLastWriteStampMs = remoteWriteMs;
+      }
       execSig = tool + ':' + crypto.createHash('sha256').update(rawArgsStr, 'utf8').digest('hex');
       if (
         process.env.HARNESS_DISABLE_SPIN_GUARD !== '1' &&
@@ -889,17 +1099,21 @@ inRl.on('line', (line) => {
     const argBytes = Buffer.byteLength(argsStr, 'utf8');
     const dedupKey = crypto.createHash('sha256').update(tool + '\0' + argsStr).digest('hex');
 
-    // I-04: Write-after-read cache coherence — invalidate prior cached read/tool snapshots on mutation or exec
+    // I-04: Write-after-read cache coherence — invalidate prior cached read/tool snapshots on mutation or exec across sibling processes
     if (WRITE_MUTATION_TOOLS.has(tool) || EXEC_TOOLS.has(tool)) {
       for (const k of recentCache.keys()) {
         if (k !== dedupKey) recentCache.delete(k);
       }
+      touchCoherenceStamp('cache_invalidation.stamp');
     }
 
     if (opts.dedupMs > 0) {
-      // 1. Completed cache hit (ISS-019 dedup)
+      // 1. Completed cache hit (ISS-019 dedup, invalidated if sibling process mutated workspace after snapshot)
+      const curInvalidationMs = readCoherenceStampMs('cache_invalidation.stamp');
       const cached = recentCache.get(dedupKey);
-      if (cached && cached.expiresAt > now) {
+      if (cached && (cached.cachedStampMs || 0) < curInvalidationMs) {
+        recentCache.delete(dedupKey);
+      } else if (cached && cached.expiresAt > now) {
         const reply = { ...cached.responseTemplate, id: msg.id };
         writeOut(reply);
         appendTelemetry(opts.telemetryPath, {
@@ -996,13 +1210,16 @@ childRl.on('line', (line) => {
         for (const k of recentCache.keys()) {
           if (k !== meta.dedupKey) recentCache.delete(k);
         }
+        touchCoherenceStamp('cache_invalidation.stamp');
       }
       if (WRITE_MUTATION_TOOLS.has(meta.tool) && !isError) {
         spinLoopState = { sig: '', count: 0, lastErrorAnchor: '' };
+        spinLoopLastWriteStampMs = touchCoherenceStamp('write_mutation.stamp');
       }
 
       if (meta.execSig) {
         if (isError) {
+          spinLoopLastWriteStampMs = Math.max(spinLoopLastWriteStampMs, readCoherenceStampMs('write_mutation.stamp'));
           const previewLines = extractTextPreview(msg.result, 3000).replace(/\r\n/g, '\n').split('\n');
           const anchors = spillInfo?.anchors?.length ? spillInfo.anchors : extractKeyErrorAnchors(previewLines, 40);
           if (spinLoopState.sig === meta.execSig) {
@@ -1048,6 +1265,7 @@ childRl.on('line', (line) => {
         delete template.id;
         recentCache.set(meta.dedupKey, {
           expiresAt: now + opts.dedupMs,
+          cachedStampMs: readCoherenceStampMs('cache_invalidation.stamp'),
           responseTemplate: template,
           isError: false,
           resultBytes,

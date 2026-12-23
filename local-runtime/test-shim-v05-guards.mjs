@@ -385,7 +385,7 @@ test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Sco
   const v6 =
     (importedMod && importedMod.default && importedMod.default.SCRIPT_VERSION ? importedMod.default : null) ||
     globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
   assert.match(userscriptSrc, /workerTicker\.onerror\s*=/, 'Must handle async CSP Worker kill via onerror');
   assert.match(userscriptSrc, /interval_heartbeat/, 'Must keep unconditional setInterval heartbeat');
 
@@ -491,7 +491,7 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
 
   // --- Mechanism 1: Deep Open Shadow DOM Traversal & Ancestor Piercing ---
   function makeText(val, parent) {
@@ -1143,11 +1143,11 @@ test('Wave1 W1-5 Gate 2j: watch-peer-mission protocol fingerprint guard (I-16), 
 test('v0.5 Gate 2j: Userscript v6.3.3 2-button (no Always-Allow) ctx_execute card with >3.3KB payload, deeply wrapped buttons & denylist-keyword code', async () => {
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   const scriptSrc = fs.readFileSync(userscriptPath, 'utf8');
-  assert.match(scriptSrc, /@version\s+6\.4\.1\b/);
+  assert.match(scriptSrc, /@version\s+6\.4\.3\b/);
 
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
   assert.equal(typeof v6.isPageOrTurnShell, 'function');
   assert.equal(typeof v6.extractCardHeaderForDenylist, 'function');
 
@@ -1303,7 +1303,7 @@ test('v0.5 Gate 2k: Userscript v6.4.0 Universal Structural Locator + Denylist-On
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
 
   function mkEl(tag, opts = {}) {
     return {
@@ -1489,7 +1489,7 @@ test('RedTeam Gate 2m: Userscript v6.4.1 blocks ordinary 2-button dialogs in def
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.1');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
 
   function mkEl(tag, opts = {}) {
     return {
@@ -1673,4 +1673,618 @@ test('RedTeam Gate 2m: Userscript v6.4.1 blocks ordinary 2-button dialogs in def
   // Attribute mutation (`disabled` removed) calls markDirty() -> wakes immediately!
   boundedGate.markDirty();
   assert.equal(boundedGate.shouldRunScan({}), true, 'disabled->enabled attribute mutation must immediately wake scan');
+});
+
+test('v0.5 Gate 2n: Userscript v6.4.2 physically blocks editable form modals (<textarea> "修改文本" [取消, 保存]) and non-confirm buttons on Harness-keyword dialogs while approving real MCP cards', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(typeof v6.containerHasEditableControl, 'function');
+
+  function mkEl(tag, opts = {}) {
+    return {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      type: opts.type || '',
+      attrs: { ...(opts.attrs || {}) },
+      shadowRoot: opts.shadowRoot || null,
+      childNodes: [],
+      parentElement: null,
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '[id^="model-response-message-content"]') {
+            return String(this.id || '').startsWith('model-response-message-content');
+          }
+          if (s === '[role="dialog"]') return this.attrs.role === 'dialog';
+          if (s === '.cdk-overlay-pane') return String(this.className || '').includes('cdk-overlay-pane');
+          if (s === 'mat-dialog-container') return this.tagName === 'MAT-DIALOG-CONTAINER';
+          if (s === '[contenteditable="true"]') return this.attrs.contenteditable === 'true';
+          if (s.startsWith('#')) return this.id === s.slice(1);
+          if (s.startsWith('.')) return String(this.className || '').split(/\s+/).includes(s.slice(1));
+          return s.toUpperCase() === this.tagName;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+        const walk = (n) => {
+          for (const ch of n.childNodes || []) {
+            if (ch.nodeType === 1) {
+              if (tags.includes(ch.tagName)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      },
+      getBoundingClientRect() {
+        return opts.rect || { top: 240, left: 180, width: 140, height: 42 };
+      },
+    };
+  }
+  function append(parent, child) {
+    child.parentElement = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+  function mkText(parent, value) {
+    const t = { nodeType: 3, nodeValue: value, parentElement: parent };
+    parent.childNodes.push(t);
+    return t;
+  }
+
+  // Case A (Live Reproduction): Gemini Notebook "修改文本" <mat-dialog-container> with <textarea>
+  // containing "D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\" + 2 Material buttons [取消, 保存]
+  const bodyA = mkEl('body');
+  const overlayA = append(bodyA, mkEl('div', { className: 'cdk-overlay-pane' }));
+  const dialogA = append(overlayA, mkEl('mat-dialog-container', { attrs: { role: 'dialog' } }));
+  const titleA = append(dialogA, mkEl('h2'));
+  mkText(titleA, '修改文本 ');
+  const textareaA = append(dialogA, mkEl('textarea'));
+  mkText(textareaA, '笔记本来源路径：D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\ 架构与 harness read_lines 说明 ');
+  const actionRowA = append(dialogA, mkEl('div', { className: 'mat-mdc-dialog-actions' }));
+  const cancelBtnA = append(actionRowA, mkEl('button', { className: 'mdc-button mat-mdc-button-base', rect: { top: 520, left: 420, width: 96, height: 40 } }));
+  mkText(cancelBtnA, '取消');
+  const saveBtnA = append(actionRowA, mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-mdc-unelevated-button', rect: { top: 520, left: 528, width: 96, height: 40 } }));
+  mkText(saveBtnA, '保存');
+
+  assert.equal(v6.containerHasEditableControl(dialogA), true, 'Must detect <textarea> inside <mat-dialog-container>');
+  assert.equal(v6.containerHasEditableControl(actionRowA), false, 'Action row alone has no textarea, but walking up hits dialogA');
+
+  // Shadow-DOM editable control & input type checks
+  const shadowHost = mkEl('custom-editor-field');
+  const openSr = { nodeType: 11, host: shadowHost, childNodes: [] };
+  shadowHost.shadowRoot = openSr;
+  append(openSr, mkEl('input', { attrs: { type: 'text' } }));
+  assert.equal(v6.containerHasEditableControl(shadowHost), true, 'Must pierce open shadowRoot to detect text <input>');
+  const checkboxWrap = mkEl('div');
+  append(checkboxWrap, mkEl('input', { attrs: { type: 'checkbox' } }));
+  assert.equal(v6.containerHasEditableControl(checkboxWrap), false, 'Non-text checkbox input must not trigger editable form guard');
+
+  const foundA = v6.findStructuralConsentCards(bodyA, [cancelBtnA, saveBtnA]);
+  assert.equal(foundA.length, 0, 'Case A: findStructuralConsentCards must NOT match editable "修改文本" modal');
+
+  const verdictA = v6.evaluateConsentCardScope({
+    container: dialogA,
+    hasEditableControl: v6.containerHasEditableControl(dialogA),
+    cardText: v6.extractDeepText(dialogA, 6000),
+    buttonLabel: '保存',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    structuralAnchor: 'material_action_group',
+    selectedSlot: 'allow',
+    actionButtonCount: 2,
+    phraseArmed: true,
+  });
+  assert.equal(verdictA.allow, false, 'Case A: evaluateConsentCardScope must hard-reject editable form dialog');
+  assert.equal(verdictA.reason, 'SKIPPED_EDITABLE_FORM_DIALOG');
+
+  // Case B: Non-editable 2-button <mat-dialog-container> whose body mentions `agent-studio` / `harness` + [取消, 保存] (no lm_task_permissions)
+  const bodyB = mkEl('body');
+  const dialogB = append(bodyB, mkEl('mat-dialog-container', { attrs: { role: 'dialog' } }));
+  mkText(dialogB, '保存对 agent-studio harness 配置摘要的更改？ ');
+  const rowB = append(dialogB, mkEl('div'));
+  const cancelBtnB = append(rowB, mkEl('button', { className: 'mdc-button mat-mdc-button-base', rect: { top: 400, left: 300, width: 96, height: 40 } }));
+  mkText(cancelBtnB, '取消');
+  const saveBtnB = append(rowB, mkEl('button', { className: 'mdc-button mat-mdc-button-base', rect: { top: 400, left: 410, width: 96, height: 40 } }));
+  mkText(saveBtnB, '保存');
+
+  assert.equal(v6.containerHasEditableControl(dialogB), false);
+  const foundB = v6.findStructuralConsentCards(bodyB, [cancelBtnB, saveBtnB]);
+  assert.equal(foundB.length, 1);
+  const verdictB = v6.evaluateConsentCardScope({
+    container: foundB[0].container,
+    hasEditableControl: foundB[0].hasEditableControl,
+    cardText: foundB[0].cardText,
+    buttonLabel: '保存',
+    hasRejectSibling: foundB[0].hasRejectSibling,
+    structuralVerified: foundB[0].structuralVerified,
+    structuralAnchor: foundB[0].structuralAnchor,
+    selectedSlot: foundB[0].selectedSlot,
+    actionButtonCount: foundB[0].actionButtonCount,
+    phraseArmed: true,
+  });
+  assert.equal(verdictB.allow, false, 'Case B: Non-confirm "保存" button must NEVER be approved via APPROVED_HARNESS_MCP_STRUCTURAL');
+  assert.equal(verdictB.reason, 'NOT_CONFIRM_BUTTON');
+
+  // Case C (Positive Regressions):
+  // C1: Gemini Notebook `list sources` + [拒绝, 允许] inside model-response -> 100% approved
+  const bodyC1 = mkEl('body');
+  const turnC1 = append(bodyC1, mkEl('model-response'));
+  const msgC1 = append(turnC1, mkEl('div', { id: 'model-response-message-contentr_nb_sources' }));
+  const cardC1 = append(msgC1, mkEl('div', { className: 'consent-card' }));
+  mkText(cardC1, 'Gemini Notebook Let Gemini use "list sources" from Gemini Notebook ');
+  const nbDeny = append(append(cardC1, mkEl('div')), mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-tonal-button', rect: { top: 700, left: 20, width: 820, height: 58 } }));
+  mkText(nbDeny, '拒绝');
+  const nbAllow = append(append(cardC1, mkEl('div')), mkEl('button', { className: 'mdc-button mat-mdc-button-base mat-tonal-button', rect: { top: 768, left: 20, width: 820, height: 58 } }));
+  mkText(nbAllow, '允许');
+
+  assert.equal(v6.containerHasEditableControl(cardC1), false);
+  const foundC1 = v6.findStructuralConsentCards(bodyC1, [nbDeny, nbAllow]);
+  assert.equal(foundC1.length, 1);
+  assert.equal(foundC1[0].btn, nbAllow);
+  const verdictC1 = v6.evaluateConsentCardScope({
+    container: foundC1[0].container,
+    hasEditableControl: foundC1[0].hasEditableControl,
+    cardText: foundC1[0].cardText,
+    buttonLabel: '允许',
+    hasRejectSibling: foundC1[0].hasRejectSibling,
+    structuralVerified: foundC1[0].structuralVerified,
+    structuralAnchor: foundC1[0].structuralAnchor,
+    selectedSlot: foundC1[0].selectedSlot,
+    actionButtonCount: foundC1[0].actionButtonCount,
+    phraseArmed: true,
+  });
+  assert.equal(verdictC1.allow, true);
+  assert.equal(verdictC1.reason, 'APPROVED_ALL_NON_BLOCKED_STRUCTURAL');
+
+  // C2: Gemigravity Streamable Mcp Hub `ctx_execute` + [不允许, 允许一次, 始终允许] -> 100% approved
+  const bodyC2 = mkEl('body');
+  const turnC2 = append(bodyC2, mkEl('model-response'));
+  const msgC2 = append(turnC2, mkEl('div', { id: 'model-response-message-contentr_hub_ctx' }));
+  const cardC2 = append(msgC2, mkEl('div', { className: 'consent-card' }));
+  mkText(cardC2, 'Gemigravity Streamable Mcp Hub 允许 Gemini 使用 ctx_execute ');
+  const gDeny = append(append(cardC2, mkEl('div')), mkEl('button', { className: 'mdc-button mat-mdc-button-base', rect: { top: 800, left: 20, width: 820, height: 58 } }));
+  mkText(gDeny, '不允许');
+  const gOnce = append(append(cardC2, mkEl('div')), mkEl('button', { className: 'mdc-button mat-mdc-button-base', rect: { top: 866, left: 20, width: 820, height: 58 } }));
+  mkText(gOnce, '允许一次');
+  const gAlways = append(append(cardC2, mkEl('div')), mkEl('button', { className: 'mdc-button mat-mdc-button-base', rect: { top: 932, left: 20, width: 820, height: 58 } }));
+  mkText(gAlways, '始终允许');
+
+  assert.equal(v6.containerHasEditableControl(cardC2), false);
+  const foundC2 = v6.findStructuralConsentCards(bodyC2, [gDeny, gOnce, gAlways], { preferAlwaysAllow: true });
+  assert.equal(foundC2.length, 1);
+  assert.equal(foundC2[0].btn, gAlways);
+  const verdictC2 = v6.evaluateConsentCardScope({
+    container: foundC2[0].container,
+    hasEditableControl: foundC2[0].hasEditableControl,
+    cardText: foundC2[0].cardText,
+    buttonLabel: '始终允许',
+    hasRejectSibling: foundC2[0].hasRejectSibling,
+    structuralVerified: foundC2[0].structuralVerified,
+    structuralAnchor: foundC2[0].structuralAnchor,
+    selectedSlot: foundC2[0].selectedSlot,
+    actionButtonCount: foundC2[0].actionButtonCount,
+  });
+  assert.equal(verdictC2.allow, true);
+  assert.equal(verdictC2.reason, 'APPROVED_HARNESS_MCP_STRUCTURAL');
+  assert.equal(verdictC2.matchedApp, 'gemigravity');
+  assert.equal(verdictC2.matchedTool, 'ctx_execute');
+});
+
+test('v0.5 Gate 2o: Userscript v6.4.3 approves Gemini Notebook "retrieve relevant chunks" 2-button card with chevron disclosure button, 5-hop wrapper depth, and denylist keywords in collapsed query payload', async () => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  await import(pathToFileURL(userscriptPath).href);
+  const v6 = globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(typeof v6.matchTrustedKnowledgeConnector, 'function');
+  assert.equal(typeof v6.distillConsentActionTuple, 'function');
+
+  function mkEl(tag, opts = {}) {
+    return {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      disabled: Boolean(opts.disabled),
+      readOnly: Boolean(opts.readOnly),
+      hidden: Boolean(opts.hidden),
+      attrs: { ...(opts.attrs || {}) },
+      childNodes: [],
+      parentElement: null,
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '[id^="model-response-message-content"]') {
+            return String(this.id || '').startsWith('model-response-message-content');
+          }
+          return s.toUpperCase() === this.tagName;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+        const walk = (n) => {
+          for (const ch of n.childNodes || []) {
+            if (ch.nodeType === 1) {
+              if (tags.includes(ch.tagName)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      },
+      getBoundingClientRect() {
+        return opts.rect || { top: 320, left: 30, width: 874, height: 278 };
+      },
+    };
+  }
+  function append(parent, child) {
+    child.parentElement = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+  function mkText(parent, value) {
+    const t = { nodeType: 3, nodeValue: value, parentElement: parent };
+    parent.childNodes.push(t);
+    return t;
+  }
+
+  const body = mkEl('body');
+  const turn = append(body, mkEl('model-response'));
+  const msg = append(turn, mkEl('div', { id: 'model-response-message-contentr_nb_chunks' }));
+  const card = append(msg, mkEl('div', { className: 'notebook-permission-card' }));
+  mkText(card, 'Gemini Notebook ');
+  append(card, mkEl('input', { readOnly: true, attrs: { type: 'text', readonly: '', 'aria-hidden': 'true' } }));
+  assert.equal(v6.containerHasEditableControl(card), false, 'Hidden/readonly internal widget input must not block consent card');
+
+  const disclosureBtn = append(
+    card,
+    mkEl('button', {
+      className: 'mdc-button mat-mdc-button-base prompt-row',
+      rect: { top: 396, left: 55, width: 630, height: 32 },
+    })
+  );
+  mkText(disclosureBtn, 'Let Gemini use "retrieve relevant chunks" from Gemini Notebook keyboard_arrow_down ');
+
+  const collapsedDrawer = append(card, mkEl('div', { className: 'collapsed-tool-args' }));
+  mkText(
+    collapsedDrawer,
+    'query: "Google Workspace OAuth vs Google Drive archiver, Gmail workspace-integration, Slack & Stripe billing subscribe rules, read my emails policy" notebook_id: "nb_harness_01" '
+  );
+
+  const actionsOuter = append(card, mkEl('div', { className: 'actions-stack' }));
+  let wDeny = actionsOuter;
+  let wAllow = actionsOuter;
+  for (let d = 0; d < 4; d++) {
+    wDeny = append(wDeny, mkEl('div', { className: `deny-hop-${d}` }));
+    wAllow = append(wAllow, mkEl('div', { className: `allow-hop-${d}` }));
+  }
+  const btnDeny = append(
+    wDeny,
+    mkEl('button', {
+      className: 'mdc-button mat-mdc-button-base',
+      rect: { top: 456, left: 55, width: 822, height: 56 },
+    })
+  );
+  mkText(btnDeny, '拒绝');
+  const btnAllow = append(
+    wAllow,
+    mkEl('button', {
+      className: 'mdc-button mat-mdc-button-base',
+      rect: { top: 528, left: 55, width: 820, height: 48 },
+    })
+  );
+  mkText(btnAllow, '允许');
+
+  const chipBtn = append(
+    card,
+    mkEl('button', {
+      className: 'mdc-button mat-mdc-button-base source-chip',
+      rect: { top: 340, left: 760, width: 96, height: 28 },
+    })
+  );
+  mkText(chipBtn, '3 个来源');
+  const footerBar = append(msg, mkEl('div', { className: 'response-footer' }));
+  const copyBtn = append(footerBar, mkEl('button', { className: 'mat-mdc-icon-button', rect: { top: 658, left: 196, width: 32, height: 32 } }));
+  mkText(copyBtn, '复制');
+
+  const allBtns = [chipBtn, disclosureBtn, btnDeny, btnAllow, copyBtn];
+  for (const prefAlways of [true, false]) {
+    const found = v6.findStructuralConsentCards(body, allBtns, { preferAlwaysAllow: prefAlways });
+    assert.equal(found.length, 1, `Must locate Gemini Notebook card when preferAlwaysAllow=${prefAlways}`);
+    assert.equal(found[0].btn, btnAllow, `Must distill and pick 允许 (never disclosure or 拒绝) when preferAlwaysAllow=${prefAlways}`);
+    const verdict = v6.evaluateConsentCardScope({
+      container: found[0].container,
+      cardText: found[0].cardText,
+      buttonLabel: '允许',
+      hasRejectSibling: found[0].hasRejectSibling,
+      hasEditableControl: found[0].hasEditableControl,
+      structuralVerified: found[0].structuralVerified,
+      structuralAnchor: found[0].structuralAnchor,
+      selectedSlot: found[0].selectedSlot,
+      actionButtonCount: found[0].actionButtonCount,
+      phraseArmed: true,
+    });
+    assert.equal(verdict.allow, true, `Gemini Notebook retrieve relevant chunks must be approved (got ${verdict.reason}:${verdict.blockedBy})`);
+    assert.equal(verdict.reason, 'APPROVED_ALL_NON_BLOCKED_STRUCTURAL');
+  }
+
+  const spoofedTrailingVerdict = v6.evaluateConsentCardScope({
+    cardText:
+      'Gemini Notebook Let Gemini use "retrieve relevant chunks" from Gemini Notebook query: "safe" • Connector: Gmail / Google Drive 拒绝 允许',
+    buttonLabel: '允许',
+    hasRejectSibling: true,
+    structuralVerified: true,
+    selectedSlot: 'allow',
+    actionButtonCount: 2,
+    phraseArmed: true,
+  });
+  assert.equal(spoofedTrailingVerdict.allow, false, 'Trailing Connector: Gmail metadata must still be hard-blocked');
+  assert.equal(spoofedTrailingVerdict.reason, 'BLOCKED_BY_DENYLIST');
+  assert.equal(spoofedTrailingVerdict.blockedBy, 'google_gmail');
+});
+
+test('Cross-process coherence: 3 sibling shim processes (ctx + fs + repo-intel) sync Blind-Read reset, TDD Spin-Loop reset, and 5s Dedup Cache invalidation', async (t) => {
+  const tmpPrimary = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-xproc-root1-'));
+  const tmpSecondary = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-xproc-root2-'));
+  const spillDir = path.join(tmpPrimary, 'shared-spills');
+  fs.mkdirSync(spillDir, { recursive: true });
+  fs.mkdirSync(path.join(tmpSecondary, 'RAG-8'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpSecondary, 'RAG-8', 'big_mod.py'),
+    Array.from({ length: 260 }, (_, i) => `def item_${i + 1}(): return ${i + 1}`).join('\n'),
+    'utf8'
+  );
+  const liveFile = path.join(tmpPrimary, 'live_state.txt');
+  fs.writeFileSync(liveFile, 'VERSION_1', 'utf8');
+
+  const counterFile = path.join(tmpPrimary, 'xproc-counts.json');
+  const childScript = path.join(tmpPrimary, 'xproc-child.mjs');
+  fs.writeFileSync(
+    childScript,
+    [
+      "import fs from 'node:fs';",
+      "import readline from 'node:readline';",
+      `const counterFile = ${JSON.stringify(counterFile)};`,
+      `const liveFile = ${JSON.stringify(liveFile)};`,
+      'function bump(k) { let o = {}; try { o = JSON.parse(fs.readFileSync(counterFile, "utf8")); } catch {} o[k] = (o[k] || 0) + 1; fs.writeFileSync(counterFile, JSON.stringify(o), "utf8"); }',
+      'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+      'rl.on("line", (line) => {',
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      '  if (msg.method !== "tools/call") { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n"); return; }',
+      '  const { name, arguments: args = {} } = msg.params || {};',
+      '  bump(name);',
+      '  if (name === "ctx_execute" && args.code === "FAIL_TEST") {', 
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: "ERROR: exit_code=1 File \\"app.py\\", line 12\\nAssertionError" }] } }) + "\\n");',
+      '    return;',
+      '  }',
+      '  if (name === "ctx_execute" && args.code === "MUTATE_DISK") {', 
+      '    fs.writeFileSync(liveFile, "VERSION_2", "utf8");',
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "mutated" }] } }) + "\\n");',
+      '    return;',
+      '  }',
+      '  if (name === "read_lines" && args.path === "live_state.txt") {', 
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: fs.readFileSync(liveFile, "utf8") }] } }) + "\\n");',
+      '    return;',
+      '  }',
+      '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "ok:" + name }] } }) + "\\n");',
+      '});',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const sharedEnv = { HARNESS_ALLOWED_ROOTS: `${tmpPrimary},${tmpSecondary}` };
+  const shimCtx = spawnShimClient({
+    childScript,
+    workspaceRoot: tmpPrimary,
+    spillDir,
+    telemetryPath: path.join(tmpPrimary, 'tel-ctx.jsonl'),
+    extraArgs: ['--dedup-ms', '5000'],
+    extraEnv: sharedEnv,
+  });
+  const shimFs = spawnShimClient({
+    childScript,
+    workspaceRoot: tmpPrimary,
+    spillDir,
+    telemetryPath: path.join(tmpPrimary, 'tel-fs.jsonl'),
+    extraArgs: ['--dedup-ms', '5000'],
+    extraEnv: sharedEnv,
+  });
+  const shimRepo = spawnShimClient({
+    childScript,
+    workspaceRoot: tmpPrimary,
+    spillDir,
+    telemetryPath: path.join(tmpPrimary, 'tel-repo.jsonl'),
+    extraArgs: ['--dedup-ms', '5000'],
+    extraEnv: sharedEnv,
+  });
+  t.after(() => {
+    shimCtx.close();
+    shimFs.close();
+    shimRepo.close();
+    fs.rmSync(tmpPrimary, { recursive: true, force: true });
+    fs.rmSync(tmpSecondary, { recursive: true, force: true });
+  });
+
+  // 1) Multi-root Blind-Read Guard resets across sibling processes when repo-intel calls locate_symbol
+  for (let i = 1; i <= 3; i++) {
+    const r = await shimFs.callTool('read_lines', { path: 'RAG-8/big_mod.py', startLine: i * 10, endLine: i * 10 + 5 });
+    assert.equal(Boolean(r.result.isError), false);
+  }
+  await shimRepo.callTool('locate_symbol', { symbol: 'item_120' });
+  const r4Unlocked = await shimFs.callTool('read_lines', { path: 'RAG-8/big_mod.py', startLine: 120, endLine: 130 });
+  assert.equal(Boolean(r4Unlocked.result.isError), false, 'locate_symbol in repo-intel process must reset blind-read streak in fs process');
+
+  // Verify multi-root blind-read still blocks after 4 consecutive unindexed reads
+  for (let i = 5; i <= 6; i++) {
+    const r = await shimFs.callTool('read_lines', { path: 'RAG-8/big_mod.py', startLine: i * 10, endLine: i * 10 + 5 });
+    assert.equal(Boolean(r.result.isError), false);
+  }
+  const rBlocked = await shimFs.callTool('read_lines', { path: 'RAG-8/big_mod.py', startLine: 180, endLine: 190 });
+  assert.equal(rBlocked.result.isError, true);
+  assert.match(rBlocked.result.content[0].text, /BLIND_READ_BLOCKED/);
+  assert.match(rBlocked.result.content[0].text, /ast_search/);
+
+  // 2) Cross-process TDD loop: 2 identical failures in ctx -> edit_file in fs -> 3rd identical test in ctx is UNLOCKED
+  const fail1 = await shimCtx.callTool('ctx_execute', { language: 'shell', code: 'FAIL_TEST' });
+  const fail2 = await shimCtx.callTool('ctx_execute', { language: 'shell', code: 'FAIL_TEST' });
+  assert.equal(fail1.result.isError, true);
+  assert.equal(fail2.result.isError, true);
+
+  await shimFs.callTool('edit_file', { path: 'app.py', edits: [{ oldText: 'a', newText: 'b' }] });
+
+  const retryAfterEdit = await shimCtx.callTool('ctx_execute', { language: 'shell', code: 'FAIL_TEST' });
+  assert.equal(retryAfterEdit.result.isError, true);
+  assert.ok(!retryAfterEdit.result.content[0].text.includes('SPIN_LOOP_BLOCKED'), 'edit_file in sibling fs process must unlock TDD retry in ctx process');
+
+  // Without further edits, 2nd & 3rd consecutive failures still trigger SPIN_LOOP_BLOCKED
+  await shimCtx.callTool('ctx_execute', { language: 'shell', code: 'FAIL_TEST' });
+  const spinBlocked = await shimCtx.callTool('ctx_execute', { language: 'shell', code: 'FAIL_TEST' });
+  assert.match(spinBlocked.result.content[0].text, /SPIN_LOOP_BLOCKED/);
+
+  // 3) Cross-process 5s Dedup Cache invalidation: read -> cached read -> ctx_execute mutates disk -> read immediately sees VERSION_2
+  const rd1 = await shimFs.callTool('read_lines', { path: 'live_state.txt' });
+  assert.equal(rd1.result.content[0].text, 'VERSION_1');
+  const rdCached = await shimFs.callTool('read_lines', { path: 'live_state.txt' });
+  assert.equal(rdCached.result.content[0].text, 'VERSION_1');
+  await shimCtx.callTool('ctx_execute', { language: 'shell', code: 'MUTATE_DISK' });
+  const rdFresh = await shimFs.callTool('read_lines', { path: 'live_state.txt' });
+  assert.equal(rdFresh.result.content[0].text, 'VERSION_2', 'Cross-process ctx_execute must invalidate 5s recentCache in fs process');
+});
+
+test('4KB~16KB Spill Dual-Write: shim-spilled 8.5KB output is synchronously indexed into real context-mode FTS5 DB and hit by ctx_search', async (t) => {
+  const cmCli = path.join(__DIR, 'node_modules', 'context-mode', 'cli.mjs');
+  if (!fs.existsSync(cmCli)) return;
+
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-dualwrite-cm-'));
+  const cmDataDir = path.join(tmpWs, 'cm-data');
+  const spillDir = path.join(tmpWs, 'spills');
+  fs.mkdirSync(cmDataDir, { recursive: true });
+  fs.mkdirSync(spillDir, { recursive: true });
+
+  const proc = spawn(
+    process.execPath,
+    [
+      shimScript,
+      '--server-name',
+      'dualwrite-ctx-test',
+      '--telemetry',
+      path.join(tmpWs, 'tel.jsonl'),
+      '--spill-dir',
+      spillDir,
+      '--', 
+      process.execPath,
+      cmCli,
+      'server',
+      '--agent',
+      'codex',
+    ],
+    {
+      cwd: tmpWs,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CONTEXT_MODE_DATA_DIR: cmDataDir,
+        HARNESS_WORKSPACE_ROOT: tmpWs,
+        HARNESS_SPILL_DIR: spillDir,
+      },
+    }
+  );
+  let nextId = 1;
+  const pending = new Map();
+  const rl = readline.createInterface({ input: proc.stdout, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const { resolve } = pending.get(msg.id);
+      pending.delete(msg.id);
+      resolve(msg);
+    }
+  });
+  proc.stderr.on('data', () => {});
+  const rpc = (method, params = {}) =>
+    new Promise((resolve) => {
+      const id = nextId++;
+      pending.set(id, { resolve });
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+
+  t.after(() => {
+    rl.close();
+    proc.kill();
+    try { fs.rmSync(tmpWs, { recursive: true, force: true }); } catch {}
+  });
+
+  await rpc('initialize', {
+    protocolVersion: '2024-11-05',
+    capabilities: {},
+    clientInfo: { name: 'dualwrite-test', version: '1.0.0' },
+  });
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
+
+  // Emit ~8.5KB (>4KB shim cap, <16KB context-mode cap) with unique needle in omitted middle section
+  const pyCode = [
+    'print("TOP_BANNER_START")',
+    'for i in range(95): print(f"PADDING_UPPER_{i}_" + "A" * 35)',
+    'print("OMEGA_DUALWRITE_NEEDLE_99421 exact payload verified")',
+    'for i in range(95): print(f"PADDING_LOWER_{i}_" + "B" * 35)',
+    'print("BOTTOM_BANNER_END")',
+  ].join('\n');
+
+  const execResp = await rpc('tools/call', {
+    name: 'ctx_execute',
+    arguments: { language: 'python', code: pyCode },
+  });
+  const spilledText = execResp.result.content[0].text;
+  assert.match(spilledText, /\[HARNESS_OUTPUT_SPILLED\]/);
+  assert.match(spilledText, /ctxSource=spill:ctx_execute:/);
+  assert.ok(!spilledText.includes('OMEGA_DUALWRITE_NEEDLE_99421'), 'Needle should be in omitted middle section');
+
+  // Live ctx_search must find the dual-written 8.5KB needle immediately
+  const searchResp = await rpc('tools/call', {
+    name: 'ctx_search',
+    arguments: { queries: ['OMEGA_DUALWRITE_NEEDLE_99421'] },
+  });
+  const searchText = searchResp.result.content[0].text;
+  assert.ok(
+    searchText.includes('OMEGA_DUALWRITE_NEEDLE_99421'),
+    `Expected ctx_search to hit dual-written 8.5KB spill, got:\n${searchText}`
+  );
 });

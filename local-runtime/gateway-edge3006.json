@@ -54,6 +54,7 @@
           ],
           "cwd": "D:\\Agent-Studio\\gemigravity-mcp-harness",
           "env": {
+            "CONTEXT_MODE_DATA_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\data\\edge-3006",
             "HARNESS_ALLOWED_ROOTS": "D:\\Agent-Studio\\gemigravity-mcp-harness,D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
             "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
           },
@@ -77,7 +78,10 @@
           ],
           "cwd": "D:\\Agent-Studio\\gemigravity-mcp-harness",
           "env": {
-            "REPO_INTEL_ROOTS": "D:\\Agent-Studio\\gemigravity-mcp-harness,D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\.worktrees\\exp-b2-domain-data",
+            "REPO_INTEL_ROOTS": "D:\\Agent-Studio\\gemigravity-mcp-harness",
+            "REPO_INTEL_SCAN_DIRS": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
+            "CONTEXT_MODE_DATA_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\data\\edge-3006",
+            "HARNESS_ALLOWED_ROOTS": "D:\\Agent-Studio\\gemigravity-mcp-harness,D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
             "REPO_INTEL_MAP_PATH": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\blackboard\\REPO_MAP_LIVE.md",
             "HARNESS_SPILL_DIR": "D:\\Agent-Studio\\gemigravity-mcp-harness\\.runtime\\artifacts"
           },
@@ -85,7 +89,8 @@
             "codebase_map",
             "locate_symbol",
             "inspect_symbol_and_callers",
-            "file_skeleton"
+            "file_skeleton",
+            "ast_search"
           ]
         }
       }

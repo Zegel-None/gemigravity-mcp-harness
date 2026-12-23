@@ -374,7 +374,7 @@ test('Wave 2 Gate 3c (I-03 + Issue #24): Dynamic tools/call timeoutMs ceiling (6
   });
 
   const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${hub.port}/mcp/${hub.secretKey}`));
-  client = new Client({ name: 'gate3c-peer-client', version: '0.5.1' }, { capabilities: {} });
+  client = new Client({ name: 'gate3c-peer-client', version: '0.5.3' }, { capabilities: {} });
   await client.connect(transport);
 
   const res = await client.callTool({

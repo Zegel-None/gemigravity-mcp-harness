@@ -14,7 +14,7 @@ description: >-
 
 Progressive-disclosure engineering and self-evolution workflow for the **gemigravity-mcp-harness** monorepo. Keep context lean by loading only the phase reference matching your active task.
 
-> **Skill Version**: `v1.0.0` (synced `2026-12-24` - tracked in `CHANGELOG.md`)
+> **Skill Version**: `v1.1.0` (synced `2026-12-24` - tracked in `CHANGELOG.md`)
 
 ## When to Use
 
@@ -36,7 +36,7 @@ Progressive-disclosure engineering and self-evolution workflow for the **gemigra
   - `:17881` OAuth Reserve Slot 1 (`local-runtime/gateway-slot1.json`)
 - **Monorepo Layer Map**:
   - `config/harness-policy.json`: Cross-language Single Source of Truth (ports, output caps, rotation watermarks, protected App IDs, timeouts, CREU weights)
-  - `local-runtime/`: Zero-bloat MCP shims (`harness-stdio-shim.mjs`, `lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`), `streamable-mcp-hub.mjs`, `stitch-cli.mjs`, `peer-msg.mjs`, `engines/stage-gate.mjs`, `userscripts/`
+  - `local-runtime/`: Shared SSOT loader (`harness-policy.mjs`), zero-bloat MCP shims (`harness-stdio-shim.mjs`, `lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`), `streamable-mcp-hub.mjs`, `stitch-cli.mjs`, `peer-msg.mjs`, `engines/stage-gate.mjs`, `userscripts/`
   - `supervisor/`: Python orchestration control plane (`supervisor/mcp/`), HTTP bridge (`supervisor/bridge/`), Edge extension (`supervisor/extension/`), and `supervisor/tests/`
   - `packages/*` & `apps/control-dashboard` + `src/`: TypeScript M1-M6 modules (`shared-contracts`, `google-core-bridge`, `oauth-non-rotating`, `ab-benchmark`, `setup-cli`, `ultra-ecosystem-kit`) and React 19 Vite dashboard
   - `docs/adr/`: Plain-Chinese MADR v4.0.0 architecture decision records validated by `scripts/adr.mjs`

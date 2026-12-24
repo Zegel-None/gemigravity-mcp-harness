@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PORTS, TIMEOUTS } from './harness-policy.mjs';
 
 const __DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.dirname(__DIR);
-const DEFAULT_BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || 'http://127.0.0.1:17755';
+const DEFAULT_BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || `http://127.0.0.1:${PORTS.supervisorBridge}`;
 const DEFAULT_BRIDGE_TOKEN_PATH =
   process.env.SUPERVISOR_BRIDGE_TOKEN_PATH || 'C:/Users/Zegel/mcp-superassistant/supervisor-bridge.token';
 const DEFAULT_GROUP_PATH = path.join(REPO_ROOT, '.runtime', 'blackboard', 'mission-group.json');
@@ -13,9 +14,11 @@ const DEFAULT_LOG_PATH = path.join(REPO_ROOT, '.runtime', 'blackboard', 'peer-ch
 const MAX_SUMMARY_CHARS = 600;
 
 export function computeBridgeCallTimeoutMs(args) {
+  const defaultMs = TIMEOUTS.hubDefaultTimeoutMs;
+  const maxMs = TIMEOUTS.hubDynamicMaxTimeoutMs;
   const raw = args && typeof args === 'object' ? Number(args.timeoutMs) : NaN;
-  if (!Number.isFinite(raw) || raw <= 0) return 60_000;
-  return Math.max(60_000, Math.min(550_000, Math.floor(raw) + 10_000));
+  if (!Number.isFinite(raw) || raw <= 0) return defaultMs;
+  return Math.max(defaultMs, Math.min(maxMs, Math.floor(raw) + 10_000));
 }
 
 export const PEER_SEND_TOOL_DEF = {

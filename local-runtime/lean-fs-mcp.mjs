@@ -1,4 +1,5 @@
 import { formatAstSkeleton, isSkeletonCodeFile } from './ast-skeleton.mjs';
+import { OUTPUT_CAPS } from './harness-policy.mjs';
 import { runPostEditLintGuard } from './engines/lint-guard.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -35,8 +36,14 @@ const READ_ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, idempoten
 const EMPTY_EDITS_ERR = "Error: 'edits' array missing or truncated (possible nested backtick/tag truncation). Keep each edit_file under 80 lines using exact schema: {\"path\": \"...\", \"edits\": [{\"oldText\": \"...\", \"newText\": \"...\"}]}";
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const DOC_EXT_RE = /\.(?:md|markdown|txt|rst|csv|tsv)$/i;
-const MAX_READ_LINES = Math.max(1, Number(process.env.HARNESS_MAX_READ_LINES || 200) || 200);
-const MAX_READ_BYTES = Math.max(512, Number(process.env.HARNESS_MAX_READ_BYTES || 10240) || 10240);
+const MAX_READ_LINES = Math.max(
+  1,
+  Number(process.env.HARNESS_MAX_READ_LINES || OUTPUT_CAPS.leanFsReadLinesMax) || OUTPUT_CAPS.leanFsReadLinesMax
+);
+const MAX_READ_BYTES = Math.max(
+  512,
+  Number(process.env.HARNESS_MAX_READ_BYTES || OUTPUT_CAPS.leanFsReadBytesMax) || OUTPUT_CAPS.leanFsReadBytesMax
+);
 const LARGE_FILE_HINT_BYTES = 32768;
 
 const ok = (text) => ({ content: [{ type: 'text', text }] });
@@ -238,7 +245,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const raw = fs.readFileSync(abs, 'utf8');
       const skelOnly = Boolean(args.skeletonOnly ?? args.skeleton_only);
       if (skelOnly && isSkeletonCodeFile(abs)) {
-        return ok(formatAstSkeleton(raw, rel, { maxBytes: 2400 }));
+        return ok(formatAstSkeleton(raw, rel, { maxBytes: OUTPUT_CAPS.fileSkeletonDefaultBudgetBytes }));
       }
       const rawStart = args.startLine ?? args.start_line;
       const rawEnd = args.endLine ?? args.end_line;
@@ -360,7 +367,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         largeHint = `\n[Hint: Large file (${total} lines, ${rawBytes} bytes). Use file_skeleton / read_lines({path, skeletonOnly:true}) / ctx_search / locate_symbol / inspect_symbol_and_callers to pinpoint line numbers instead of sequential paging.]`;
         if (attachAutoSkeleton) {
           try {
-            const sk = formatAstSkeleton(raw, rel, { maxBytes: 1120, compactHeader: true });
+            const sk = formatAstSkeleton(raw, rel, { maxBytes: OUTPUT_CAPS.astSkeletonBudgetBytes, compactHeader: true });
             if (sk) largeHint += `\n${sk}`;
           } catch {}
         }

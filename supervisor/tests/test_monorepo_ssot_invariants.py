@@ -39,18 +39,42 @@ def test_ssot_policy_python_parity():
 
     rot_tok = pol["sessionRotation"]["contextTokens"]
     rot_dom = pol["sessionRotation"]["domNodes"]
+    rot_heap = pol["sessionRotation"]["jsHeapMb"]
     rot_turns = pol["sessionRotation"]["turns"]
+    qp = pol["quotaProfiles"]
 
-    assert disp.PRE_DISPATCH_ROTATE_TOKENS == rot_tok["preDispatch"] == 140_000
-    assert disp.MID_TASK_CEILING_TOKENS == rot_tok["midTaskSoft"] == 200_000
-    assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == rot_dom["preDispatch"] == 25_000
-    assert disp.MID_TASK_CEILING_DOM_NODES == rot_dom["midTaskSoft"] == 40_000
-    assert disp.PRE_DISPATCH_ROTATE_TURNS == rot_turns["preDispatch"] == 28
+    # Monotonic watermark & brake ordering invariants (zero hardcoded magic numbers)
+    assert 0 < rot_tok["preDispatch"] < rot_tok["midTaskSoft"] < rot_tok["hardRotate"] <= rot_tok["hardLimit"]
+    assert 0 < rot_tok["geminiCarbonRotate"] < rot_tok["hardRotate"]
+    assert 0 < rot_dom["preDispatch"] < rot_dom["midTaskSoft"] < rot_dom["hardRotate"]
+    assert 0 < rot_heap["preDispatch"] < rot_heap["midTaskSoft"] < rot_heap["hardRotate"]
+    assert 0 < rot_turns["preDispatch"] <= rot_turns["managedMax"] < rot_turns["buildOomMedium"] < rot_turns["buildOomHigh"]
+    assert 0 < qp["geminiSoftBrakeUsed5hPct"] < qp["geminiHardBrakeUsed5hPct"] <= 100
+
+    # Python control-plane live SSOT binding across bd_dispatcher, quota_policy, token_ledger, and supervisor_mcp
+    assert disp.PRE_DISPATCH_ROTATE_TOKENS == rot_tok["preDispatch"]
+    assert disp.MID_TASK_CEILING_TOKENS == rot_tok["midTaskSoft"]
+    assert disp.HARD_ROTATE_TOKENS == rot_tok["hardRotate"]
+    assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == rot_dom["preDispatch"]
+    assert disp.MID_TASK_CEILING_DOM_NODES == rot_dom["midTaskSoft"]
+    assert disp.HARD_ROTATE_DOM_NODES == rot_dom["hardRotate"]
+    assert disp.PRE_DISPATCH_ROTATE_HEAP_MB == rot_heap["preDispatch"]
+    assert disp.MID_TASK_CEILING_HEAP_MB == rot_heap["midTaskSoft"]
+    assert disp.HARD_ROTATE_HEAP_MB == rot_heap["hardRotate"]
+    assert disp.PRE_DISPATCH_ROTATE_TURNS == rot_turns["preDispatch"]
 
     assert quota_policy.MANAGED_SESSION_MAX_CTX_TOKENS == rot_tok["preDispatch"]
     assert quota_policy.MANAGED_SESSION_MAX_TURNS == rot_turns["managedMax"]
-    assert token_ledger.LONG_CONTEXT_THRESHOLD == pol["pricingAndCache"]["longContextThresholdTokens"] == 200_000
-    assert sup.CONTEXT_TOKEN_LIMIT == rot_tok["hardLimit"] == 400_000
+    assert token_ledger.LONG_CONTEXT_THRESHOLD == pol["pricingAndCache"]["longContextThresholdTokens"]
+    assert token_ledger.HARD_ROTATE_TOKENS == rot_tok["hardRotate"]
+
+    assert sup.CONTEXT_TOKEN_LIMIT == rot_tok["hardLimit"]
+    assert sup.LONG_CONTEXT_SOFT_THRESHOLD == rot_tok["midTaskSoft"]
+    assert sup.ROTATE_NOW_THRESHOLD == rot_tok["hardRotate"]
+    assert sup.GEMINI_CARBON_ROTATE_TOKENS == rot_tok["geminiCarbonRotate"]
+    assert sup.GEMINI_QUOTA_SOFT_BRAKE_PCT == qp["geminiSoftBrakeUsed5hPct"]
+    assert sup.GEMINI_QUOTA_HARD_BRAKE_PCT == qp["geminiHardBrakeUsed5hPct"]
+    assert sup.GEMINI_QUOTA_CACHE_TTL_SEC == float(qp["geminiQuotaCacheTtlSec"])
 
     # Protected App IDs SSOT across all Python modules
     expected_ids = set(harness_policy.get_protected_app_ids())
@@ -75,12 +99,65 @@ def test_ssot_policy_ts_and_local_runtime_parity():
     assert "maxStaleMinutes !== 40" not in gas_ts
     assert "GAS_TRIGGER_INTERVAL_MINUTES + GAS_MIN_JITTER_MARGIN_MINUTES" in gas_ts
 
-    # Local-runtime shim constants align with policy outputCaps
-    shim_src = (REPO_ROOT / "local-runtime" / "harness-stdio-shim.mjs").read_text(encoding="utf-8")
+    # Local-runtime modules load SSOT dynamically via local-runtime/harness-policy.mjs
+    import subprocess
+
     caps = pol["outputCaps"]
-    assert f"V05_DEFAULT_GENERAL_CAP_BYTES = {caps['shimGeneralCapBytes']}" in shim_src
-    assert f"V05_DEFAULT_EXEC_CAP_BYTES = {caps['shimExecDefaultCapBytes']}" in shim_src
-    assert f"V05_STRUCTURED_EXEC_CAP_BYTES = {caps['shimExecStructuredCapBytes']}" in shim_src
+    ports = pol["ports"]
+    timeouts = pol["timeouts"]
+    assert 0 < caps["astSkeletonBudgetBytes"] < caps["fileSkeletonDefaultBudgetBytes"] < caps["fileSkeletonHardMaxBytes"] <= caps["repoMapLiveMaxBytes"]
+    assert 0 < caps["shimExecDefaultCapBytes"] < caps["shimGeneralCapBytes"] < caps["shimExecStructuredCapBytes"]
+
+    lr_probe = (
+        "import { PORTS, OUTPUT_CAPS, TIMEOUTS } from './local-runtime/harness-policy.mjs';"
+        "import { V05_DEFAULT_GENERAL_CAP_BYTES, V05_DEFAULT_EXEC_CAP_BYTES, V05_STRUCTURED_EXEC_CAP_BYTES, computePythonSoftTimeoutSec } from './local-runtime/harness-stdio-shim.mjs';"
+        "import { DEFAULT_SKELETON_BUDGET_BYTES, HARD_MAX_SKELETON_BYTES } from './local-runtime/ast-skeleton.mjs';"
+        "import { computeBridgeCallTimeoutMs } from './local-runtime/peer-send-tool.mjs';"
+        "console.log(JSON.stringify({"
+        "  generalCap: V05_DEFAULT_GENERAL_CAP_BYTES,"
+        "  execCap: V05_DEFAULT_EXEC_CAP_BYTES,"
+        "  structCap: V05_STRUCTURED_EXEC_CAP_BYTES,"
+        "  skelDefault: DEFAULT_SKELETON_BUDGET_BYTES,"
+        "  skelHard: HARD_MAX_SKELETON_BYTES,"
+        "  pySoftMax: computePythonSoftTimeoutSec({ timeoutMs: 999000 }),"
+        "  hubDefault: computeBridgeCallTimeoutMs({}),"
+        "  hubMax: computeBridgeCallTimeoutMs({ timeoutMs: 999000 }),"
+        "  hubPort: PORTS.geminiStreamableHub,"
+        "  inlineSkel: OUTPUT_CAPS.astSkeletonBudgetBytes,"
+        "  pySoftDef: TIMEOUTS.pythonSoftDefaultSec"
+        "}));"
+    )
+    lr_proc = subprocess.run(
+        ["node", "--input-type=module", "-e", lr_probe],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    )
+    assert lr_proc.returncode == 0, f"local-runtime SSOT probe failed: {lr_proc.stderr}"
+    lr_vals = json.loads(lr_proc.stdout.strip().splitlines()[-1])
+    assert lr_vals == {
+        "generalCap": caps["shimGeneralCapBytes"],
+        "execCap": caps["shimExecDefaultCapBytes"],
+        "structCap": caps["shimExecStructuredCapBytes"],
+        "skelDefault": caps["fileSkeletonDefaultBudgetBytes"],
+        "skelHard": caps["fileSkeletonHardMaxBytes"],
+        "pySoftMax": timeouts["pythonSoftMaxSec"],
+        "hubDefault": timeouts["hubDefaultTimeoutMs"],
+        "hubMax": timeouts["hubDynamicMaxTimeoutMs"],
+        "hubPort": ports["geminiStreamableHub"],
+        "inlineSkel": caps["astSkeletonBudgetBytes"],
+        "pySoftDef": timeouts["pythonSoftDefaultSec"],
+    }
+
+    # Gateway JSON files stay aligned with SSOT ports & requestTimeout
+    gw_3006 = json.loads((REPO_ROOT / "local-runtime" / "gateway-edge3006.json").read_text(encoding="utf-8"))
+    gw_slot1 = json.loads((REPO_ROOT / "local-runtime" / "gateway-slot1.json").read_text(encoding="utf-8"))
+    assert gw_3006["port"] == ports["aiStudioSseGateway"]
+    assert gw_slot1["port"] == ports["oauthReserveSlot1"]
+    assert gw_3006["mcpServers"]["edge"]["requestTimeout"] == timeouts["gatewayEdge3006TimeoutSec"] * 1000
+    assert gw_slot1["mcpServers"]["slot1"]["requestTimeout"] == timeouts["gatewayEdge3006TimeoutSec"] * 1000
 
     # Deduplication invariants: no duplicate ecosystem-router.json or redundant supervisor/codegraph.json
     assert not (REPO_ROOT / "supervisor" / "codegraph.json").exists(), "Redundant supervisor/codegraph.json must stay deleted"
@@ -101,9 +178,17 @@ def test_timeout_hierarchy_inequalities():
     assert t["shimDefaultTimeoutSec"] * 1000 < t["hubDefaultTimeoutMs"]
     assert t["pythonSoftMaxSec"] * 1000 < t["hubDynamicMaxTimeoutMs"]
 
-    # Long-poll inequality: supervise long-poll max <= gateway timeout - safety margin
+    # Long-poll inequality: both policy AND live supervisor_mcp constants must stay strictly below gateway timeout - margin
+    gw_3006 = json.loads((REPO_ROOT / "local-runtime" / "gateway-edge3006.json").read_text(encoding="utf-8"))
+    live_gw_timeout_sec = gw_3006["mcpServers"]["edge"]["requestTimeout"] / 1000.0
     assert t["superviseLongPollMaxSec"] <= t["gatewayEdge3006TimeoutSec"] - t["gatewayLongPollSafetyMarginSec"]
     assert t["superviseLongPollDefaultSec"] <= t["superviseLongPollMaxSec"]
+    assert sup._SUPERVISE_LONG_POLL_DEFAULT_SEC == t["superviseLongPollDefaultSec"]
+    assert sup._SUPERVISE_LONG_POLL_MAX_SEC == t["superviseLongPollMaxSec"]
+    assert sup._SUPERVISE_LONG_POLL_STEP_SEC == float(t["superviseLongPollStepSec"])
+    assert sup.MAX_SLICE_TIMEOUT_SEC == t["maxSliceTimeoutSec"]
+    assert sup.BRIDGE_RPC_DEFAULT_SEC == float(t["bridgeRpcDefaultSec"])
+    assert sup._SUPERVISE_LONG_POLL_DEFAULT_SEC <= sup._SUPERVISE_LONG_POLL_MAX_SEC <= live_gw_timeout_sec - t["gatewayLongPollSafetyMarginSec"]
 
     # GAS dead-man's switch inequality: MAX_STALE_MINUTES >= triggerInterval + minJitterMargin
     gs_src = (REPO_ROOT / "packages" / "google-core-bridge" / "assets" / "deadmans-switch.gs").read_text(encoding="utf-8")

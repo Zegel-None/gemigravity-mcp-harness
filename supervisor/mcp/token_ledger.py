@@ -37,8 +37,12 @@ if _harness_policy is not None:
     LONG_CONTEXT_THRESHOLD = int(
         _POLICY.get("pricingAndCache", {}).get("longContextThresholdTokens", 200_000)
     )
+    HARD_ROTATE_TOKENS = int(
+        _POLICY.get("sessionRotation", {}).get("contextTokens", {}).get("hardRotate", 350_000)
+    )
 else:
     LONG_CONTEXT_THRESHOLD = 200_000
+    HARD_ROTATE_TOKENS = 350_000
 
 MODEL_PRICING_PER_M: dict[str, tuple[float, float, float, float, float, float]] = {
     "gemini-4-carbon": (4.0, 0.20, 20.0, 0.0, 0.0, 0.0),
@@ -197,11 +201,13 @@ def estimate_cost_usd(
 
 def compute_cost_tier(prompt_tokens: int) -> str:
     pt = max(0, int(prompt_tokens or 0))
-    if pt >= 350_000:
-        return "rotate_now(>=350K)"
+    rot_k = HARD_ROTATE_TOKENS // 1000
+    soft_k = LONG_CONTEXT_THRESHOLD // 1000
+    if pt >= HARD_ROTATE_TOKENS:
+        return f"rotate_now(>={rot_k}K)"
     if pt >= LONG_CONTEXT_THRESHOLD:
-        return "long_context_2x(200K-350K)"
-    return "optimal(<200K)"
+        return f"long_context_2x({soft_k}K-{rot_k}K)"
+    return f"optimal(<{soft_k}K)"
 
 
 def _append_row(row: dict[str, Any], ledger_path: Path | None = None) -> None:

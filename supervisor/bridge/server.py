@@ -47,8 +47,18 @@ TELEMETRY_MAX_BYTES = 20 * 1024 * 1024
 _telemetry_lock = threading.Lock()
 _last_call_ts: float | None = None
 
+def _load_default_bridge_port() -> int:
+    try:
+        pol_path = Path(__file__).resolve().parents[2] / "config" / "harness-policy.json"
+        data = json.loads(pol_path.read_text(encoding="utf-8"))
+        return int(data["ports"]["supervisorBridge"])
+    except Exception:
+        return 17755
+
+
+_DEFAULT_BRIDGE_PORT_STR = str(_load_default_bridge_port())
 ATP_BRIDGE_HOST = os.environ.get("ATP_BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
-ATP_BRIDGE_PORT = int(os.environ.get("ATP_BRIDGE_PORT", "17755") or "17755")
+ATP_BRIDGE_PORT = int(os.environ.get("ATP_BRIDGE_PORT", _DEFAULT_BRIDGE_PORT_STR) or _DEFAULT_BRIDGE_PORT_STR)
 _token_lock = threading.Lock()
 _cached_supervisor_token: tuple[str, str] | None = None  # (token_file_str, token_value)
 

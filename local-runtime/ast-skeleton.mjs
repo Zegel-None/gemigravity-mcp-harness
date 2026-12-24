@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { OUTPUT_CAPS } from './harness-policy.mjs';
 
 export const SKELETON_SUPPORTED_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py']);
-const DEFAULT_SKELETON_BUDGET_BYTES = 2400;
-const HARD_MAX_SKELETON_BYTES = 3920;
+export const DEFAULT_SKELETON_BUDGET_BYTES = OUTPUT_CAPS.fileSkeletonDefaultBudgetBytes;
+export const HARD_MAX_SKELETON_BYTES = OUTPUT_CAPS.fileSkeletonHardMaxBytes;
 
 const JS_SKIP_KEYWORDS = new Set([
   'if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'delete',

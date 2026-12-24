@@ -1,5 +1,6 @@
 import { extractAstSymbols, formatAstSkeleton, isSkeletonCodeFile } from './ast-skeleton.mjs';
 import { runAstSearch } from './engines/ast-search.mjs';
+import { OUTPUT_CAPS } from './harness-policy.mjs';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,8 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const HARD_MAX_BYTES = 4096;
-const SAFE_TARGET_BYTES = 3920;
+const HARD_MAX_BYTES = OUTPUT_CAPS.repoMapLiveMaxBytes;
+const SAFE_TARGET_BYTES = OUTPUT_CAPS.fileSkeletonHardMaxBytes;
 const DEFAULT_ROOTS = [
   'D:/Agent-Studio/gemigravity-mcp-harness',
 ];

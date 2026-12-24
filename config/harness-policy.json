@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-21",
+  "updatedAt": "2026-12-24",
   "monorepoRootName": "gemigravity-mcp-harness",
   "ports": {
     "supervisorBridge": 17755,
@@ -12,6 +12,8 @@
     "leanFsReadLinesMax": 200,
     "leanFsReadBytesMax": 10240,
     "astSkeletonBudgetBytes": 1120,
+    "fileSkeletonDefaultBudgetBytes": 2400,
+    "fileSkeletonHardMaxBytes": 3920,
     "shimGeneralCapBytes": 11520,
     "shimExecDefaultCapBytes": 4096,
     "shimExecStructuredCapBytes": 14336,

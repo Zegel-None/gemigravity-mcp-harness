@@ -1,4 +1,5 @@
 import { buildFileSkeletonFromDisk, isSkeletonCodeFile } from './ast-skeleton.mjs';
+import { OUTPUT_CAPS, TIMEOUTS } from './harness-policy.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,9 +9,9 @@ import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-export const V05_DEFAULT_GENERAL_CAP_BYTES = 11520;
-export const V05_DEFAULT_EXEC_CAP_BYTES = 4096;
-export const V05_STRUCTURED_EXEC_CAP_BYTES = 14336;
+export const V05_DEFAULT_GENERAL_CAP_BYTES = OUTPUT_CAPS.shimGeneralCapBytes;
+export const V05_DEFAULT_EXEC_CAP_BYTES = OUTPUT_CAPS.shimExecDefaultCapBytes;
+export const V05_STRUCTURED_EXEC_CAP_BYTES = OUTPUT_CAPS.shimExecStructuredCapBytes;
 
 const EXEC_TOOLS = new Set(['ctx_execute', 'run_shell', 'run_script', 'run_process']);
 const WRITE_MUTATION_TOOLS = new Set(['edit_file', 'write_file', 'edit_project_files']);
@@ -259,13 +260,14 @@ export function computePythonSoftTimeoutSec(rawArgs) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return null;
   const ms = Number(raw);
   if (!Number.isFinite(ms) || ms <= 0) return null;
-  return Math.min(540, Math.max(5, Math.floor(ms / 1000) - 5));
+  const margin = TIMEOUTS.pythonSoftSafetyMarginSec;
+  return Math.min(TIMEOUTS.pythonSoftMaxSec, Math.max(margin, Math.floor(ms / 1000) - margin));
 }
 
 function buildPySoftTimeoutPrelude(softTimeoutSec = null) {
   const timerExpr = softTimeoutSec !== null
     ? `float(${softTimeoutSec})`
-    : 'float(_h_os.environ.get("HARNESS_PYTHON_SOFT_TIMEOUT_SEC", "45"))';
+    : `float(_h_os.environ.get("HARNESS_PYTHON_SOFT_TIMEOUT_SEC", "${TIMEOUTS.pythonSoftDefaultSec}"))`;
   return [
     'import os as _h_os, sys as _h_sys, threading as _h_threading',
     'def _harness_soft_timeout():',
@@ -816,8 +818,11 @@ function spillOversizedToolResult(msg, toolName) {
     }
   }
 
-  // Layer 2: Minimum Net-Savings Hysteresis (must save >= max(2048B, 20% * effectiveCap))
-  const minNetSavings = Math.max(2048, Math.floor(effectiveCap * 0.20));
+  // Layer 2: Minimum Net-Savings Hysteresis (must save >= max(netSavingsMinBytes, netSavingsMinRatio * effectiveCap))
+  const minNetSavings = Math.max(
+    OUTPUT_CAPS.netSavingsMinBytes,
+    Math.floor(effectiveCap * OUTPUT_CAPS.netSavingsMinRatio)
+  );
   if (origBytes <= effectiveCap + minNetSavings) return null;
 
   const sha8 = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex').slice(0, 8);

@@ -6,6 +6,11 @@ All structural, path, command, invariant, and gate updates to `gemigravity-dev` 
 - **MINOR**: New workspace package, MCP tool, CLI script, SSOT policy section, or mandatory verification gate.
 - **PATCH**: Command flag fix, newly discovered gotcha/implicit invariant clarification, or removal of retired paths.
 
+## [1.1.0] - 2026-12-24
+
+- **Added**: Shared Node ESM SSOT loader `local-runtime/harness-policy.mjs` and explicit `fileSkeletonDefaultBudgetBytes` / `fileSkeletonHardMaxBytes` policy keys in `config/harness-policy.json`.
+- **Changed**: Wired `supervisor/mcp/supervisor_mcp.py`, `supervisor/bridge/server.py`, `supervisor/mcp/token_ledger.py`, and `local-runtime/*.mjs` dynamically to `config/harness-policy.json` with live monotonic watermark and gateway timeout inequality assertions in `supervisor/tests/test_monorepo_ssot_invariants.py`.
+
 ## [1.0.0] - 2026-12-24
 
 - **Added**: Initial 4-phase progressive-disclosure `gemigravity-dev` skill (`SKILL.md`, `references/01` through `04`, and `CHANGELOG.md`).

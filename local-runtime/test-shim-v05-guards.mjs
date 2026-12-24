@@ -901,17 +901,20 @@ test('v0.5 Gate 2h: Userscript v6.3.2 Stuck-Consent-Draft recovery submits self-
 });
 
 test('Wave1 W1-1 Gate 2i: Issue #23 11520B alignment, hysteresis zone, classifyExecOutput 2D classifier, dynamic Python timeoutMs (I-02), and write-after-read cache invalidation (I-04)', async (t) => {
-  // 1) I-01: Cross-layer contract alignment with lean-fs-mcp.mjs (10240B + 1120B AST skeleton tail <= 11520B)
+  // 1) I-01: Cross-layer contract alignment with lean-fs-mcp.mjs via SSOT harness-policy.mjs (10240B + 1120B AST skeleton tail <= 11520B)
+  const { OUTPUT_CAPS } = await import('./harness-policy.mjs');
   const leanFsSrc = fs.readFileSync(path.join(__DIR, 'lean-fs-mcp.mjs'), 'utf8');
-  const maxReadMatch = leanFsSrc.match(/HARNESS_MAX_READ_BYTES\s*\|\|\s*([0-9_]+)|MAX_READ_BYTES\s*=\s*([0-9_]+)/);
-  assert.ok(maxReadMatch, 'lean-fs-mcp.mjs must define MAX_READ_BYTES');
-  const leanMaxReadBytes = Number((maxReadMatch[1] || maxReadMatch[2]).replace(/_/g, ''));
   assert.ok(
-    V05_DEFAULT_GENERAL_CAP_BYTES >= leanMaxReadBytes + 1120,
-    `Shim general cap (${V05_DEFAULT_GENERAL_CAP_BYTES}) must be >= MAX_READ_BYTES (${leanMaxReadBytes}) + 1120B AST tail`
+    leanFsSrc.includes('OUTPUT_CAPS.leanFsReadBytesMax') && leanFsSrc.includes('OUTPUT_CAPS.astSkeletonBudgetBytes'),
+    'lean-fs-mcp.mjs must bind MAX_READ_BYTES and inline AST skeleton tail to OUTPUT_CAPS SSOT'
   );
-  assert.equal(V05_DEFAULT_EXEC_CAP_BYTES, 4096);
-  assert.equal(V05_STRUCTURED_EXEC_CAP_BYTES, 14336);
+  const leanMaxReadBytes = Number(OUTPUT_CAPS.leanFsReadBytesMax);
+  assert.ok(
+    V05_DEFAULT_GENERAL_CAP_BYTES >= leanMaxReadBytes + OUTPUT_CAPS.astSkeletonBudgetBytes,
+    `Shim general cap (${V05_DEFAULT_GENERAL_CAP_BYTES}) must be >= MAX_READ_BYTES (${leanMaxReadBytes}) + ${OUTPUT_CAPS.astSkeletonBudgetBytes}B AST tail`
+  );
+  assert.equal(V05_DEFAULT_EXEC_CAP_BYTES, OUTPUT_CAPS.shimExecDefaultCapBytes);
+  assert.equal(V05_STRUCTURED_EXEC_CAP_BYTES, OUTPUT_CAPS.shimExecStructuredCapBytes);
 
   // 2) Unit verification of classifyExecOutput 2D entropy & density classifier
   const structuredRows = ['# Architecture Audit Summary', '| ID | Module | Invariant | Status |', '|---|---|---|---|'];

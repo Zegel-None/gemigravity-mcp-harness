@@ -27,6 +27,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { PEER_SEND_TOOL_DEF, computeBridgeCallTimeoutMs, executeNativePeerSend } from './peer-send-tool.mjs';
+import { PORTS, TIMEOUTS } from './harness-policy.mjs';
 export { computeBridgeCallTimeoutMs };
 
 const __FILENAME = fileURLToPath(import.meta.url);
@@ -42,7 +43,7 @@ function parseArg(flag, fallback = '') {
   return hit ? hit.slice(prefix.length) : fallback;
 }
 
-const PORT = Number(parseArg('--port') || process.env.HARNESS_STREAMABLE_PORT || 3008);
+const PORT = Number(parseArg('--port') || process.env.HARNESS_STREAMABLE_PORT || PORTS.geminiStreamableHub);
 const HOST = String(parseArg('--host') || process.env.HARNESS_STREAMABLE_HOST || '127.0.0.1').trim() || '127.0.0.1';
 const DEFAULT_WIN_WS = 'D:\\Agent-Studio';
 const WORKSPACE_ROOT = path.resolve(
@@ -260,7 +261,7 @@ class ShimProtectedStdioBridge {
     this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
   }
 
-  _rawRequest(method, params, timeoutMs = 60_000) {
+  _rawRequest(method, params, timeoutMs = TIMEOUTS.hubDefaultTimeoutMs) {
     return new Promise((resolve, reject) => {
       if (!this.proc || !this.proc.stdin.writable) {
         reject(new Error(`Downstream MCP child '${this.name}' stdin is not writable`));
@@ -279,7 +280,7 @@ class ShimProtectedStdioBridge {
     });
   }
 
-  async request(method, params, timeoutMs = 60_000) {
+  async request(method, params, timeoutMs = TIMEOUTS.hubDefaultTimeoutMs) {
     await this.ensureStarted();
     return this._rawRequest(method, params, timeoutMs);
   }
@@ -483,7 +484,7 @@ class ToolAggregatorWithSwrCache {
 
     const settled = await Promise.allSettled(
       this.bridges.map(async (bridge) => {
-        const res = await bridge.request('tools/list', {}, 25_000);
+        const res = await bridge.request('tools/list', {}, TIMEOUTS.hubToolsListTimeoutMs);
         return { bridge, list: Array.isArray(res && res.tools) ? res.tools : [] };
       })
     );

@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import math
 import mimetypes
@@ -35,6 +36,7 @@ import governance_guard as gguard  # noqa: E402
 import governance_probe as gprobe  # noqa: E402
 import governance_store as gs  # noqa: E402
 import governance_verifier as gver  # noqa: E402
+import harness_policy  # noqa: E402
 import mode_state  # noqa: E402
 import token_ledger  # noqa: E402
 from transport import (  # noqa: E402
@@ -46,17 +48,24 @@ from transport import (  # noqa: E402
     quota_policy,
 )
 
+_POLICY = harness_policy.load_harness_policy()
+_PORTS_CFG = _POLICY["ports"]
+_ROT_TOK_CFG = _POLICY["sessionRotation"]["contextTokens"]
+_QP_CFG = _POLICY["quotaProfiles"]
+_TIMEOUTS_CFG = _POLICY["timeouts"]
+
 SERVER_VERSION = "1.5.0"
 BRIDGE_BASE = (
     os.environ.get("WEB_SUPERVISOR_BRIDGE_URL")
     or os.environ.get("WEB_SUPERVISOR_BRIDGE")
-    or "http://127.0.0.1:17755"
+    or f"http://127.0.0.1:{int(_PORTS_CFG['supervisorBridge'])}"
 ).rstrip("/")
 LOG_DIR = mode_state.get_base_dir()
 TELEMETRY_FILE = LOG_DIR / "tool-telemetry.jsonl"
 SUPERVISOR_LOG = LOG_DIR / "web-supervisor-mcp.log"
 SUPERVISOR_TOKEN_FILE = LOG_DIR / "supervisor-bridge.token"
-MAX_SLICE_TIMEOUT_SEC = 140
+MAX_SLICE_TIMEOUT_SEC = int(_TIMEOUTS_CFG["maxSliceTimeoutSec"])
+BRIDGE_RPC_DEFAULT_SEC = float(_TIMEOUTS_CFG["bridgeRpcDefaultSec"])
 _stdout_lock = threading.Lock()
 
 SENTINEL_INSTRUCTION = (
@@ -895,7 +904,12 @@ def _http_json(method: str, path: str, body: dict[str, Any] | None = None, timeo
         return {"ok": False, "error": "bridge_request_error", "detail": str(exc)}
 
 
-def _rpc(action: str, tab_id: int | None = None, payload: dict[str, Any] | None = None, timeout_sec: float = 25.0) -> dict[str, Any]:
+def _rpc(
+    action: str,
+    tab_id: int | None = None,
+    payload: dict[str, Any] | None = None,
+    timeout_sec: float = BRIDGE_RPC_DEFAULT_SEC,
+) -> dict[str, Any]:
     req_body: dict[str, Any] = {
         "action": action,
         "payload": payload or {},
@@ -1188,12 +1202,16 @@ def _looks_like_quota_exhausted(inspect_data: dict[str, Any]) -> bool:
     return any(p in low for p in QUOTA_LIMIT_PHRASES)
 
 
-CONTEXT_TOKEN_LIMIT = int((os.environ.get("WEB_SUPERVISOR_CONTEXT_LIMIT") or "400000").strip() or "400000")
-LONG_CONTEXT_SOFT_THRESHOLD = 200_000
-ROTATE_NOW_THRESHOLD = 350_000
-_SUPERVISE_LONG_POLL_DEFAULT_SEC = 85
-_SUPERVISE_LONG_POLL_MAX_SEC = 95
-_SUPERVISE_LONG_POLL_STEP_SEC = 6.0
+_DEFAULT_CTX_HARD_LIMIT_STR = str(int(_ROT_TOK_CFG["hardLimit"]))
+CONTEXT_TOKEN_LIMIT = int(
+    (os.environ.get("WEB_SUPERVISOR_CONTEXT_LIMIT") or _DEFAULT_CTX_HARD_LIMIT_STR).strip()
+    or _DEFAULT_CTX_HARD_LIMIT_STR
+)
+LONG_CONTEXT_SOFT_THRESHOLD = int(_ROT_TOK_CFG["midTaskSoft"])
+ROTATE_NOW_THRESHOLD = int(_ROT_TOK_CFG["hardRotate"])
+_SUPERVISE_LONG_POLL_DEFAULT_SEC = int(_TIMEOUTS_CFG["superviseLongPollDefaultSec"])
+_SUPERVISE_LONG_POLL_MAX_SEC = int(_TIMEOUTS_CFG["superviseLongPollMaxSec"])
+_SUPERVISE_LONG_POLL_STEP_SEC = float(_TIMEOUTS_CFG["superviseLongPollStepSec"])
 _busy_streak_lock = threading.Lock()
 _BROWSER_SUPERVISE_BUSY_STREAK: dict[int, dict[str, Any]] = {}
 _token_lock = threading.Lock()
@@ -1203,18 +1221,22 @@ _TIKTOKEN_CHECKED = False
 
 
 def _attach_cost_tier(inspect_data: dict[str, Any]) -> None:
-    """Annotate inspect snapshot with Gemini 4 LongContext cost tier (200K soft warn / 350K rotate)."""
+    """Annotate inspect snapshot with Gemini 4 LongContext cost tier from SSOT thresholds."""
     tok = int(inspect_data.get("contextTokens") or 0)
-    if tok >= min(ROTATE_NOW_THRESHOLD, CONTEXT_TOKEN_LIMIT):
-        inspect_data["costTier"] = "rotate_now(>=350K)"
+    rot_ceil = min(ROTATE_NOW_THRESHOLD, CONTEXT_TOKEN_LIMIT)
+    rot_k = rot_ceil // 1000
+    soft_k = LONG_CONTEXT_SOFT_THRESHOLD // 1000
+    hard_k = CONTEXT_TOKEN_LIMIT // 1000
+    if tok >= rot_ceil:
+        inspect_data["costTier"] = f"rotate_now(>={rot_k}K)"
         inspect_data["costAdvisory"] = (
-            "Context is near the 400K hard cap (high OOM & cache-miss risk). "
+            f"Context is near the {hard_k}K hard cap (high OOM & cache-miss risk). "
             "Finish the current atomic step, update HANDOFF.md, and rotate via new_session."
         )
     elif tok >= LONG_CONTEXT_SOFT_THRESHOLD:
-        inspect_data["costTier"] = "long_context_2x(200K-350K)"
+        inspect_data["costTier"] = f"long_context_2x({soft_k}K-{rot_k}K)"
         inspect_data["costAdvisory"] = (
-            "Past 200K LongContext threshold (higher per-turn compute/cache-miss cost). "
+            f"Past {soft_k}K LongContext threshold (higher per-turn compute/cache-miss cost). "
             "Do NOT rotate mid-edit; finish the current milestone cleanly, then update HANDOFF.md + new_session at the milestone boundary."
         )
     else:
@@ -1636,10 +1658,10 @@ _AUTO_OR_WEAK_GEMINI_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 
-GEMINI_QUOTA_SOFT_BRAKE_PCT = 80
-GEMINI_QUOTA_HARD_BRAKE_PCT = 90
-GEMINI_QUOTA_CACHE_TTL_SEC = 300.0
-GEMINI_CARBON_ROTATE_TOKENS = 120_000
+GEMINI_QUOTA_SOFT_BRAKE_PCT = int(_QP_CFG["geminiSoftBrakeUsed5hPct"])
+GEMINI_QUOTA_HARD_BRAKE_PCT = int(_QP_CFG["geminiHardBrakeUsed5hPct"])
+GEMINI_QUOTA_CACHE_TTL_SEC = float(_QP_CFG["geminiQuotaCacheTtlSec"])
+GEMINI_CARBON_ROTATE_TOKENS = int(_ROT_TOK_CFG["geminiCarbonRotate"])
 GEMINI_CARBON_ROTATE_PRUNED_PANELS = 20
 
 

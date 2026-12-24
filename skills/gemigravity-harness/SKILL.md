@@ -88,6 +88,7 @@ Run from the `gemigravity-mcp-harness` repository root:
   ```powershell
   node local-runtime/ecosystem/ecosystem-doctor.mjs --json
   ```
+- **Stitch UI Design (On-Demand, 0-Schema)**: Before designing/redesigning UI, read `D:\Agent-Studio\gemigravity-mcp-harness\docs\STITCH_UI_PLAYBOOK.md` first (drives `local-runtime/stitch-cli.mjs` via `ctx_execute`; skip on non-UI tasks).
 - **M4 A/B Benchmark CLI** (auto-normalizes real `snake_case` `token-ledger.jsonl` & `tool-telemetry.jsonl` into `1:20:100` / `1:25:100` CREU):
   ```powershell
   npx tsx packages/ab-benchmark/src/cli.ts --ledger "$env:USERPROFILE\mcp-superassistant\token-ledger.jsonl" --telemetry "$env:USERPROFILE\mcp-superassistant\tool-telemetry.jsonl" --tail 50 --json

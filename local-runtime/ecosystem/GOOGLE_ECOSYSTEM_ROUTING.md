@@ -30,7 +30,7 @@
 |---|---|---|---|---|
 | `code-new-module` | 独立新模块 / 已入 `bd ready` 子任务 | `bd_dispatcher.py`（Pool A -> Pool B） | Pool C（`>15%` 额度）；人工攻坚回主驾 `antigravity` | `bd --no-daemon`、`mod:harness-dispatch`、`:17881/mcp` |
 | `code-local-debug` | 实盘联调、跨进程竞争、`<10min` 单点热修 | `antigravity` 人类主驾（Carbon/Neon） | `self-gate.mjs` + `rg` + `node --test` | `ctx_execute`、`edit_file`、`rg` |
-| `ui-design-loop` | 0->1 新页面、改版视觉、URL 抽设计规范 | `stitch` MCP + `stitch-*` 4 技能 -> 冻结 `DESIGN.md` | `@google/stitch` CLI 快照走查；业务逻辑回 `antigravity` | `stitch` MCP、`~/.gemini/config/skills/stitch-*` |
+| `ui-design-loop` | 0->1 新页面、改版视觉、URL 抽设计规范 | `local-runtime/stitch-cli.mjs`（默认 V2 `/mcp/v2` 32 工具，`--api v1` 回退，0 常驻 Schema）或 `stitch` MCP + `stitch-*` 4 技能 -> 冻结 `DESIGN.md` | `@google/stitch` CLI 快照走查；业务逻辑回 `antigravity` | `node local-runtime/stitch-cli.mjs`、`stitch` MCP、`~/.gemini/config/skills/stitch-*` |
 | `long-docs-rag` | 参考资料累计 `>30K tokens`（禁直接 `read_file`） | `nlm` CLI 入库 + `gemini-notebook-mcp` 只读探针 | `SKILL.md` 挂载压缩规范或 `ctx_index/ctx_search` | `nlm.exe`、`notebooklm-mcp.exe`（按需唤醒） |
 | `heavy-gpu-compute` | CPU 耗时 `>3min` 或任何 CUDA/TPU 任务 | `colab run --gpu L4/A100` + `colab-mcp`（跑完销毁 VM） | `agy-colab-panel` 交互挂载或本地分段降级 | `colab.exe`、`colab-mcp` |
 | `media-assets` | 配图（Nano Banana/Imagen）、TTS、Veo、BGM | 按需唤醒 `antigravity-flow` / 消耗 Flow 独立积分池 | 浏览器直跳 Google Flow / Flow Music 分镜精修 | `plugins/antigravity-flow`、Flow Web |

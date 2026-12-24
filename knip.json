@@ -1,0 +1,59 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": [
+        "src/main.tsx!",
+        "vite.config.ts!",
+        "local-runtime/**/*.mjs!",
+        "local-runtime/userscripts/*.js!",
+        "scripts/*.mjs!",
+        "supervisor/extension/**/*.mjs!",
+        "supervisor/extension/runtime/*.js!",
+        "supervisor/tests/*.mjs!"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}",
+        "local-runtime/**/*.{mjs,js}",
+        "scripts/**/*.mjs",
+        "supervisor/extension/**/*.{mjs,js}",
+        "supervisor/tests/**/*.mjs"
+      ],
+      "ignoreDependencies": [
+        "@google/genai",
+        "dotenv",
+        "express",
+        "@types/express",
+        "autoprefixer",
+        "tailwindcss"
+      ],
+      "ignoreBinaries": [
+        "pwsh"
+      ]
+    },
+    "packages/*": {
+      "entry": [
+        "src/index.ts!",
+        "src/cli.ts!"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.ts"
+      ]
+    },
+    "apps/*": {
+      "entry": [
+        "src/App.tsx!"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}",
+        "test/**/*.{ts,tsx}"
+      ]
+    }
+  },
+  "rules": {
+    "exports": "warn",
+    "types": "warn",
+    "duplicates": "warn"
+  }
+}

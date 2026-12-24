@@ -17,7 +17,9 @@
     "lint": "tsc --noEmit",
     "adr:list": "node scripts/adr.mjs list",
     "adr:verify": "node scripts/adr.mjs verify",
-    "adr:new": "node scripts/adr.mjs new"
+    "adr:new": "node scripts/adr.mjs new",
+    "stitch": "node local-runtime/stitch-cli.mjs",
+    "test:stitch": "node --test local-runtime/test-stitch-cli-core.mjs local-runtime/test-stitch-cli-workflows.mjs local-runtime/test-stitch-cli-subprocess.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "start:streamable-hub": "node streamable-mcp-hub.mjs",
+    "stitch": "node stitch-cli.mjs",
+    "test:stitch": "node --test test-stitch-cli-core.mjs test-stitch-cli-workflows.mjs test-stitch-cli-subprocess.mjs",
     "test:v05": "node test-lean-fs-mcp.mjs && node test-shim-v05-guards.mjs && node test-streamable-mcp-hub.mjs"
   },
   "dependencies": {

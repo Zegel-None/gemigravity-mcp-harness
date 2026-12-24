@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source "./";
+@source "../apps/control-dashboard/src";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {

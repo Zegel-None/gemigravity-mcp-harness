@@ -70,6 +70,7 @@ gemigravity-mcp-harness/
 │   ├── lean-fs-mcp.mjs             # 精简无状态文件编辑/小文件写入 MCP (防整文件重写 + 零 structuredContent)
 │   ├── harness-stdio-shim.mjs      # 5s 幂等去重 (修复 ISS-019) + tool-telemetry.jsonl 遥测垫片
 │   ├── sync-build-zip.mjs          # 0-Token AI Studio Build ZIP 自动下载、安全合并与 4 关门禁校验
+│   ├── stitch-cli.mjs              # 0-Schema 本机 Google Stitch V2(32工具)/V1(18工具) 直连与资产落盘 CLI
 │   ├── start-worker-edge.ps1       # 独立 Profile 防遮挡冷启 + 默认开启 -WatchMinimize
 │   ├── stealth/                    # Win32 SetWinEventHook 假最小化保活守卫 (9 passed)
 │   ├── ecosystem/                  # Google 全家桶 L0/L1/L2 路由表与 15 项体检 doctor
@@ -103,7 +104,7 @@ npm test
 npm run build
 
 # 本机运行时 Node / Python 单测
-node --test local-runtime/test-lean-fs-mcp.mjs local-runtime/test-harness-stdio-shim.mjs local-runtime/test-sync-build-zip.mjs local-runtime/ecosystem/test-ecosystem.mjs
+node --test local-runtime/test-lean-fs-mcp.mjs local-runtime/test-harness-stdio-shim.mjs local-runtime/test-sync-build-zip.mjs local-runtime/test-stitch-cli-core.mjs local-runtime/test-stitch-cli-workflows.mjs local-runtime/ecosystem/test-ecosystem.mjs
 py -3.14 -m pytest local-runtime/stealth/test_stealth_worker.py -q
 ```
 
@@ -123,6 +124,10 @@ npx tsx packages/setup-cli/src/cli.ts --target-dir .harness-init --dry-run
 
 # 0-Token 自动拉取 AI Studio Build ZIP 并安全合并 + 跑全套构建与测试门禁
 node local-runtime/sync-build-zip.mjs --tab-id <BUILD_TAB_ID> --target . --json
+
+# 0-Schema 直连 Google Stitch V2（默认 32 工具，支持 --api v1 回退）并直落本地目录
+node local-runtime/stitch-cli.mjs doctor
+node local-runtime/stitch-cli.mjs pull --project <PROJECT_ID> --out-dir ./stitch-assets --render-width 1280
 ```
 
 ### 4. 启动单屏可最小化 Worker 浏览器（Windows）
@@ -158,6 +163,7 @@ powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Pr
 - [RESEARCH_COLD_START_BREAK_EVEN.md](docs/RESEARCH_COLD_START_BREAK_EVEN.md) — Gemini Web / AI Studio Build 冷启动实测与 270s TTL 三段式盈亏平衡模型
 - [RESEARCH_VS_CODING_TELEMETRY.md](docs/RESEARCH_VS_CODING_TELEMETRY.md) — 黄金 4 工具「研发 vs 调研」实战遥测对比账本
 - [E2E_ISSUES_AND_FIXES.md](docs/E2E_ISSUES_AND_FIXES.md) — `ISS-001` 至 `ISS-019` 全量踩坑复盘与根治记录
+- [STITCH_UI_PLAYBOOK.md](docs/STITCH_UI_PLAYBOOK.md) — 按需懒加载 Google Stitch V2/V1 零 Schema UI 设计闭环手册
 
 ---
 

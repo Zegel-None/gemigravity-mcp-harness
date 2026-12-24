@@ -13,6 +13,7 @@ import {
   V05_STRUCTURED_EXEC_CAP_BYTES,
   classifyExecOutput,
   computePythonSoftTimeoutSec,
+  resolveGatewayExecCeilingMs,
 } from './harness-stdio-shim.mjs';
 
 const __DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -956,12 +957,20 @@ test('Wave1 W1-1 Gate 2i: Issue #23 11520B alignment, hysteresis zone, classifyE
   assert.equal(classifyExecOutput(stackFlood).tier, 'noise');
   assert.equal(classifyExecOutput(stackFlood).reason, 'STACK_TRACE_FLOOD');
 
-  // 3) Unit verification of computePythonSoftTimeoutSec (I-02)
+  // 3) Unit verification of resolveGatewayExecCeilingMs & computePythonSoftTimeoutSec (I-02 + Commit 5 gateway clamp)
+  assert.equal(resolveGatewayExecCeilingMs('edge3006-ctx'), 105000);
+  assert.equal(resolveGatewayExecCeilingMs('slot1-ctx'), 85000);
+  assert.equal(resolveGatewayExecCeilingMs('mcp'), null);
+  assert.equal(resolveGatewayExecCeilingMs(''), null);
   assert.equal(computePythonSoftTimeoutSec({}), null);
   assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 90000 }), 85);
   assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 180000 }), 175);
   assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 600000 }), 540);
   assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 3000 }), 5);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 240000 }, 'edge3006-ctx'), 100);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 240000 }, 'slot1-ctx'), 80);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 240000 }, ''), 235);
+  assert.equal(computePythonSoftTimeoutSec({ timeoutMs: 999000 }, ''), 540);
 
   // 4) End-to-end stdio verification: hysteresis pass-through, structured exec pass-through, I-02 python timeoutMs, I-04 write-after-read cache invalidation
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-w1-gate2i-'));
@@ -1002,6 +1011,10 @@ test('Wave1 W1-1 Gate 2i: Issue #23 11520B alignment, hysteresis zone, classifyE
       "    return;",
       "  }",
       "  if (name === 'ctx_execute') {",
+      "    if (String(args.code || '').includes('ECHO_SANITIZED_ARGS')) {",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ timeoutMs: args.timeoutMs ?? null, code: args.code }) }] } }) + '\\n');",
+      "      return;",
+      "    }",
       "    if (args.code === 'EMIT_STRUCTURED_11K') {",
       "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: args.payload }] } }) + '\\n');",
       "      return;",
@@ -1062,6 +1075,27 @@ test('Wave1 W1-1 Gate 2i: Issue #23 11520B alignment, hysteresis zone, classifyE
   const pyParsed = JSON.parse(pyLong.result.content[0].text);
   assert.equal(pyParsed.status, 0, 'Explicit timeoutMs=90000 must override 0.8s env soft timeout');
   assert.ok(pyParsed.stdout.includes('LONG_RUN_COMPLETED_OK'));
+
+  // Commit 5: End-to-end edge3006-ctx upstream gateway timeoutMs clamp (shell default 105000ms, shell 240000->105000ms, python 240000->105000ms & 100s soft timer)
+  const edgeClient = spawnShimClient({
+    childScript,
+    workspaceRoot: tmpDir,
+    spillDir,
+    telemetryPath: telPath,
+    extraArgs: ['--server-name', 'edge3006-ctx', '--dedup-ms', '5000'],
+  });
+  t.after(() => edgeClient.close());
+
+  const shOmitted = await edgeClient.callTool('ctx_execute', { language: 'shell', code: 'ECHO_SANITIZED_ARGS_1' });
+  assert.equal(JSON.parse(shOmitted.result.content[0].text).timeoutMs, 105000);
+
+  const shOver = await edgeClient.callTool('ctx_execute', { language: 'shell', timeoutMs: 240000, code: 'ECHO_SANITIZED_ARGS_2' });
+  assert.equal(JSON.parse(shOver.result.content[0].text).timeoutMs, 105000);
+
+  const pyOver = await edgeClient.callTool('ctx_execute', { language: 'python', timeoutMs: 240000, code: 'print("ECHO_SANITIZED_ARGS_3")' });
+  const pyOverObj = JSON.parse(pyOver.result.content[0].text);
+  assert.equal(pyOverObj.timeoutMs, 105000);
+  assert.ok(pyOverObj.code.includes('float(100)'));
 });
 
 test('Wave1 W1-5 Gate 2j: watch-peer-mission protocol fingerprint guard (I-16), zero legacy repo paths (I-18), and root codegraph.json exclusions (I-20)', async () => {

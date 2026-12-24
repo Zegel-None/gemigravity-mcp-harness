@@ -254,14 +254,29 @@ let pingCounter = 0;
 
 const SHELL_NUL_RE = /(^|[;&|\s])(&|\d*)>\s*nul(?=$|[;&|\s'"])/gi;
 
-export function computePythonSoftTimeoutSec(rawArgs) {
+export function resolveGatewayExecCeilingMs(serverName = '') {
+  const name = String(serverName || '');
+  if (name.startsWith('edge3006-')) {
+    return (TIMEOUTS.gatewayEdge3006TimeoutSec - TIMEOUTS.pythonSoftSafetyMarginSec) * 1000;
+  }
+  if (name.startsWith('slot1-')) {
+    return (TIMEOUTS.gatewaySlot1TimeoutSec - TIMEOUTS.pythonSoftSafetyMarginSec) * 1000;
+  }
+  return null;
+}
+
+export function computePythonSoftTimeoutSec(rawArgs, serverName = '') {
   if (!rawArgs || typeof rawArgs !== 'object') return null;
   const raw = rawArgs.timeoutMs;
   if (raw === undefined || raw === null || String(raw).trim() === '') return null;
   const ms = Number(raw);
   if (!Number.isFinite(ms) || ms <= 0) return null;
+  const ceilingMs = resolveGatewayExecCeilingMs(serverName);
   const margin = TIMEOUTS.pythonSoftSafetyMarginSec;
-  return Math.min(TIMEOUTS.pythonSoftMaxSec, Math.max(margin, Math.floor(ms / 1000) - margin));
+  const maxSoftSec = ceilingMs !== null
+    ? Math.max(margin, Math.floor(ceilingMs / 1000) - margin)
+    : TIMEOUTS.pythonSoftMaxSec;
+  return Math.min(maxSoftSec, Math.max(margin, Math.floor(ms / 1000) - margin));
 }
 
 function buildPySoftTimeoutPrelude(softTimeoutSec = null) {
@@ -285,12 +300,27 @@ function buildPySoftTimeoutPrelude(softTimeoutSec = null) {
   ].join('\n');
 }
 
-function sanitizeToolCallParams(tool, params) {
+function sanitizeToolCallParams(tool, params, serverName = opts.serverName) {
   if (tool !== 'ctx_execute' || !params || typeof params !== 'object') return false;
   const args = params.arguments;
   if (!args || typeof args !== 'object' || typeof args.code !== 'string') return false;
   const lang = String(args.language || '').toLowerCase();
+  const ceilingMs = resolveGatewayExecCeilingMs(serverName);
   let changed = false;
+  if (ceilingMs !== null) {
+    if (
+      args.timeoutMs !== undefined &&
+      args.timeoutMs !== null &&
+      Number.isFinite(Number(args.timeoutMs)) &&
+      Number(args.timeoutMs) > ceilingMs
+    ) {
+      args.timeoutMs = ceilingMs;
+      changed = true;
+    } else if ((args.timeoutMs === undefined || args.timeoutMs === null) && lang !== 'python') {
+      args.timeoutMs = ceilingMs;
+      changed = true;
+    }
+  }
   if (lang === 'shell' || lang === 'bash' || lang === 'sh') {
     const next = args.code.replace(SHELL_NUL_RE, '$1$2>/dev/null');
     if (next !== args.code) {
@@ -298,7 +328,7 @@ function sanitizeToolCallParams(tool, params) {
       changed = true;
     }
   } else if (lang === 'python' && !args.code.includes('_harness_soft_timeout')) {
-    const softTimeoutSec = computePythonSoftTimeoutSec(args);
+    const softTimeoutSec = computePythonSoftTimeoutSec(args, serverName);
     args.code = buildPySoftTimeoutPrelude(softTimeoutSec) + args.code;
     changed = true;
   }
@@ -1099,7 +1129,7 @@ inRl.on('line', (line) => {
       }
     }
 
-    sanitizeToolCallParams(tool, params);
+    sanitizeToolCallParams(tool, params, opts.serverName);
     const argsStr = stableStringify(params.arguments || {});
     const argBytes = Buffer.byteLength(argsStr, 'utf8');
     const dedupKey = crypto.createHash('sha256').update(tool + '\0' + argsStr).digest('hex');

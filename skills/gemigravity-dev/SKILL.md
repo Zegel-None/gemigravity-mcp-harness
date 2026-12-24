@@ -14,7 +14,7 @@ description: >-
 
 Progressive-disclosure engineering and self-evolution workflow for the **gemigravity-mcp-harness** monorepo. Keep context lean by loading only the phase reference matching your active task.
 
-> **Skill Version**: `v1.1.0` (synced `2026-12-24` - tracked in `CHANGELOG.md`)
+> **Skill Version**: `v1.2.0` (synced `2026-12-24` - tracked in `CHANGELOG.md`)
 
 ## When to Use
 
@@ -42,15 +42,23 @@ Progressive-disclosure engineering and self-evolution workflow for the **gemigra
   - `docs/adr/`: Plain-Chinese MADR v4.0.0 architecture decision records validated by `scripts/adr.mjs`
 - **Skill Boundary**: `skills/gemigravity-harness` and `supervisor/skills/*` govern *operating* multi-pool AI workers; `gemigravity-dev` governs *developing and maintaining* the `gemigravity-mcp-harness` codebase itself.
 
+## Three-Axis Skill Composition (Turn-1 Rule)
+
+Compose this domain skill alongside its two sibling axes on Turn 1 (never single-skill satisfice):
+
+1. **Axis 1 (Role & Pool Orchestration)**: `supervisor/skills/gemini-web/web-supervisor-director/SKILL.md` (Technical Director delegation in Gemini Web; `< 60s` per `:3006` `ctx_execute` slice in Build).
+2. **Axis 2 (Engineering Methodology, mirrored in-repo under `skills/`)**: `skills/session-handoff/SKILL.md`, `skills/legacy-tech-debt/SKILL.md`, and `skills/self-debug-loop/SKILL.md`.
+3. **Axis 3 (Monorepo Domain Contract)**: This skill (`skills/gemigravity-dev/SKILL.md`).
+
 ## Phase-Based Lazy Loading Router
 
 Do **not** read all reference files upfront. Load only the file for your current phase:
 
-| Current Phase | Trigger Situation | Reference Path to Load On Demand |
+| Current Phase | Trigger Situation & Co-Activated Methodology Hooks | Reference Path to Load On Demand |
 | :--- | :--- | :--- |
-| **Phase 1: Onboarding & Code Graph** | Starting a fresh session, checking git/handoff state, locating symbols, or tracing callers across Python/Node/TS | `references/01-onboarding-and-codegraph.md` |
-| **Phase 2: SSOT Coding & Doc Sync** | Editing `config/harness-policy.json`, `local-runtime/`, `supervisor/`, `packages/`, or UI; enforcing safety red lines and syncing docs/ADRs | `references/02-coding-ssot-and-sync.md` |
-| **Phase 3: Delivery Gates & Release** | Running graded verification gates (`verify_harness_sync.py`, `py -3.14 -m pytest`, Node/Vitest, `stage-gate`), committing, and reporting | `references/03-delivery-gates-and-release.md` |
+| **Phase 1: Onboarding & Code Graph** | Starting a fresh session, checking git/handoff state, locating symbols, or tracing callers across Python/Node/TS *(compose `skills/session-handoff/SKILL.md` + `skills/legacy-tech-debt/SKILL.md`)* | `references/01-onboarding-and-codegraph.md` |
+| **Phase 2: SSOT Coding & Doc Sync** | Editing `config/harness-policy.json`, `local-runtime/`, `supervisor/`, `packages/`, or UI; enforcing safety red lines and syncing docs/ADRs *(compose `supervisor/skills/gemini-web/web-supervisor-director/SKILL.md` + `skills/self-debug-loop/SKILL.md` for telemetry-anchored thresholds)* | `references/02-coding-ssot-and-sync.md` |
+| **Phase 3: Delivery Gates & Release** | Running graded verification gates (`scripts/verify_harness_sync.py`, `py -3.14 -m pytest`, Node/Vitest, `stage-gate`), committing, and reporting *(compose `skills/self-debug-loop/SKILL.md` for independent `audit-only` verification)* | `references/03-delivery-gates-and-release.md` |
 | **Phase 4: Skill Self-Evolution** | Any repo change invalidates paths, scripts, ports, tools, or gates documented in this skill (mandatory same-turn self-update + SemVer bump) | `references/04-skill-self-evolution.md` |
 
 ### How to Load a Phase Reference

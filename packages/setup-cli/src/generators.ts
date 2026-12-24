@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {GOLDEN_FOUR_TOOLS, HOT_CACHE_TTL_SECONDS} from '@harness/shared-contracts';
+import {GATEWAY_SLOT1_TIMEOUT_MS, GOLDEN_FOUR_TOOLS, HOT_CACHE_TTL_SECONDS} from '@harness/shared-contracts';
 
 export const DUAL_SLOT_PORTS = {
   slot1: 17881,
@@ -54,7 +54,7 @@ export function buildGatewaySlotConfig(
         outputTransport: 'streamableHttp',
         stateful: true,
         cors: true,
-        requestTimeout: 90000,
+        requestTimeout: GATEWAY_SLOT1_TIMEOUT_MS,
         mcpServers: {
           ctx: {
             command: 'node',

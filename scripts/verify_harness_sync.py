@@ -18,6 +18,20 @@ MIRROR_SKILL_DIRS = (
     HOME / ".gemini" / "config" / "skills" / "gemigravity-dev",
     HOME / ".agents" / "skills" / "gemigravity-dev",
 )
+MULTI_FILE_SKILL_MIRRORS: tuple[tuple[Path, Path], ...] = (
+    (
+        ROOT / "skills" / "self-debug-loop",
+        HOME / ".gemini" / "config" / "skills" / "self-debug-loop",
+    ),
+    (
+        ROOT / "skills" / "legacy-tech-debt",
+        HOME / ".gemini" / "config" / "skills" / "legacy-tech-debt",
+    ),
+    (
+        ROOT / "skills" / "session-handoff",
+        HOME / ".gemini" / "config" / "skills" / "session-handoff",
+    ),
+)
 EXTRA_SINGLE_SKILL_MIRRORS: tuple[tuple[Path, Path], ...] = (
     (
         ROOT / "skills" / "gemigravity-harness" / "SKILL.md",
@@ -26,6 +40,10 @@ EXTRA_SINGLE_SKILL_MIRRORS: tuple[tuple[Path, Path], ...] = (
     (
         ROOT / "supervisor" / "skills" / "web-supervisor" / "SKILL.md",
         HOME / ".gemini" / "config" / "skills" / "web-supervisor" / "SKILL.md",
+    ),
+    (
+        ROOT / "supervisor" / "skills" / "gemini-web" / "web-supervisor-director" / "SKILL.md",
+        HOME / ".gemini" / "config" / "skills" / "web-supervisor-director" / "SKILL.md",
     ),
 )
 
@@ -51,6 +69,14 @@ CHECKED_REPO_PATHS_PREFIXES = (
 )
 
 
+def _iter_skill_files(skill_dir: Path) -> list[Path]:
+    return sorted(
+        p.relative_to(skill_dir)
+        for p in skill_dir.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix.lower() != ".pyc"
+    )
+
+
 def _render_single_skill_bytes(src: Path) -> bytes:
     sup_root = str((ROOT / "supervisor").resolve())
     txt = src.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -69,6 +95,15 @@ def sync_mirrors() -> list[str]:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(src.read_bytes())
         synced.append(str(target_root))
+    for src_dir, dst_dir in MULTI_FILE_SKILL_MIRRORS:
+        if not src_dir.exists():
+            continue
+        for rel in _iter_skill_files(src_dir):
+            src = src_dir / rel
+            dst = dst_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+        synced.append(str(dst_dir))
     for src_md, dst_md in EXTRA_SINGLE_SKILL_MIRRORS:
         if src_md.exists():
             dst_md.parent.mkdir(parents=True, exist_ok=True)
@@ -204,6 +239,21 @@ def check_mirror_parity() -> list[str]:
             if not dst.exists():
                 errors.append(f"Missing mirrored file {dst} (run `--sync-skills`)")
             elif src.exists() and src.read_bytes() != dst.read_bytes():
+                errors.append(f"Mirror drift in {dst} != canonical {src.relative_to(ROOT)} (run `--sync-skills`)")
+    for src_dir, dst_dir in MULTI_FILE_SKILL_MIRRORS:
+        if not src_dir.exists():
+            continue
+        if not dst_dir.exists():
+            errors.append(
+                f"Host mirror missing: {dst_dir} (run `py -3.14 scripts/verify_harness_sync.py --sync-skills`)"
+            )
+            continue
+        for rel in _iter_skill_files(src_dir):
+            src = src_dir / rel
+            dst = dst_dir / rel
+            if not dst.exists():
+                errors.append(f"Missing mirrored file {dst} (run `--sync-skills`)")
+            elif src.read_bytes() != dst.read_bytes():
                 errors.append(f"Mirror drift in {dst} != canonical {src.relative_to(ROOT)} (run `--sync-skills`)")
     for src_md, dst_md in EXTRA_SINGLE_SKILL_MIRRORS:
         if not src_md.exists():

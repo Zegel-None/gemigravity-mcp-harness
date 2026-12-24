@@ -111,7 +111,7 @@ def test_ssot_policy_ts_and_local_runtime_parity():
 
     lr_probe = (
         "import { PORTS, OUTPUT_CAPS, TIMEOUTS } from './local-runtime/harness-policy.mjs';"
-        "import { V05_DEFAULT_GENERAL_CAP_BYTES, V05_DEFAULT_EXEC_CAP_BYTES, V05_STRUCTURED_EXEC_CAP_BYTES, computePythonSoftTimeoutSec } from './local-runtime/harness-stdio-shim.mjs';"
+        "import { V05_DEFAULT_GENERAL_CAP_BYTES, V05_DEFAULT_EXEC_CAP_BYTES, V05_STRUCTURED_EXEC_CAP_BYTES, computePythonSoftTimeoutSec, resolveGatewayExecCeilingMs } from './local-runtime/harness-stdio-shim.mjs';"
         "import { DEFAULT_SKELETON_BUDGET_BYTES, HARD_MAX_SKELETON_BYTES } from './local-runtime/ast-skeleton.mjs';"
         "import { computeBridgeCallTimeoutMs } from './local-runtime/peer-send-tool.mjs';"
         "console.log(JSON.stringify({"
@@ -121,6 +121,10 @@ def test_ssot_policy_ts_and_local_runtime_parity():
         "  skelDefault: DEFAULT_SKELETON_BUDGET_BYTES,"
         "  skelHard: HARD_MAX_SKELETON_BYTES,"
         "  pySoftMax: computePythonSoftTimeoutSec({ timeoutMs: 999000 }),"
+        "  ceilEdge3006: resolveGatewayExecCeilingMs('edge3006-ctx'),"
+        "  ceilSlot1: resolveGatewayExecCeilingMs('slot1-ctx'),"
+        "  ceilMcp: resolveGatewayExecCeilingMs('mcp'),"
+        "  pySoftEdge3006: computePythonSoftTimeoutSec({ timeoutMs: 240000 }, 'edge3006-ctx'),"
         "  hubDefault: computeBridgeCallTimeoutMs({}),"
         "  hubMax: computeBridgeCallTimeoutMs({ timeoutMs: 999000 }),"
         "  hubPort: PORTS.geminiStreamableHub,"
@@ -145,6 +149,10 @@ def test_ssot_policy_ts_and_local_runtime_parity():
         "skelDefault": caps["fileSkeletonDefaultBudgetBytes"],
         "skelHard": caps["fileSkeletonHardMaxBytes"],
         "pySoftMax": timeouts["pythonSoftMaxSec"],
+        "ceilEdge3006": 105000,
+        "ceilSlot1": 85000,
+        "ceilMcp": None,
+        "pySoftEdge3006": 100,
         "hubDefault": timeouts["hubDefaultTimeoutMs"],
         "hubMax": timeouts["hubDynamicMaxTimeoutMs"],
         "hubPort": ports["geminiStreamableHub"],
@@ -157,8 +165,10 @@ def test_ssot_policy_ts_and_local_runtime_parity():
     gw_slot1 = json.loads((REPO_ROOT / "local-runtime" / "gateway-slot1.json").read_text(encoding="utf-8"))
     assert gw_3006["port"] == ports["aiStudioSseGateway"]
     assert gw_slot1["port"] == ports["oauthReserveSlot1"]
-    assert gw_3006["mcpServers"]["edge"]["requestTimeout"] == timeouts["gatewayEdge3006TimeoutSec"] * 1000
-    assert gw_slot1["mcpServers"]["slot1"]["requestTimeout"] == timeouts["gatewayEdge3006TimeoutSec"] * 1000
+    assert gw_3006["mcpServers"]["edge"]["requestTimeout"] == timeouts["gatewayEdge3006TimeoutSec"] * 1000 == 110000
+    assert timeouts["gatewayEdge3006TimeoutSec"] <= 115
+    assert gw_slot1["mcpServers"]["slot1"]["requestTimeout"] == timeouts["gatewaySlot1TimeoutSec"] * 1000 == 90000
+    assert timeouts["gatewaySlot1TimeoutSec"] <= 90
 
     # Deduplication invariants: no duplicate ecosystem-router.json or redundant supervisor/codegraph.json
     assert not (REPO_ROOT / "supervisor" / "codegraph.json").exists(), "Redundant supervisor/codegraph.json must stay deleted"

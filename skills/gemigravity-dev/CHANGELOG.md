@@ -6,6 +6,11 @@ All structural, path, command, invariant, and gate updates to `gemigravity-dev` 
 - **MINOR**: New workspace package, MCP tool, CLI script, SSOT policy section, or mandatory verification gate.
 - **PATCH**: Command flag fix, newly discovered gotcha/implicit invariant clarification, or removal of retired paths.
 
+## [1.2.0] - 2026-12-24
+
+- **Added**: In-repo mirrors & `scripts/verify_harness_sync.py` host sync for `skills/{self-debug-loop,legacy-tech-debt,session-handoff}` + `supervisor/skills/gemini-web/web-supervisor-director/SKILL.md`, Turn-1 Three-Axis Skill Composition hooks, `timeouts.gatewaySlot1TimeoutSec`, and `resolveGatewayExecCeilingMs` upstream `:3006`/`:17881` `ctx_execute` timeout clamping in `local-runtime/harness-stdio-shim.mjs`.
+- **Changed**: Calibrated `timeouts.gatewayEdge3006TimeoutSec` (`90 -> 110`, bounded `10s` below `MCP-SuperAssistant-G` `background.js` `SSEPlugin` `readTimeout = 120000` ms while keeping `gatewaySlot1TimeoutSec = 90` below DHS `95s` gRPC EOF) and purged remaining `webcodex` preambles from `supervisor/mcp/supervisor_mcp.py`.
+
 ## [1.1.0] - 2026-12-24
 
 - **Added**: Shared Node ESM SSOT loader `local-runtime/harness-policy.mjs` and explicit `fileSkeletonDefaultBudgetBytes` / `fileSkeletonHardMaxBytes` policy keys in `config/harness-policy.json`.

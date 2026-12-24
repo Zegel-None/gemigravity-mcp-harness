@@ -4,6 +4,8 @@ Load this guide before declaring any `gemigravity-mcp-harness` task complete. Ru
 
 ## 1. Graded Pre-Delivery Verification Gates
 
+> **`:3006` / `:17881` Gateway Timeout Guard**: `:3006` runs `gatewayEdge3006TimeoutSec = 110` (`< 120s` `MCP-SuperAssistant-G` `SSEPlugin` `readTimeout = 12e4`, with `local-runtime/harness-stdio-shim.mjs` clamping `edge3006-*` `ctx_execute` at `105s` / `100s` Py soft), while `:17881` runs `gatewaySlot1TimeoutSec = 90` (`< 95s` DHS `GeminiConnector` idle gRPC EOF, clamping `slot1-*` at `85s` / `80s` Py soft). Always run Gates 1-5 in **separate `< 60s` `ctx_execute` calls** rather than bundling all suites into one multi-minute command.
+
 ### Gate 1: Fast Monorepo Hygiene, ADR & Skill Self-Sync Gate (Always Run, `<3s`)
 
 ```powershell
@@ -56,7 +58,12 @@ node local-runtime/engines/stage-gate.mjs --target . --profile ts
 node scripts/sync-repo-intel.mjs
 agnix --target antigravity skills/gemigravity-harness/SKILL.md
 agnix --target antigravity skills/gemigravity-dev/SKILL.md
+agnix --target antigravity skills/self-debug-loop/SKILL.md
+agnix --target antigravity skills/legacy-tech-debt/SKILL.md
+agnix --target antigravity skills/session-handoff/SKILL.md
 ```
+
+- Runs `agnix` across all `skills/*/SKILL.md` specs and refreshes `.runtime/blackboard/REPO_MAP_LIVE.md` + `codegraph.json`.
 
 ## 2. Commit, Release & Licensing Discipline (`docs/ORCHESTRATOR_CHARTER.md`)
 

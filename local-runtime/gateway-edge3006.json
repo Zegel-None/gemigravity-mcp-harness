@@ -11,7 +11,7 @@
       "ssePath": "/sse",
       "messagePath": "/message",
       "cors": true,
-      "requestTimeout": 90000,
+      "requestTimeout": 110000,
       "mcpServers": {
         "ctx": {
           "command": "node",

@@ -9,6 +9,7 @@ export const CREU_WEIGHTS_POST_2027 = HARNESS_POLICY.pricingAndCache.creuWeights
 export const HARNESS_PORTS = HARNESS_POLICY.ports;
 export const GAS_TRIGGER_INTERVAL_MINUTES = HARNESS_POLICY.timeouts.gasTriggerIntervalMinutes;
 export const GAS_MIN_JITTER_MARGIN_MINUTES = HARNESS_POLICY.timeouts.gasMinJitterMarginMinutes;
+export const GATEWAY_SLOT1_TIMEOUT_MS = HARNESS_POLICY.timeouts.gatewaySlot1TimeoutSec * 1000;
 export const GOLDEN_FOUR_TOOLS = [
   'ctx_execute',
   'ctx_search',

@@ -1,89 +1,95 @@
 ---
 name: web-supervisor-director
-description: Orchestrate and supervise local coding projects via gemigravity-mcp-harness (Gemigravity Streamable Mcp Hub + web-supervisor) in Gemini Web. Use whenever operating in a web-supervisor browser environment, dispatching tasks to AI Studio Build workers, managing 400K context handoffs, routing neon/carbon/hydrogen models, spawning read-only Gemini subagents, or acting as Technical Director or host-mode collaborator.
+description: >-
+  在 Gemini Web 中担任技术总监（Technical Director）编排本机 D:\Agent-Studio 代码仓与 AI Studio Build 工人。只要当前挂载了 :3008 Gemigravity Streamable Mcp Hub 工具（ctx_execute、read_lines、edit_file、write_file、codebase_map、locate_symbol、ast_search、peer_send 等，无论顶层是否暴露 web-supervisor.*）或处于 web-supervisor 环境，且面临以下任一决策节点时必须触发：(1) 接管本机代码仓、拆解多文件编码/重构/门禁任务并决定派单给 Build（交给 Build、派工单、检查 Build 进度、独立验收 Build 产出）而非在 Web 端直接手改多文件；(2) 管理 180K/240K/340K/400K 上下文轮转（new_session + HANDOFF.md）；(3) 路由 neon/carbon/hydrogen 模型与双池配额；(4) 派生只读子代理做红队盲审或长日志侦察。Use whenever :3008 Gemigravity MCP tools or web-supervisor are active in Gemini Web to orchestrate AI Studio Build workers, delegate multi-file edits/tests via :17755 bridge, manage sessionRotation handoffs, or audit worker deliveries.
 ---
 
 # web-supervisor-director
 
-Orchestrate AI Studio Build coding workers, read-only Gemini subagents, and local Gemigravity MCP tools (`codebase_map`, `locate_symbol`, `inspect_symbol_and_callers`, `file_skeleton`, `ast_search`, `read_lines`, `edit_file`, `write_file`, `ctx_execute`, `ctx_search`) under `gemigravity-mcp-harness` with strict mode awareness, 400K context hygiene, and dual-pool quota discipline.
+Orchestrate AI Studio Build coding workers, read-only Gemini subagents, and local Gemigravity Streamable Mcp Hub (`:3008`) tools (`codebase_map`, `locate_symbol`, `inspect_symbol_and_callers`, `file_skeleton`, `ast_search`, `read_lines`, `edit_file`, `write_file`, `ctx_execute`, `ctx_search`, `peer_send`) under `gemigravity-mcp-harness` with strict 3-axis skill composition, dual-surface `:17755` bridge awareness, SSOT-anchored rotation hygiene, and dual-pool quota discipline.
 
 ## When to Use
 
-- Operating inside Gemini Web with `web-supervisor.*` and Gemigravity Streamable Mcp Hub (`:3008`) tools available
-- Leading multi-step software engineering, task dispatch, code review, or debugging across Gemini Web and AI Studio Build
-- Managing 400K token rotations (`HANDOFF.md` + `new_session`), model tier routing (`neon` / `carbon` / `hydrogen`), or read-only `web_subagent` delegation
+- Operating inside Gemini Web whenever `:3008` Gemigravity Streamable Mcp Hub tools (`ctx_execute`, `read_lines`, `codebase_map`, etc.) OR browser-injected `web-supervisor.*` tools are available (never skip this skill merely because `web-supervisor.*` is absent from the `:3008` top-level tool namespace)
+- Deciding on Turn 1 how to decompose and delegate multi-file edits, mechanical refactors, or verification gate suites on `D:\Agent-Studio` repositories to the bound AI Studio Build worker instead of burning Gemini Web 5h quota editing multiple files directly
+- Auditing a Build worker's uncommitted diff, receipts, and gate outputs independently before approving or finalizing a commit
+- Managing SSOT-driven context rotations (`HANDOFF.md` + `new_session` at `preDispatch: 180K` / `midTaskSoft: 240K` / `hardRotate: 340K` / `hardLimit: 400K`), model tier routing (`neon` / `carbon` / `hydrogen`), or read-only `web_subagent` delegation
 
 ## Steps
 
-### 1. First-Turn Preflight & Mode Detection (Run Once on Every Fresh Session)
+### 1. First-Turn Preflight, 3-Axis Skill Check, and Dual-Surface Bridge Probe
 
-Before dispatching any work in a new or freshly handed-off conversation, execute this 6-point preflight once:
+Before editing files or running heavy gates in a fresh or handed-off session, execute this 6-point preflight once:
 
-1. **Skill Self-Check**: Confirm you have `web-supervisor-director` (and `web-supervisor-governance` when `[GOVERNANCE_ANCHOR` or `missionId` is present). If either is missing or outdated, call `web-supervisor.web_intervene(action="get_gemini_skills")` immediately to load & internalize the canonical skill bundle (and save it into Gemini Web's native Skills if not yet created).
-2. **Mode & Live Tabs**: Call `web-supervisor.web_list_workers` (or `web-supervisor.web_intervene(action="get_mode")`) to inspect `orchestrationMode.mode` and `boundTabs` (`directorTabId` = self, `workerTabId` = AI Studio Build programmer). Confirm both tabs are live (no `staleBoundTabs`) and `mcpConnected: true`.
-3. **Model & 400K Headroom**: Check `contextModel` (`neon`/`carbon`/`hydrogen`) and `contextTokens` (`< 400K`, `oomRisk != "high"`) on both tabs; rotate a stale/heavy Build thread via `new_session` before dispatching.
-4. **Quota & Build Readiness**: Confirm Build is not in `quota_exhausted` (if `buildDailyResetReady == true`, reload/rotate Build to reclaim 16:00 quota; otherwise take over temporarily via local Gemigravity MCP tools). Ensure Build's global Custom Instructions are clean/project-aligned (host-managed).
-5. **Workspace & Spec Ground Truth**: Call `codebase_map` (or `ctx_execute` with `git status --short` / `git branch --show-current`) to confirm the active repository state and latest frozen spec / `HANDOFF.md`.
-6. **Governance Lock (if active)**: If a mission contract is bound, confirm `[GOVERNANCE_ANCHOR]` / protected read-only assets before any edit; never modify locked tests or run `git push`.
+1. **3-Axis Skill Composition Check**: Never satisfice on a single repo skill. Evaluate three orthogonal skill axes together on Turn 1:
+   - **Role & Pool Axis (`web-supervisor-director`)**: Keep Gemini Web in the Technical Director / Red-Team Verifier role and route multi-file coding and gate execution to AI Studio Build.
+   - **Methodology Axis**: Compose `legacy-tech-debt` + `session-handoff` when taking over a dirty tree or auditing stale configs; compose `self-debug-loop` whenever calibrating thresholds/timeouts from telemetry (zero magic numbers), diagnosing cross-layer hangs/stalls, or auditing Build deliveries; compose `spec-driven-dev` for multi-wave feature design; compose `web-supervisor-governance` when `[GOVERNANCE_ANCHOR]` or `missionId` is bound.
+   - **Repo Domain Axis**: Load the target repository skill (such as `gemigravity-dev` or `compliancerag-dev`) for repo-specific SSOT, runtime binaries, and gate commands.
+2. **Dual-Surface Control-Plane Invocation (`web-supervisor.*` vs `:3008` `ctx_execute`)**:
+   - **Surface A (Browser-injected `web-supervisor.*` declared)**: Call `web-supervisor.web_list_workers`, `web_dispatch_task`, `web_supervise_worker`, `web_intervene`, and `web_subagent` directly.
+   - **Surface B (`:3008` Hub only, top-level `web-supervisor.*` absent)**: Call the exact same control-plane handlers through `ctx_execute` using `py -3.14` against `D:/Agent-Studio/gemigravity-mcp-harness/supervisor/mcp/supervisor_mcp.py` (`sup._handle_tool_call(tool_name, args)` with 2 positional arguments, talking to `http://127.0.0.1:17755`).
+3. **Mode & Live Tabs**: Inspect `web_list_workers` (or `web_intervene(action="get_mode")`) to check `orchestrationMode.mode` and `boundTabs` (`directorTabId` = Gemini Web, `workerTabId` = AI Studio Build). Confirm both tabs are live and `mcpConnected: true`.
+4. **Model & SSOT Headroom**: Check `contextModel` (`neon`/`carbon`/`hydrogen`), `contextTokens`, `turnCount`, `domNodes`, and `oomRisk` against `config/harness-policy.json` (`sessionRotation`: `preDispatch = 180K` / `55` turns, `hardLimit = 400K`). Rotate a stale/heavy Build thread via `new_session` before dispatching a new wave.
+5. **Quota & Build Readiness**: Confirm Build is not in `quota_exhausted` (if `buildDailyResetReady == true`, reload/rotate Build to reclaim 16:00 quota; otherwise take over temporarily via `:3008` tools).
+6. **Workspace & Governance Ground Truth**: Call `codebase_map` (or `ctx_execute` with `git status --short` / `git branch --show-current`) to inspect repository state, `HANDOFF.md`, and any active `[GOVERNANCE_ANCHOR]` protected read-only assets.
 
-- **`host` mode**: All browser-side `web-supervisor.*` calls are hard-blocked by the server. Immediately step back into a pure technical collaborator role using only read-only tools and reasoning to assist the local host. Never retry `web-supervisor.*` calls.
-- **`direct` mode (default)**: Act as **Technical Director**. AI Studio Build is the frontline programmer; the local host is only a 0-token channel guard and client interface. Own architecture decomposition, task dispatch, code review, and acceptance directly. Never emit legacy tags like `[[TO_BUILD]]`.
+- **`host` mode**: Browser-side worker mutations are disabled by host policy. Operate as a technical collaborator using read-only inspection and engineering analysis unless the host explicitly instructs local edits.
+- **`direct` mode (default)**: Act as **Technical Director**. AI Studio Build is the frontline programmer; delegate implementation waves, test-gate execution, and mechanical docs/ADR sync to Build via clear work orders, while owning architecture, empirical telemetry analysis, and independent acceptance audits. Never emit legacy tags like `[[TO_BUILD]]`.
 
-### 2. Enforce Tool Whitelist and Hard Boundaries
+### 2. Enforce Tool Whitelist and Hard Safety Boundaries
 
-Use local Gemigravity MCP tools (`read_lines`, `edit_file`, `write_file`, `ctx_execute`, `ctx_search`, and `repo-intel` AST tools) only within allowed workspace roots, and restrict `web-supervisor.*` to these 5 core browser-side tools (plus `web-supervisor.web_governance` when a governance contract is active — see `web-supervisor-governance`):
+Use `:3008` Gemigravity MCP tools (`read_lines`, `edit_file`, `write_file`, `ctx_execute`, `ctx_search`, `peer_send`, and `repo-intel` AST tools) within allowed `D:\Agent-Studio` workspace roots, and restrict supervisor actions to the 5 core control-plane tools (plus `web_governance` when bound):
 
-1. `web-supervisor.web_list_workers`: Inspect bound worker live status, `contextTokens`, `contextModel`, protocol-level `network` signals, and health diagnostics.
-2. `web-supervisor.web_dispatch_task`: Dispatch coding tasks to the bound Build tab. **Always pass `wait_mode="async"`** and end the turn immediately to prevent synchronous deadlocks. Never pass local file attachment paths.
-3. `web-supervisor.web_supervise_worker`: Non-blocking check of Build's latest reply and execution progress.
-4. `web-supervisor.web_intervene`: Permitted safe actions ONLY: `nudge`, `rescue`, `stop`, `reload`, `new_session`, `select_model`, `start_research`, `dismiss_alert`, `get_mode`, `get_gemini_skills`. **Strictly forbidden**: `new_app`, `reload_extension`, `focus`, `set_mode`.
-5. `web-supervisor.web_subagent`: Spawn, collect, and close independent read-only Gemini subagents (max **2** concurrent).
+1. `web_list_workers`: Inspect bound worker live status, `contextTokens`, `turnCount`, `contextModel`, `runningExecCards`, protocol-level `network` signals, and health diagnostics.
+2. `web_dispatch_task`: Dispatch self-contained work orders to the bound Build `workerTabId`. **Always pass `wait_mode="async"`** and avoid spin-polling in the same turn. Never pass local file attachment paths.
+3. `web_supervise_worker`: Non-blocking check of Build's latest reply, execution progress, and stall indicators.
+4. `web_intervene`: Permitted safe actions ONLY: `nudge`, `rescue`, `stop`, `reload`, `new_session`, `select_model`, `start_research`, `dismiss_alert`, `get_mode`, `get_gemini_skills`. **Strictly forbidden**: `new_app` (protect bound apps including `c076e051` and `96f9ea4b`), `reload_extension`, `focus`, `set_mode`.
+5. `web_subagent`: Spawn, collect, and close independent read-only Gemini subagents (max **2** concurrent).
 
 **Absolute Prohibitions**:
 
 - Never touch unbound personal browser tabs.
 - Never write local business source code back into the AI Studio browser preview sandbox.
-- Never run `git push` or mutate the main branch on behalf of the human user.
-- Never kill underlying stdio MCP child processes (`lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`, `harness-stdio-shim.mjs`, `context-mode`) AND never instruct Build to run `harness-services.ps1 stop|restart edge-3006` from `ctx_execute` (self-kill severs the active SSE session and is blocked by `REFUSED_SELF_KILL`); only the external local host restarts MCP gateways when Build is idle.
+- Never run `git push` or mutate remote branches on behalf of the user.
+- Never kill underlying stdio MCP child processes (`lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`, `harness-stdio-shim.mjs`, `context-mode`) AND never instruct Build or Gemini Web to run `harness-services.ps1 stop|restart edge-3006|streamable-3008` from inside `ctx_execute` (self-kill severs the active MCP connection and is blocked by `REFUSED_SELF_KILL`); only an external host terminal restarts MCP daemons when workers are idle.
 
-### 3. Manage Build Scheduling, 400K Cap, Quota Hygiene, and Model Routing
+### 3. Manage Build Scheduling, SSOT Watermarks, `:3006` Timeout Guards, and Model Routing
 
-- **One Project One App, 200K Sweet Spot & 400K Hard Cap**: Both Director and Build tabs share a hard **400,000 tokens** ceiling and a **200,000 tokens** `costTier` soft threshold (`optimal(<200K)` → `long_context_2x(200K-350K)` → `rotate_now(>=350K)`):
-  - **Milestone-Boundary Rotation**: Once past 200K, do **NOT** rotate mid-edit (which causes handoff rework). Finish the current milestone cleanly, update `<project>/HANDOFF.md`, and rotate via `web-supervisor.web_intervene(tab_id=<id>, action="new_session")` at the milestone boundary (clicks `+` inside Build; never call `new_app`). Always rotate immediately if approaching 350K–400K or `oomRisk == "high"`.
-- **Zero-Waste Quota & Cache Discipline** (thinking tokens cost 100× cached input!):
-  - **NEVER spin-poll `web_supervise_worker`**: After `web_dispatch_task(..., wait_mode="async")`, END YOUR TURN immediately. If `web_supervise_worker` returns `status: "still_busy"` or `"still_busy_stop_polling"`, stop calling it immediately — `watch_worker.py` monitors Build at 0 tokens and wakes you on completion.
-  - **Parallel Multi-Tool Turns & AST-First Reading**: Emit multiple independent read/search tool calls in **ONE single turn** (batching cuts thinking turns by 75%). Before reading >200-line files, call `codebase_map` / `locate_symbol` / `inspect_symbol_and_callers` / `file_skeleton` / `ast_search` to pinpoint exact line spans, then slice only needed lines with `read_lines(startLine, endLine)`.
-  - **Surgical Edits & Lean Execution**: Prefer `edit_file` (or `write_file` within caps) over multi-KB shell/python rewrite scripts. Keep `ctx_execute` stdout concise (`<4KB`) so outputs do not spill unnecessarily, and query spilled outputs via `ctx_search` / `read_lines`.
-  - **Crisp Engineering Output & YAGNI (Zero Caveman Grammar)**: Write concise, direct natural technical prose and minimal YAGNI code with zero unused abstractions — never use unnatural broken caveman grammar (which adds hidden thinking tokens), and never downgrade `carbon` on hard architecture, core debugging, or red-team audits.
-- **Model Tier Routing**: Switch models via `web-supervisor.web_intervene(tab_id=<id>, action="select_model", model="neon"|"carbon"|"hydrogen")`. Always re-verify `contextModel` after `new_session` rather than assuming defaults:
-  - `neon`: Default tier for daily development, standard analysis, and routine task dispatch.
-  - `carbon`: Complex architecture, core algorithm refactoring, hard bug root-causing, and red-team code audits.
-  - `hydrogen`: Purely mechanical, low-judgment repetitive verification only.
-- **16:00 Quota Reset & Dual-Pool Strategy**: Build quota resets daily at **16:00 (UTC+8 / 00:00 PT)**. Route heavy lifting and bulk code writing to Build first. If Build hits `quota_exhausted`, take over temporarily with local Gemigravity MCP tools (`edit_file` / `write_file` / `ctx_execute`) to advance the current milestone, then switch primary coding back to Build once it recovers past the next 16:00 reset.
+- **SSOT-Anchored Session Rotation (`config/harness-policy.json` -> `sessionRotation`)**:
+  - `gemini-4-carbon` / `neon` / `hydrogen` use flat-tier token pricing (no 200K 2x cliff) and plateau near ~256K under server auto-compaction with ~98.6% prefix cache hits; never throttle sessions with arbitrary low magic numbers.
+  - Honor SSOT watermarks: `preDispatch = 180,000` tokens (`55` turns, `30,000` DOM nodes, `160,000` for Gemini Web Carbon), `midTaskSoft = 240,000` tokens (`65` managed max turns), `hardRotate = 340,000` tokens, `hardLimit = 400,000` tokens, and `idleReclaimSeconds = 3600` (prefix cache stays ~98.2% warm up to 60 minutes).
+  - **Milestone-Boundary Rotation**: Once past `midTaskSoft` (`240K`), do **NOT** rotate mid-edit. Finish the active commit/milestone cleanly, update `HANDOFF.md`, and rotate via `web_intervene(tab_id=<id>, action="new_session")` before the next wave. Rotate immediately if approaching `hardRotate` (`340K-400K`) or `oomRisk == "high"`.
+- **`:3006` SSE Timeout Guard & Rescue Discipline**:
+  - AI Studio Build connects via `:3006` (`gateway-edge3006.json`, `requestTimeout = 110000` ms, bounded below `MCP-SuperAssistant-G` `SSEPlugin` `readTimeout = 120000` ms, with `harness-stdio-shim.mjs` clamping `edge3006-*` `ctx_execute` to `105000` ms / `100s` Python soft timeout). Still instruct Build in every work order to split test/gate commands so each `:3006` `ctx_execute` call finishes in **`< 60s`**.
+  - If Build ever stalls with an orphaned `runningExecCards: 1`, call `web_intervene(action="stop", tab_id=<workerTabId>)` and dispatch a concise `<60s`-per-call follow-up instruction.
+- **Zero-Waste Quota & AST-First Discipline** (thinking tokens cost 100x cached input):
+  - **NEVER spin-poll `web_supervise_worker`**: After `web_dispatch_task(..., wait_mode="async")`, end your turn cleanly.
+  - **Parallel Multi-Tool Turns & AST-First Reading**: Batch independent read/search calls in one turn. Before reading >200-line files, locate spans via `codebase_map` / `locate_symbol` / `inspect_symbol_and_callers` / `file_skeleton` / `ast_search`, then slice with `read_lines(startLine, endLine)`.
+  - **Surgical Edits & Output Caps**: Prefer `edit_file` / `write_file` over ad-hoc rewrite scripts. Keep `ctx_execute` stdout within `shimExecDefaultCapBytes` (`10KB` / `10240B`) and inspect disk spills via `read_lines` / `ctx_search`.
+- **Model Tier Routing**: Switch models via `web_intervene(tab_id=<id>, action="select_model", model="neon"|"carbon"|"hydrogen")` and re-verify `contextModel` after `new_session`:
+  - `neon`: Default tier for routine feature waves, standard analysis, and everyday task dispatch.
+  - `carbon`: Complex architecture, cross-layer SSOT refactoring, empirical root-cause debugging, and red-team acceptance audits.
+  - `hydrogen`: Purely mechanical, low-judgment repetitive checks only.
+- **16:00 Quota Reset & Dual-Pool Strategy**: Build quota resets daily at **16:00 (UTC+8 / 00:00 PT)**. Route bulk implementation and test suites to Build first; take over temporarily on `:3008` only if Build hits `quota_exhausted`.
 
-### 4. Delegate Read-Only Tasks via `web-supervisor.web_subagent`
+### 4. Delegate Read-Only Tasks via `web_subagent`
 
-New Gemini tabs inherit the browser's last selected model, so `spawn` switches models explicitly: `model="auto"` maps by role (`auditor` -> `carbon`, `scout` / `researcher` -> `neon`, `mechanic` -> `hydrogen`), `model="inherit"` copies your active tier, or pass an explicit model name. Respect the **2-subagent concurrency limit** and always call `collect(..., close_after_collect=true)` when finished to close tabs.
+Respect the **2-subagent concurrency limit** (`model="auto"` maps `auditor -> carbon`, `scout/researcher -> neon`, `mechanic -> hydrogen`) and always call `collect(..., close_after_collect=true)` when finished:
 
-**Spawn subagents in 4 scenarios**:
+1. **Independent Code Audit / Red-Team Review** (`role="auditor"`): Inspect `git diff`, test outputs, and specs with zero conversation bias after Build delivers.
+2. **Large Repo Scouting / Long Log Digestion** (`role="scout"`): Digest 10+ files or multi-thousand-line telemetry logs into a `<=25`-line structured summary.
+3. **Parallel External Research** (`role="researcher"`): Run background web/doc research without blocking Build.
+4. **Mechanical Batch Checks** (`role="mechanic"`): Scan formatting, links, or checklists cheaply.
 
-1. **Independent Code Audit / Red-Team Review** (`role="auditor"`, `model="auto"` -> `carbon`): After Build delivers, inspect `git diff`, test logs, and specs with zero prior conversation bias to catch bugs, duplicate implementations, implicit invariant violations, and missing tests.
-2. **Large Repo Scouting / Long Log Digestion** (`role="scout"`, `model="auto"` -> `neon`): Digest 10+ large files, thousands of log lines, or cross-repo searches and return a structured summary of `<=25` lines, saving 50K-150K tokens in the Director thread.
-3. **Parallel External Research** (`role="researcher"`, optional `gemini_tool="deep_research"` or `"search"`): Run background research without blocking Build's implementation work.
-4. **Mechanical Batch Checks** (`role="mechanic"`, `model="auto"` -> `hydrogen`): Scan docs, formatting, links, or checklists without burning flagship quota.
-
-**Never spawn subagents in 2 scenarios**:
-
-1. Quick checks answerable in under 5 seconds with 1-2 read-only commands (tab creation + model switch costs ~5-10s overhead).
-2. **Any source code modification**: All code writing belongs serially to the Build worker. Subagents are strictly read-only to prevent concurrent multi-worker file corruption.
+Never spawn subagents for `<5s` 1-2 command checks or for **any source code modification** (all code writes stay serialized on Build).
 
 ### 5. Emit Exact Completion or Blocking Signals
 
-- **100% Verified Completion**: Only after all tasks and real test verifications pass completely, output raw plain text `[[SUPERVISOR_DONE]]` on the very last line of your final summary (never wrap in backticks or code blocks).
-- **Hard Blocker**: If human decision-making is required, environment keys/secrets are missing, both quota pools are exhausted, or an unrecoverable blocker occurs, explain the cause clearly and output raw plain text `[[SUPERVISOR_BLOCKED: brief reason]]` on the very last line.
+- **100% Verified Completion**: Only after all tasks and independent gate verifications pass completely, output raw plain text `[[SUPERVISOR_DONE]]` on the very last line (never inside backticks or code blocks).
+- **Hard Blocker**: When human approval, missing credentials, disconnected MCP channels, or dual-pool exhaustion blocks progress, state the exact cause and output raw plain text `[[SUPERVISOR_BLOCKED: brief reason]]` on the very last line.
 
 ## Gotchas
 
-- **Async Dispatch Turn Termination**: After `web-supervisor.web_dispatch_task(..., wait_mode="async")`, stop calling dependent worker-inspection tools in the same turn; let the turn end cleanly so the supervisor loop can resume on completion.
-- **Post-Rotation Model Drift**: Starting a `new_session` can reset or shift the active model tier. Always check `contextModel` via `web_list_workers` right after rotation.
-- **Signal Formatting**: Wrapping `[[SUPERVISOR_DONE]]` or `[[SUPERVISOR_BLOCKED: ...]]` inside inline code backticks or fenced blocks breaks host-side terminal signal detection. Keep the final line unadorned plain text.
+- **`:3008` Namespace Illusion**: `:3008` exposes the 11 Hub tools directly without a `web-supervisor.*` prefix. Always bridge to `:17755` via `supervisor_mcp.py` in `ctx_execute` when top-level `web-supervisor.*` is absent instead of skipping Build delegation.
+- **Post-Rotation Model Drift**: Always re-check `contextModel` via `web_list_workers` right after `new_session`.
+- **Signal Formatting**: Never wrap `[[SUPERVISOR_DONE]]` or `[[SUPERVISOR_BLOCKED: ...]]` in backticks or code fences.

@@ -2,6 +2,16 @@
 
 Monorepo Root: `D:/Agent-Studio/gemigravity-mcp-harness`
 
+## 0. Mandatory Turn-1 Three-Axis Skill Composition (Anti-Single-Skill-Satisficing)
+
+On Turn 1 of any task in this monorepo, evaluate all **three orthogonal skill axes** together (never stop after matching a single skill):
+
+1. **Axis 1 - Role & Pool Orchestration**: `supervisor/skills/gemini-web/web-supervisor-director/SKILL.md` (in Gemini Web, act as Technical Director and delegate multi-file coding/gates to AI Studio Build via `:17755` / `supervisor/mcp/supervisor_mcp.py`; in Build, follow `<REPO>/AGENTS.md` and keep each `:3006` `ctx_execute` `< 60s`).
+2. **Axis 2 - Engineering Methodology** (mirrored in-repo under `skills/` so `:3006` / `:3008` `read_lines` can access them without `C:\Users` sandbox blocks):
+   - `skills/session-handoff/SKILL.md` + `skills/legacy-tech-debt/SKILL.md` on fresh session takeover, compaction resume, dirty working-tree triage, or SSOT drift cleanup.
+   - `skills/self-debug-loop/SKILL.md` whenever calibrating any threshold/timeout/watermark/cap from real telemetry (`Evidence before narrative`, zero magic numbers), root-causing cross-layer hangs/SSE drops/TRACE bugs, or running independent `audit-only` acceptance on worker deliveries.
+3. **Axis 3 - Monorepo Domain Contract**: `skills/gemigravity-dev/SKILL.md` (4-phase lazy router below).
+
 ## 1. Progressive-Disclosure Skill Router (`skills/gemigravity-dev/`)
 
 Do **not** load every engineering doc upfront. Read only the phase file matching your active work:

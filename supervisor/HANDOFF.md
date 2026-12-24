@@ -4,11 +4,11 @@
 - Updated: 2026-12-24 (+08:00)
 - Repository: `Zegel-None/gemigravity-mcp-harness` (`supervisor/` unified monorepo layer)
 - Branch: `main`
-- Status: **v0.5.3+ (Commit 4 SSOT Calibration)** verified (`106/106` pytest via `py -3.14 -m pytest supervisor/tests -q` + `test_extension_net_tap.mjs` + `test_supervisor_bridge.mjs` VM suite + `verify_harness_sync.py` + `adr:verify` + TS `stage-gate`). Consolidates recent monorepo milestones (`97774fc` zero-schema Stitch V2/V1 CLI & TS stage-gate; `19be494` `AGENTS.md` + `gemigravity-dev` skill & Py3.14 hygiene guards; `3062c30` cross-language `config/harness-policy.json` SSOT wiring & `gemigravity-dev v1.1.0`; and **Commit 4** data-driven `sessionRotation` `180K/240K/340K/400K` + Carbon `160K`, DOM `30K/45K/60K`, turns `55/65/90/120`, idle `3600s`, hysteresis `1.2`, `outputCaps` `10240/12288/16384`, `timeouts` `65s/75s/85000ms`, removal of legacy `88K/18-turn` & `80K/20-turn` routing locks in `bd_dispatcher.py`, `DBG-02` `int(rpc_val * 4.5)` `256K` server auto-compaction fix in `supervisor_mcp.py`, and live unpacked extension sync via `patch_extension.mjs`).
+- Status: **v0.5.3+ (Commit 5: 3-Way Skill Mirroring, `gemigravity-dev v1.2.0`, & `:3006` `110s`/`105s` Gateway Timeout Clamp)** verified (`106/106` pytest + JS/Node/Vitest + `../scripts/verify_harness_sync.py --sync-skills` + `adr:verify` + TS `stage-gate` + `agnix`). Consolidates `97774fc`, `19be494`, `3062c30`, `8264e9c` (Commit 4 SSOT calibration & `DBG-02` compaction fix), and **Commit 5**: in-repo mirroring & Windows host sync of `../skills/self-debug-loop/SKILL.md`, `../skills/legacy-tech-debt/SKILL.md`, `../skills/session-handoff/SKILL.md`, and `skills/gemini-web/web-supervisor-director/SKILL.md`; Turn-1 Three-Axis Skill Composition hooks in `../AGENTS.md` & `../skills/gemigravity-dev/SKILL.md` (`v1.2.0`); residual `webcodex` preamble purge in `mcp/supervisor_mcp.py`; and physical timeout split (`gatewayEdge3006TimeoutSec = 110` < `120s` `SSEPlugin` `readTimeout` vs `gatewaySlot1TimeoutSec = 90` < `95s` DHS gRPC EOF) with upstream `resolveGatewayExecCeilingMs` (`105s`/`100s` Py soft on `edge3006-*`; `85s`/`80s` Py soft on `slot1-*`) in `../local-runtime/harness-stdio-shim.mjs`.
 
 ## Current State Summary
 
-`supervisor/` is the Python & browser-extension orchestration control plane inside the unified `gemigravity-mcp-harness` monorepo. Driven by `config/harness-policy.json` SSOT, it lets any local MCP host (**Google Antigravity**, **DeepSeek Harness / DSH**, **Codex**) orchestrate, supervise, or hands-free host logged-in **Google AI Studio Build** and **Google Gemini Web** tabs through an idempotently patched `MCP-SuperAssistant-G` (`v0.3.0`) browser extension and a loopback HTTP/SSE bridge (`127.0.0.1:17755`), working alongside `:3006` (AI Studio Build SSE gateway) and `:3008` (Gemini Streamable HTTP MCP Hub).
+`supervisor/` is the Python & browser-extension orchestration control plane inside the unified `gemigravity-mcp-harness` monorepo. Driven by `../config/harness-policy.json` SSOT, it lets any local MCP host (**Google Antigravity**, **DeepSeek Harness / DSH**, **Codex**) orchestrate, supervise, or hands-free host logged-in **Google AI Studio Build** and **Google Gemini Web** tabs through an idempotently patched `MCP-SuperAssistant-G` (`v0.3.0`) browser extension and a loopback HTTP/SSE bridge (`127.0.0.1:17755`), working alongside `:3006` (AI Studio Build SSE gateway, `110s` requestTimeout / `105s` shim clamp) and `:3008` (Gemini Streamable HTTP MCP Hub).
 
 ## Codebase Understanding
 
@@ -63,7 +63,7 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
   - Live-verified: AI Studio Build Global `Custom instructions` (`set_project` → `get` → `clear_project` → `get`).
   - Live-verified: Gemini Web `.md` file attachment upload, clean reply extraction, and native `+` menu switching (`Canvas`, `Deep Research`, and end-to-end `Google Search` via Antigravity MCP).
 - [x] Conversation-scoped `hooks/orchestrator_guard.py` passing `14/14` automated tests.
-- [x] Antigravity Skills (`skills/web-worker-supervisor/SKILL.md`, `skills/web-orchestrated-goal/SKILL.md`) passing `agnix --target antigravity` with `0` errors / `0` warnings.
+- [x] Antigravity & Gemini Director Skills (`skills/web-supervisor/SKILL.md`, `skills/web-orch/SKILL.md`, `skills/gemini-web/web-supervisor-director/SKILL.md`) plus mirrored methodology skills (`../skills/self-debug-loop/SKILL.md`, `../skills/legacy-tech-debt/SKILL.md`, `../skills/session-handoff/SKILL.md`) synchronized across repo and `~/.gemini/config/skills/` via `../scripts/verify_harness_sync.py --sync-skills` and passing `agnix --target antigravity`.
 - [x] v1.1 upgrades implemented and verified in VM/unit tests (`11/11` VM tests + `14/14` Hook tests):
   - AI Studio Build `Enter your environment variable to continue` Secrets prompt detection (`env_var_required` state + immediate early-exit in `web_wait_until_settled`).
   - Thinking/model tier switching (`thinking_level` in `web_dispatch_task`: `default`/`max` on AI Studio Build, `deep_think`/`pro`/`flash`/`neon` on Gemini Web).
@@ -74,7 +74,7 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
 | File | Changes | Rationale |
 |---|---|---|
 | `bridge/server.py` | Parameterized WebCodex/log paths + added `--bridge-only` standalone mode | Works out-of-the-box on any machine with or without WebCodex. |
-| `mcp/supervisor_mcp.py` | Sanitized docstring & verified 8-tool MCP server | Zero hardcoded user paths; stdlib-only. |
+| `mcp/supervisor_mcp.py` | Purged residual `webcodex` preambles, added `<REPO>/AGENTS.md` + `<60s` `:3006` exec rule, and synced SSOT watermarks | Zero hardcoded user paths or retired WebCodex references; stdlib-only. |
 | `extension/patch_extension.mjs` | Added `--ext-dir` / `--backup-dir` / `MCP_EXT_DIR` CLI flags + auto-backup | Portable patching against any user's unpacked `MCP-SuperAssistant-G v0.3.0`. |
 | `hooks/orchestrator_guard.py` | Packaged conversation-scoped 0%-coding Orchestrator Lock | Opt-in per conversation; safe `{"decision": "allow"}` default. |
 | `scripts/install.ps1` | Added Windows setup helper + config snippet renderer | One-command setup without clobbering existing Antigravity configs. |
@@ -116,8 +116,8 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
 ### Important Context
 
 - **Unified Monorepo Layout & Unpacked Extension Target**:
-  - `supervisor/` now lives inside the single unified monorepo `gemigravity-mcp-harness` (`config/harness-policy.json` is the cross-language SSOT).
-  - The unpacked browser extension lives in a separate tools directory patched via `node supervisor/extension/patch_extension.mjs --ext-dir <path>`; **never hardcode usernames or private secrets into tracked source** and **never self-kill `:3006` / `:3008` gateways from inside a worker's `ctx_execute`**.
+  - `supervisor/` now lives inside the single unified monorepo `gemigravity-mcp-harness` (`../config/harness-policy.json` is the cross-language SSOT).
+  - The unpacked browser extension lives in a separate tools directory patched via `node extension/patch_extension.mjs --ext-dir <path>`; **never hardcode usernames or private secrets into tracked source**, **keep every `:3006` `ctx_execute` `< 60s`**, and **never self-kill `:3006` / `:3008` gateways from inside a worker's `ctx_execute`** (note: host should reload `edge-3006` while workers are idle so in-memory `supergateway` picks up `requestTimeout: 110000`).
 - **What IS live-verified vs. NOT YET live-verified**: Never claim `start_research`, `image`/`video`/`music` toggles, or multi-hour `schedule` wakeups are live-tested until explicitly executed against real tabs and verified with output.
 - **Keep all Skills and tool descriptions 100% domain-agnostic**: Do not tie examples or presets to any single private project.
 

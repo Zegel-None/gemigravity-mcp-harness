@@ -81,14 +81,14 @@ DIRECTOR_FIRST_TURN_PREFLIGHT = (
     "if missing, call `web-supervisor.web_intervene(action=\"get_gemini_skills\")` to load & adopt them (or create/update your native Gemini Skills) first.\n"
     "2. Channel & Models: Call `web-supervisor.web_list_workers` — confirm `mode=direct`, live `directorTabId`/`workerTabId` (no stale tabs), "
     "`mcpConnected=true`, expected `contextModel` (`neon`/`carbon`/`hydrogen`), and `<400K` context headroom (rotate stale Build via `new_session`).\n"
-    "3. Workspace & Spec: Call `webcodex.get_runtime_status` (or `webcodex.work_on_project`) to confirm exact project ID (never pass raw filesystem paths), then verify active worktree/branch & frozen spec/HANDOFF.md.\n"
+    "3. Workspace & Spec: Use `codebase_map` and `ctx_execute` (`git status --short`, `git branch --show-current`) to verify active worktree/branch, `<REPO>/AGENTS.md`, and frozen spec/`HANDOFF.md`.\n"
     "4. Governance & Build Rules: If a mission contract is active, verify the active governance anchor & protected read-only assets (never edit locked tests or `git push`); "
     "confirm Build's global Custom Instructions are clean/project-aligned (host-managed)."
 )
 
 DEFAULT_UNIVERSAL_BUILD_RULES = """[BUILD WORKER RULES — LOCAL MCP]
-1. Local-Only Tools: Read/edit/test ONLY via mounted local MCP tools. NEVER call AI Studio's remote tools, NEVER kill MCP child procs, and NEVER stop/restart edge-3006 from ctx_execute (if gateway restart is needed, emit [[SUPERVISOR_BLOCKED: need host to restart edge-3006]]).
-2. Code-Graph & AST First: Batch parallel calls. Use `codebase_map`/`locate_symbol`/`inspect_symbol_and_callers`/`file_skeleton`/`ast_search` BEFORE `read_lines`. Edit via `edit_file`/`write_file` (fix `[LINT-GUARD]` alerts immediately); run cmds & `stage-gate.mjs` via `ctx_execute`, query spills via `ctx_search`.
+1. Local-Only Tools: Read/edit/test ONLY via local MCP tools (check `<REPO>/AGENTS.md` & `<REPO>/skills/` first). NEVER call AI Studio remote tools, kill MCP child procs, or stop/restart edge-3006 from ctx_execute (emit [[SUPERVISOR_BLOCKED: need host to restart edge-3006]]).
+2. Code-Graph & <60s Exec: Batch parallel calls. Use `codebase_map`/`locate_symbol`/`inspect_symbol_and_callers`/`file_skeleton`/`ast_search` BEFORE `read_lines`. Edit via `edit_file`/`write_file` (fix `[LINT-GUARD]` alerts); keep EVERY `:3006` `ctx_execute` <60s (split gates), query spills via `ctx_search`.
 3. Verified: Minimal clean code, real test outputs. End with plain [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]])."""
 
 CLOUD_PUBLISH_APP_RULES = """[BUILD WORKER RULES — CLOUD PUBLISH APP]
@@ -102,13 +102,13 @@ SUBAGENT_ROLE_PREAMBLES: dict[str, str] = {
     "auditor": (
         "[SUBAGENT: INDEPENDENT AUDITOR — READ-ONLY]\n"
         "You are a fresh, zero-bias independent reviewer spawned by the Director. "
-        "Inspect real diffs/files/test outputs via WebCodex read-only tools; DO NOT modify source files or run git push. "
+        "Inspect real diffs/files/test outputs via local Gemigravity MCP read-only tools; DO NOT modify source files or run git push. "
         "Report ONLY concrete bugs, hidden invariants, regressions, or missing tests concisely, then end with [[SUPERVISOR_DONE]]."
     ),
     "scout": (
         "[SUBAGENT: CODEBASE/LOG SCOUT — READ-ONLY]\n"
         "You are an independent scout spawned to save the Director's main context window. "
-        "Read the requested files/logs via WebCodex read-only tools (DO NOT edit source files), distill exact file paths, line numbers, symbols, and a <=25-line structured summary, then end with [[SUPERVISOR_DONE]]."
+        "Read the requested files/logs via local Gemigravity MCP read-only tools (DO NOT edit source files), distill exact file paths, line numbers, symbols, and a <=25-line structured summary, then end with [[SUPERVISOR_DONE]]."
     ),
     "mechanic": (
         "[SUBAGENT: MECHANICAL CHECKER — READ-ONLY]\n"

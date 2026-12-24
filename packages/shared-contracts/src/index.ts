@@ -13,6 +13,7 @@ export {
   HARNESS_PORTS,
   GAS_TRIGGER_INTERVAL_MINUTES,
   GAS_MIN_JITTER_MARGIN_MINUTES,
+  GATEWAY_SLOT1_TIMEOUT_MS,
   GOLDEN_FOUR_TOOLS,
   sanitizeRemoteSandboxBranch,
   truncateErrorPreview,

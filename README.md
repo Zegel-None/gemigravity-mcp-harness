@@ -29,9 +29,9 @@
 [Antigravity (唯一主驾入口 · 不进自动烧额池)]
         │  0-Token 确定性派活 + 四重硬门禁 + 写审分离 (Maker != Judge)
         ▼
-[0-Token Supervisor & Auto-Dispatcher (antigravity-web-supervisor)]
+[0-Token Supervisor & Auto-Dispatcher (supervisor/)]
    ├── 额度雷达与防降级急刹：2 分钟主动刷 /usage · 80%/90% 预警 · 100%/Helium 0 秒 stop 熔断
-   ├── 三段式 + 270s TTL 动态路由：低温锁死热复用 (<25K Web / <20K Build 净历史) · 失温保护 · 硬顶轮换
+   ├── 三段式 + 270s TTL 动态路由：低温锁死热复用 · SSOT 水位轮换 (180K/240K/340K/400K & Carbon 160K)
    └── 多池分工：AI Studio Build (Neon/Carbon) ↔ Gemini Web Ultra ↔ CLI 池 (>15% 启用)
         │
         ▼
@@ -60,12 +60,15 @@
 gemigravity-mcp-harness/
 ├── LICENSE                         # MIT + NO CLAUDE License (MITNC-1.0)
 ├── README.md
+├── config/
+│   └── harness-policy.json         # 跨语言唯一真理源 SSOT (端口、12KB/10KB/16KB 输出上限、180K/240K/340K 水位、65s/75s/85s 超时阶梯)
 ├── skills/
-│   └── gemigravity-harness/        # 跨宿主统一 Skill (Antigravity / DSH / Codex，0 error 校验)
-├── supervisor/                     # 核心浏览器调度与扩展补丁 (原 antigravity-web-supervisor v1.5.0，96 pytest 全绿)
+│   ├── gemigravity-harness/        # 跨宿主运行编排 Skill (Antigravity / DSH / Codex，0 error 校验)
+│   └── gemigravity-dev/            # 本仓自演进研发与门禁校验 Skill (v1.1.0)
+├── supervisor/                     # 核心浏览器调度与扩展补丁 (统一单仓控制面，106 pytest 全绿)
 │   ├── extension/                  # MCP-SuperAssistant-G 补丁器、Plan B v3、网络流监控与 download_zip
 │   ├── mcp/                        # 常驻 :17755 Bridge、0-Token watch_worker.py、额度刹车与账单引擎
-│   └── tests/                      # 96 项自动化 Python 回归测试
+│   └── tests/                      # 106 项自动化 Python + SSOT 不变量回归测试
 ├── local-runtime/                  # 已通过全量单测与实盘 E2E 验收的本机运行时底座
 │   ├── lean-fs-mcp.mjs             # 精简无状态文件编辑/小文件写入 MCP (防整文件重写 + 零 structuredContent)
 │   ├── harness-stdio-shim.mjs      # 5s 幂等去重 (修复 ISS-019) + tool-telemetry.jsonl 遥测垫片
@@ -93,7 +96,7 @@ gemigravity-mcp-harness/
 
 ### 1. 环境要求
 - **Node.js `>=22`**（推荐 `v24+` 原生支持 `node:sqlite`）
-- **Python `3.12+`**（推荐 `3.14`，用于 Win32 假最小化守卫与 `antigravity-web-supervisor`）
+- **Python `3.12+`**（推荐 `3.14`，通过 `py -3.14 -m pytest` 运行 `supervisor/` 与 Win32 假最小化守卫测试）
 - **`ripgrep` (`rg`)**：`winget install BurntSushi.ripgrep.MSVC`
 
 ### 2. 安装依赖并跑全套校验（M1–M6 + Local Runtime）
@@ -137,9 +140,9 @@ pwsh -NoProfile -File local-runtime/start-worker-edge.ps1 -WatchMinimize
 - 正常点击右上角最小化（`—`）即可后台无打扰运行且 **不冻结 Chromium**；
 - 随时点击任务栏图标或 `Alt+Tab` 即可恢复窗口原位。
 
-### 5. v0.5.0 新能力：Streamable HTTP 原生远程 MCP（`:3008/mcp`）与油猴零信任自动确认（`v6.1.0`）
+### 5. v0.5.3+ 核心能力：Streamable HTTP 原生远程 MCP（`:3008/mcp`）、跨语言 SSOT 与油猴结构化自动确认（`v6.4.3`）
 ```powershell
-# 查看/重启本地 5 个常驻服务（bridge17755 / slot1-17881 / edge-3006 / streamable-3008 / dashboard-3000）
+# 查看本地 5 个常驻服务状态（切勿在 Worker ctx_execute 内部对 edge-3006 / streamable-3008 执行 stop/restart）
 powershell -ExecutionPolicy Bypass -File local-runtime/harness-services.ps1 -Action status
 
 # 启动 Streamable HTTP MCP 隧道（local-only / tailscale-funnel / cloudflare）
@@ -147,9 +150,9 @@ powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Pr
 # 如已登录 Tailscale 并需在 gemini.google.com 挂载原生远程 MCP：
 # powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Provider tailscale-funnel
 ```
-- **8KB/4KB Head+Tail Spill + 防盲读 + 防死循环 + AST 骨架切片**：由 [local-runtime/harness-stdio-shim.mjs](local-runtime/harness-stdio-shim.mjs)、[local-runtime/lean-fs-mcp.mjs](local-runtime/lean-fs-mcp.mjs) 与 [local-runtime/ast-skeleton.mjs](local-runtime/ast-skeleton.mjs) 本地 0-Token 强约束执行。
-- **零信任油猴自动确认（`v6.1.0`）**：安装 [local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js](local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js)（仅放行 Harness 白名单工具，一票否决 Gmail/Drive/Calendar/支付/发信/删除，支持 Shadow DOM 穿透与后台防冻结保活，`Alt+Shift+A` 一键暂停/恢复）。
-- **内置浏览器调度与扩展补丁**：已完整并入本仓 [supervisor/](supervisor/)（原 `antigravity-web-supervisor v1.5.0`，完整说明见 [supervisor/README.md](supervisor/README.md)），克隆这**一个仓库**即可运行全套系统。
+- **12KB/10KB/16KB Head+Tail Spill + 防盲读 + 防死循环 + AST 骨架切片**：由 [config/harness-policy.json](config/harness-policy.json) 统一驱动 [local-runtime/harness-stdio-shim.mjs](local-runtime/harness-stdio-shim.mjs)（常规 `12288B`、`ctx_execute` 默认 `10240B`、结构化输出 `16384B`、Python 软超时 `65s` / Shim `75s` / Hub `85s`）、[local-runtime/lean-fs-mcp.mjs](local-runtime/lean-fs-mcp.mjs) 与 [local-runtime/ast-skeleton.mjs](local-runtime/ast-skeleton.mjs) 本地 0-Token 强约束执行。
+- **结构化黑名单优先油猴自动确认（`v6.4.3`）**：安装 [local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js](local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js)（跨语言通用 DOM 授权卡识别，硬拦截 Gmail/Drive/Calendar/Workspace/支付/删除，支持可选 Harness-only 严格白名单模式、确认后卡草稿自愈、Shadow DOM 穿透与后台防冻结保活）。
+- **内置浏览器调度与扩展补丁**：已完整并入本仓 [supervisor/](supervisor/)（完整说明见 [supervisor/README.md](supervisor/README.md)），支持 `180K/240K/340K/400K`（Carbon `160K`）SSOT 会话水位与 `256K` 服务端自动压缩态精准识别（`DBG-02`），克隆这**一个仓库**即可运行全套系统。
 
 ### 6. 跨宿主 Skill 安装（Antigravity / DSH）
 将 [skills/gemigravity-harness/SKILL.md](skills/gemigravity-harness/SKILL.md) 复制到对应宿主目录即可在任意新会话直接调用全套工作流：

@@ -38,11 +38,11 @@ if _harness_policy is not None:
         _POLICY.get("pricingAndCache", {}).get("longContextThresholdTokens", 200_000)
     )
     HARD_ROTATE_TOKENS = int(
-        _POLICY.get("sessionRotation", {}).get("contextTokens", {}).get("hardRotate", 350_000)
+        _POLICY.get("sessionRotation", {}).get("contextTokens", {}).get("hardRotate", 340_000)
     )
 else:
     LONG_CONTEXT_THRESHOLD = 200_000
-    HARD_ROTATE_TOKENS = 350_000
+    HARD_ROTATE_TOKENS = 340_000
 
 MODEL_PRICING_PER_M: dict[str, tuple[float, float, float, float, float, float]] = {
     "gemini-4-carbon": (4.0, 0.20, 20.0, 0.0, 0.0, 0.0),

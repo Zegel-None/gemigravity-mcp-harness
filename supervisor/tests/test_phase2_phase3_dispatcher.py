@@ -434,11 +434,11 @@ def test_worker_prompt_has_anti_memory_browser_and_stdout_guards(tmp_path):
 
 
 def test_dual_watermark_rotation_and_mid_task_ceiling():
-    assert disp.PRE_DISPATCH_ROTATE_TOKENS == 140_000
-    assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == 25_000
-    assert disp.PRE_DISPATCH_ROTATE_TURNS == 28
-    assert disp.MID_TASK_CEILING_TOKENS == 200_000
-    assert disp.MID_TASK_CEILING_DOM_NODES == 40_000
+    assert disp.PRE_DISPATCH_ROTATE_TOKENS == 180_000
+    assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == 30_000
+    assert disp.PRE_DISPATCH_ROTATE_TURNS == 55
+    assert disp.MID_TASK_CEILING_TOKENS == 240_000
+    assert disp.MID_TASK_CEILING_DOM_NODES == 45_000
 
     # M-24 regression: normal initial Build/Gemini page (5K~12K whole-page DOM nodes) must NOT rotate
     ok, _ = disp.should_rotate_before_dispatch({"contextTokens": 80_000, "domNodes": 12_000, "turnCount": 10})
@@ -447,19 +447,19 @@ def test_dual_watermark_rotation_and_mid_task_ceiling():
         disp.SessionState(surface="gemini_web", model="neon", prompt_tokens=18_000, turn_count=6, dom_nodes=12_000, idle_seconds=30.0),
         relation="same_module",
     ) == "REUSE_HOT"
-    ok_tok, r_tok = disp.should_rotate_before_dispatch({"contextTokens": 140_000})
-    assert ok_tok is True and "tokens=140000" in r_tok
-    ok_dom, r_dom = disp.should_rotate_before_dispatch({"domNodes": 25_000})
-    assert ok_dom is True and "domNodes=25000" in r_dom
-    ok_turn, r_turn = disp.should_rotate_before_dispatch({"turnCount": 28})
-    assert ok_turn is True and "turns=28" in r_turn
+    ok_tok, r_tok = disp.should_rotate_before_dispatch({"contextTokens": 180_000})
+    assert ok_tok is True and "tokens=180000" in r_tok
+    ok_dom, r_dom = disp.should_rotate_before_dispatch({"domNodes": 30_000})
+    assert ok_dom is True and "domNodes=30000" in r_dom
+    ok_turn, r_turn = disp.should_rotate_before_dispatch({"turnCount": 55})
+    assert ok_turn is True and "turns=55" in r_turn
 
-    c_ok, _ = disp.exceeds_mid_task_ceiling({"contextTokens": 180_000, "domNodes": 32_000})
+    c_ok, _ = disp.exceeds_mid_task_ceiling({"contextTokens": 210_000, "domNodes": 38_000})
     assert c_ok is False
-    c_tok, cr_tok = disp.exceeds_mid_task_ceiling({"contextTokens": 200_000})
-    assert c_tok is True and "tokens=200000" in cr_tok
-    c_dom, cr_dom = disp.exceeds_mid_task_ceiling({"domNodes": 40_000})
-    assert c_dom is True and "domNodes=40000" in cr_dom
+    c_tok, cr_tok = disp.exceeds_mid_task_ceiling({"contextTokens": 240_000})
+    assert c_tok is True and "tokens=240000" in cr_tok
+    c_dom, cr_dom = disp.exceeds_mid_task_ceiling({"domNodes": 45_000})
+    assert c_dom is True and "domNodes=45000" in cr_dom
 
 
 def test_local_env_header_and_scoped_repo_map(tmp_path):
@@ -641,13 +641,20 @@ def test_three_tier_ttl_decide_session_routing():
         relation="same_module",
     ) == "REUSE_HOT"
 
-    # Tier 2: 270s TTL cold-eviction guard rotates heavy stale sessions
+    # Warm Build session past retired 88K/18-turn lock (e.g. 95K / 22 turns) stays REUSE_HOT under SSOT 180K/55-turn watermarks
     assert disp.decide_session_routing(
-        disp.SessionState(surface="gemini_web", model="carbon", prompt_tokens=45_000, turn_count=8, dom_nodes=2_000, idle_seconds=320.0),
+        disp.SessionState(surface="aistudio_build", model="carbon", prompt_tokens=95_000, turn_count=22, dom_nodes=12_000, idle_seconds=25.0),
+        relation="same_module",
+        expected_turns=4,
+    ) == "REUSE_HOT"
+
+    # Tier 2: 270s TTL cold-eviction guard rotates heavy stale sessions (Web >=80K, Build >=120K)
+    assert disp.decide_session_routing(
+        disp.SessionState(surface="gemini_web", model="carbon", prompt_tokens=85_000, turn_count=12, dom_nodes=2_000, idle_seconds=320.0),
         relation="same_module",
     ) == "ROTATE_WITH_HANDOFF"
     assert disp.decide_session_routing(
-        disp.SessionState(surface="aistudio_build", model="neon", prompt_tokens=60_000, turn_count=8, idle_seconds=310.0),
+        disp.SessionState(surface="aistudio_build", model="neon", prompt_tokens=125_000, turn_count=18, idle_seconds=310.0),
         relation="same_module",
     ) == "ROTATE_WITH_HANDOFF"
 
@@ -657,13 +664,13 @@ def test_three_tier_ttl_decide_session_routing():
         relation="unrelated",
     ) == "ROTATE_NEW_CHAT"
 
-    # Tier 3: Hard ceilings rotate (Web 80K / 3800 DOM / 20 turns; Build 88K / 18 turns)
+    # Tier 3: SSOT pre-dispatch ceilings rotate (Web >=160K / 30K DOM / 40 turns; Build >=180K / 30K DOM / 55 turns)
     assert disp.decide_session_routing(
-        disp.SessionState(surface="gemini_web", model="carbon", prompt_tokens=82_000, turn_count=12, dom_nodes=2_500, idle_seconds=15.0),
+        disp.SessionState(surface="gemini_web", model="carbon", prompt_tokens=162_000, turn_count=18, dom_nodes=2_500, idle_seconds=15.0),
         relation="same_module",
     ) == "ROTATE_WITH_HANDOFF"
     assert disp.decide_session_routing(
-        disp.SessionState(surface="aistudio_build", model="carbon", prompt_tokens=90_000, turn_count=10, idle_seconds=15.0),
+        disp.SessionState(surface="aistudio_build", model="carbon", prompt_tokens=182_000, turn_count=20, idle_seconds=15.0),
         relation="same_module",
     ) == "ROTATE_WITH_HANDOFF"
 
@@ -978,10 +985,10 @@ def test_v05_pessimistic_5h_circuit_and_structured_handoff_agent_managed_only(
         intervene_calls.append((action, tid))
         return {"ok": True}
 
-    # Unbound human chat tab 999 at 150K tokens -> untouched!
+    # Unbound human chat tab 999 at 190K tokens / 70 turns -> untouched!
     r_human = disp.prepare_managed_tab_for_subtask(
         tab_id=999,
-        worker_snap={"contextTokens": 150_000, "turnCount": 45, "url": "https://gemini.google.com/app/human"},
+        worker_snap={"contextTokens": 190_000, "turnCount": 70, "url": "https://gemini.google.com/app/human"},
         mode_state_obj=mstate,
         intervene_fn=fake_intervene,
     )
@@ -991,18 +998,18 @@ def test_v05_pessimistic_5h_circuit_and_structured_handoff_agent_managed_only(
     # Protected App ID c076e051 even on bound tab 202 -> untouched!
     r_prot = disp.prepare_managed_tab_for_subtask(
         tab_id=202,
-        worker_snap={"contextTokens": 150_000, "turnCount": 45, "url": "https://aistudio.google.com/apps/c076e051-877b-48c8"},
+        worker_snap={"contextTokens": 190_000, "turnCount": 70, "url": "https://aistudio.google.com/apps/c076e051-877b-48c8"},
         mode_state_obj=mstate,
         intervene_fn=fake_intervene,
     )
     assert r_prot["rotated"] is False and intervene_calls == []
 
-    # Managed worker tab 202 on non-protected app at 145K tokens (>= SSOT 140K preDispatch) -> rotates via new_session + returns <4KB handoffPacket!
+    # Managed worker tab 202 on non-protected app at 185K tokens (>= SSOT 180K preDispatch) -> rotates via new_session + returns <4KB handoffPacket!
     r_rot = disp.prepare_managed_tab_for_subtask(
         tab_id=202,
         worker_snap={
             "channelMode": "aistudio_build_app",
-            "contextTokens": 145_000,
+            "contextTokens": 185_000,
             "turnCount": 14,
             "url": "https://aistudio.google.com/apps/11111111-2222-3333-4444-555555555555",
         },

@@ -1,14 +1,14 @@
-# Handoff: Antigravity Web Supervisor
+# Handoff: Gemigravity MCP Harness — Supervisor Control Plane (`supervisor/`)
 
 ## Session Metadata
-- Updated: 2026-12-18 10:05 (+08:00)
-- Repository: `Zegel-None/antigravity-web-supervisor`
+- Updated: 2026-12-24 (+08:00)
+- Repository: `Zegel-None/gemigravity-mcp-harness` (`supervisor/` unified monorepo layer)
 - Branch: `main`
-- Status: **v1.4.12** verified (58/58 pytest + 6/6 net_tap + 25/25 bridge VM). Adds Windows CP936 UTF-8 stdin/stdout resilience in orchestrator_guard.py, session-URL-scoped Gemini cursor + trapezoidal midpoint batch metering, duplicate structuredContent stripping under WEBCODEX_MCP_TEXT_JSON_COMPAT, X-WebCodex-MCP-Budget-Secs header forwarding, per-tab/URL implicit read_files dedup scope, and auto /usage quota heartbeat. Fixes Gemini `Hydrogen` silent downgrade detection & corrupted `\x08` weak-model regex (`DBG-15` fail-closed restore + per-tab `desiredModels`), activates live `_sup_heartbeats` ingestion via `/supervisor/ack` (unblocking `net_event` `model=""` backfill & Gemini `StreamGenerate`/snapshot turn metering without 2x inflation), adds monotonic Gemini session weight tracking against DOM virtualization / `prunedPanels`, adds `gemini.google.com/usage` DOM quota parsing + 80% soft / 90% hard auto-brake + `quota_status` action, and protects `quota_reset_timer.py` from wasting 200K Carbon prompts on probes.
+- Status: **v0.5.3+ (Commit 4 SSOT Calibration)** verified (`106/106` pytest via `py -3.14 -m pytest supervisor/tests -q` + `test_extension_net_tap.mjs` + `test_supervisor_bridge.mjs` VM suite + `verify_harness_sync.py` + `adr:verify` + TS `stage-gate`). Consolidates recent monorepo milestones (`97774fc` zero-schema Stitch V2/V1 CLI & TS stage-gate; `19be494` `AGENTS.md` + `gemigravity-dev` skill & Py3.14 hygiene guards; `3062c30` cross-language `config/harness-policy.json` SSOT wiring & `gemigravity-dev v1.1.0`; and **Commit 4** data-driven `sessionRotation` `180K/240K/340K/400K` + Carbon `160K`, DOM `30K/45K/60K`, turns `55/65/90/120`, idle `3600s`, hysteresis `1.2`, `outputCaps` `10240/12288/16384`, `timeouts` `65s/75s/85000ms`, removal of legacy `88K/18-turn` & `80K/20-turn` routing locks in `bd_dispatcher.py`, `DBG-02` `int(rpc_val * 4.5)` `256K` server auto-compaction fix in `supervisor_mcp.py`, and live unpacked extension sync via `patch_extension.mjs`).
 
 ## Current State Summary
 
-`antigravity-web-supervisor` is a complete, standalone open-source package that lets any local MCP host (**Google Antigravity**, **DeepSeek Harness / DSH**, **Codex**) orchestrate, supervise, or hands-free host logged-in **Google AI Studio Build** and **Google Gemini Web** tabs through an idempotently patched `MCP-SuperAssistant-G` (`v0.3.0`) browser extension and a loopback HTTP/SSE bridge (`127.0.0.1:17755`). It exposes **9** MCP tools with zero-restart dual-mode switching (`direct` vs `host`) and fail-closed server-side least-privilege browser guards.
+`supervisor/` is the Python & browser-extension orchestration control plane inside the unified `gemigravity-mcp-harness` monorepo. Driven by `config/harness-policy.json` SSOT, it lets any local MCP host (**Google Antigravity**, **DeepSeek Harness / DSH**, **Codex**) orchestrate, supervise, or hands-free host logged-in **Google AI Studio Build** and **Google Gemini Web** tabs through an idempotently patched `MCP-SuperAssistant-G` (`v0.3.0`) browser extension and a loopback HTTP/SSE bridge (`127.0.0.1:17755`), working alongside `:3006` (AI Studio Build SSE gateway) and `:3008` (Gemini Streamable HTTP MCP Hub).
 
 ## Codebase Understanding
 
@@ -115,9 +115,9 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
 
 ### Important Context
 
-- **Two distinct directories may exist on a developer machine**:
-  - This open-source repository (`antigravity-web-supervisor`) is the clean, portable public codebase.
-  - A developer's live running setup may live in a separate tools directory; **never hardcode local machine paths, usernames, or private project names into this repository**.
+- **Unified Monorepo Layout & Unpacked Extension Target**:
+  - `supervisor/` now lives inside the single unified monorepo `gemigravity-mcp-harness` (`config/harness-policy.json` is the cross-language SSOT).
+  - The unpacked browser extension lives in a separate tools directory patched via `node supervisor/extension/patch_extension.mjs --ext-dir <path>`; **never hardcode usernames or private secrets into tracked source** and **never self-kill `:3006` / `:3008` gateways from inside a worker's `ctx_execute`**.
 - **What IS live-verified vs. NOT YET live-verified**: Never claim `start_research`, `image`/`video`/`music` toggles, or multi-hour `schedule` wakeups are live-tested until explicitly executed against real tabs and verified with output.
 - **Keep all Skills and tool descriptions 100% domain-agnostic**: Do not tie examples or presets to any single private project.
 
@@ -155,21 +155,12 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
 Run these from the repository root before and after any code changes:
 
 ```powershell
-# 1. Syntax checks
-python -m py_compile bridge/server.py mcp/mode_state.py mcp/supervisor_mcp.py mcp/watch_worker.py hooks/orchestrator_guard.py scripts/enable_direct_mcp.py scripts/analyze_telemetry.py
-node --check extension/patch_extension.mjs
-node --check tests/test_supervisor_bridge.mjs
-
-# 2. All Python unit test suites
-python tests/test_mode_state.py
-python tests/test_orchestrator_guard.py
-python tests/test_watch_worker.py
-python tests/test_direct_mcp.py
-python tests/test_model_selection.py
-
-# 3. Extension VM test suite (pass path to patched MCP-SuperAssistant-G)
-node tests/test_supervisor_bridge.mjs --ext-dir "<path-to-patched-mcp-superassistant-g>"
-
-# 4. Skills lint check (expected: 0 errors, 0 warnings)
-agnix --target antigravity skills
+# Run from monorepo root (always use py -3.14 for pytest on this workstation):
+py -3.14 scripts/verify_harness_sync.py --sync-skills
+npm run adr:verify
+py -3.14 -m pytest supervisor/tests -q
+node supervisor/tests/test_extension_net_tap.mjs
+node supervisor/tests/test_supervisor_bridge.mjs --ext-dir "<path-to-patched-mcp-superassistant-g>"
+npm --prefix local-runtime run test:v05
+node local-runtime/engines/stage-gate.mjs --target . --profile ts
 ```

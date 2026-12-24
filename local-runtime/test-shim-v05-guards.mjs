@@ -116,7 +116,7 @@ rl.on('line', (line) => {
 
   if (name === 'ctx_execute' && args.code && args.code.includes('BIG_TRACEBACK')) {
     const lines = ['HEADER_FIRST_LINE_OK'];
-    for (let i = 1; i <= 260; i++) {
+    for (let i = 1; i <= 340; i++) {
       lines.push('MIDDLE_NOISE_ROW_' + i + '_' + 'X'.repeat(36));
     }
     lines.push('Traceback (most recent call last):');
@@ -133,7 +133,7 @@ rl.on('line', (line) => {
 
   if (name === 'codebase_map' && args.bigGeneral) {
     const lines = ['MAP_HEADER_OK'];
-    for (let i = 1; i <= 260; i++) {
+    for (let i = 1; i <= 340; i++) {
       lines.push('MODULE_ENTRY_' + i + '_' + 'Y'.repeat(40));
     }
     lines.push('MAP_FOOTER_DONE');
@@ -208,7 +208,7 @@ test('v0.5 Gate 2a: Head+Tail 35/65 spill on >4KB ctx_execute preserves head, tr
   const text = resp.result.content[0].text;
   const byteLen = Buffer.byteLength(text, 'utf8');
 
-  assert.ok(byteLen <= 4096, `Expected spilled exec output strictly <= 4096 B, got ${byteLen} B`);
+  assert.ok(byteLen <= V05_DEFAULT_EXEC_CAP_BYTES, `Expected spilled exec output strictly <= ${V05_DEFAULT_EXEC_CAP_BYTES} B, got ${byteLen} B`);
   assert.match(text, /\[HEAD lines 1\.\.\d+\]/);
   assert.ok(text.includes('HEADER_FIRST_LINE_OK'), 'Must preserve head lines');
   assert.match(text, /\[TAIL lines \d+\.\.\d+\]/);
@@ -321,12 +321,12 @@ test('v0.5 Gate 2c: Spin-Loop Guard blocks 3rd consecutive identical failing exe
   assert.equal(counts.ctx_execute, 2, '3rd identical failing command must be short-circuited before child spawn/RPC');
 });
 
-test('v0.5 Fix1 Gate 2d: Legacy HARNESS_MAX_TOOL_OUTPUT_BYTES=28672 in gateway-edge3006.json never widens 11520B/4096B caps, while explicit v0.5 env vars still allow rollback', async (t) => {
-  assert.deepEqual(resolveOutputCaps({}), { maxOutputBytes: 11520, execMaxOutputBytes: 4096 });
+test('v0.5 Fix1 Gate 2d: Legacy HARNESS_MAX_TOOL_OUTPUT_BYTES=28672 in gateway-edge3006.json never widens 12288B/10240B SSOT caps, while explicit v0.5 env vars still allow rollback', async (t) => {
+  assert.deepEqual(resolveOutputCaps({}), { maxOutputBytes: 12288, execMaxOutputBytes: 10240 });
   assert.deepEqual(
     resolveOutputCaps({ HARNESS_MAX_TOOL_OUTPUT_BYTES: '28672' }),
-    { maxOutputBytes: 11520, execMaxOutputBytes: 4096 },
-    'Legacy 28672 must be clamped to v0.5 11520/4096 ceilings'
+    { maxOutputBytes: 12288, execMaxOutputBytes: 10240 },
+    'Legacy 28672 must be clamped to SSOT 12288/10240 ceilings'
   );
   assert.deepEqual(
     resolveOutputCaps({ HARNESS_MAX_TOOL_OUTPUT_BYTES: '2048' }),
@@ -364,13 +364,13 @@ test('v0.5 Fix1 Gate 2d: Legacy HARNESS_MAX_TOOL_OUTPUT_BYTES=28672 in gateway-e
 
   const execResp = await client.callTool('ctx_execute', { language: 'shell', code: 'echo BIG_TRACEBACK' });
   const execText = execResp.result.content[0].text;
-  assert.match(execText, /\[HARNESS_OUTPUT_SPILLED\] Tool=ctx_execute \| \d+B \(\d+L\) > cap 4096B/);
-  assert.ok(Buffer.byteLength(execText, 'utf8') <= 4096);
+  assert.match(execText, /\[HARNESS_OUTPUT_SPILLED\] Tool=ctx_execute \| \d+B \(\d+L\) > cap 10240B/);
+  assert.ok(Buffer.byteLength(execText, 'utf8') <= 10240);
 
   const genResp = await client.callTool('codebase_map', { bigGeneral: true });
   const genText = genResp.result.content[0].text;
-  assert.match(genText, /\[HARNESS_OUTPUT_SPILLED\] Tool=codebase_map \| \d+B \(\d+L\) > cap 11520B/);
-  assert.ok(Buffer.byteLength(genText, 'utf8') <= 11520);
+  assert.match(genText, /\[HARNESS_OUTPUT_SPILLED\] Tool=codebase_map \| \d+B \(\d+L\) > cap 12288B/);
+  assert.ok(Buffer.byteLength(genText, 'utf8') <= 12288);
 });
 
 test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Scope Lock & PS1 Template Integrity', async () => {
@@ -918,15 +918,15 @@ test('Wave1 W1-1 Gate 2i: Issue #23 11520B alignment, hysteresis zone, classifyE
 
   // 2) Unit verification of classifyExecOutput 2D entropy & density classifier
   const structuredRows = ['# Architecture Audit Summary', '| ID | Module | Invariant | Status |', '|---|---|---|---|'];
-  for (let i = 1; i <= 95; i++) {
+  for (let i = 1; i <= 115; i++) {
     structuredRows.push(`| M-${String(i).padStart(2, '0')} | packages/runtime_${i}/adapter_handler_${i * 3}.ts | invariant_contract_bound_${i}_verified_cleanly_zero_drift | PASS |`);
   }
   const structuredText = structuredRows.join('\n');
   const structuredBytes = Buffer.byteLength(structuredText, 'utf8');
-  assert.ok(structuredBytes > 9000 && structuredBytes < 14000, `Expected ~11KB table, got ${structuredBytes}B`);
+  assert.ok(structuredBytes > 12500 && structuredBytes < 16000, `Expected ~14KB table, got ${structuredBytes}B`);
   const clsClean = classifyExecOutput(structuredText);
   assert.equal(clsClean.tier, 'structured');
-  assert.equal(clsClean.effectiveCap, 14336);
+  assert.equal(clsClean.effectiveCap, 16384);
 
   // Hard noise vetoes: >140 lines, >320B line, log prefix repeat >=0.45, progress CR, >=8 stack frames
   const logFlood = Array.from({ length: 60 }, (_, i) => `2026-12-21T07:35:00Z INFO [worker-pool] processed item=${i} ok`).join('\n');
@@ -2262,12 +2262,12 @@ test('4KB~16KB Spill Dual-Write: shim-spilled 8.5KB output is synchronously inde
   });
   proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
 
-  // Emit ~8.5KB (>4KB shim cap, <16KB context-mode cap) with unique needle in omitted middle section
+  // Emit ~14.1KB (>10240B+2048B shim cap+hysteresis, <16384B context-mode cap) with unique needle in omitted middle section
   const pyCode = [
     'print("TOP_BANNER_START")',
-    'for i in range(95): print(f"PADDING_UPPER_{i}_" + "A" * 35)',
+    'for i in range(132): print(f"PADDING_UPPER_{i}_" + "A" * 35)',
     'print("OMEGA_DUALWRITE_NEEDLE_99421 exact payload verified")',
-    'for i in range(95): print(f"PADDING_LOWER_{i}_" + "B" * 35)',
+    'for i in range(132): print(f"PADDING_LOWER_{i}_" + "B" * 35)',
     'print("BOTTOM_BANNER_END")',
   ].join('\n');
 

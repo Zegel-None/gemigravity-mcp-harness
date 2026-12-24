@@ -37,8 +37,8 @@ def test_pricing_and_cost_tiers() -> None:
     usd_long = tl.estimate_cost_usd("gemini-3.1-pro-preview", 100_000, 150_000, 10_000, prompt_tokens=250_000)
     assert usd_short is not None and usd_long is not None and usd_long > usd_short
     assert tl.compute_cost_tier(150_000) == "optimal(<200K)"
-    assert tl.compute_cost_tier(250_000) == "long_context_2x(200K-350K)"
-    assert tl.compute_cost_tier(360_000) == "rotate_now(>=350K)"
+    assert tl.compute_cost_tier(250_000) == "long_context_2x(200K-340K)"
+    assert tl.compute_cost_tier(350_000) == "rotate_now(>=340K)"
 
 
 def test_model_turn_dedup_upgrade_and_thought_split() -> None:
@@ -359,7 +359,7 @@ def test_v1410_ledger_and_bridge_optimizations() -> None:
             context_tokens=210000, last_reply_chars=3500, ledger_path=lp,
         )
         assert r_gem is not None and r_gem["model"] == "gemini-4-carbon"
-        assert r_gem["prompt_tokens"] == 420000 and r_gem["cost_tier"] == "long_context_2x(200K-350K)"
+        assert r_gem["prompt_tokens"] == 420000 and r_gem["cost_tier"] == "long_context_2x(200K-340K)"
         assert r_gem["usage_source"] == "gemini_heartbeat_delta" and r_gem["estimated_usd"] == 0.0 and (r_gem["api_equiv_uncached_usd"] or 0) > 0
         # 3. -32602 schema_hint enricher (DBG-11)
         class _FakeSchemaClient:

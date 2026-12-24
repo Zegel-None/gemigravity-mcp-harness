@@ -746,17 +746,17 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const uiModelInfo=readUiSelectedModel(mode);
     const ctxStats=collectContextStats(allTurnNodes,!!(opts&&opts.includeContextText));
     // P2-2: Watermarks aligned with config/harness-policy.json (enforced by test_monorepo_ssot_invariants.py)
-    const SSOT_PRE_DISPATCH_TOKENS=140000;
+    const SSOT_PRE_DISPATCH_TOKENS=180000;
     const CONTEXT_LIMIT_TOKENS=400000;
-    const SSOT_DOM_PRE_DISPATCH=25000;
-    const SSOT_DOM_MID_SOFT=40000;
-    const SSOT_DOM_HARD_ROTATE=45000;
+    const SSOT_DOM_PRE_DISPATCH=30000;
+    const SSOT_DOM_MID_SOFT=45000;
+    const SSOT_DOM_HARD_ROTATE=60000;
     const SSOT_HEAP_PRE_MB=850;
     const SSOT_HEAP_MID_MB=1200;
     const SSOT_HEAP_HARD_MB=1500;
-    const SSOT_MANAGED_MAX_TURNS=30;
-    const SSOT_BUILD_OOM_MEDIUM_TURNS=60;
-    const SSOT_BUILD_OOM_HIGH_TURNS=85;
+    const SSOT_MANAGED_MAX_TURNS=65;
+    const SSOT_BUILD_OOM_MEDIUM_TURNS=90;
+    const SSOT_BUILD_OOM_HIGH_TURNS=120;
     const contextTokens=serverTok?serverTok.contextTokens:null;
     const contextHighRisk=typeof contextTokens==="number"&&contextTokens>=CONTEXT_LIMIT_TOKENS;
     const domNodes=document.getElementsByTagName("*").length;

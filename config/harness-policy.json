@@ -14,9 +14,9 @@
     "astSkeletonBudgetBytes": 1120,
     "fileSkeletonDefaultBudgetBytes": 2400,
     "fileSkeletonHardMaxBytes": 3920,
-    "shimGeneralCapBytes": 11520,
-    "shimExecDefaultCapBytes": 4096,
-    "shimExecStructuredCapBytes": 14336,
+    "shimGeneralCapBytes": 12288,
+    "shimExecDefaultCapBytes": 10240,
+    "shimExecStructuredCapBytes": 16384,
     "netSavingsMinBytes": 2048,
     "netSavingsMinRatio": 0.2,
     "browserSchemaBudgetMaxChars": 7500,
@@ -24,16 +24,16 @@
   },
   "sessionRotation": {
     "contextTokens": {
-      "preDispatch": 140000,
-      "midTaskSoft": 200000,
-      "hardRotate": 350000,
+      "preDispatch": 180000,
+      "midTaskSoft": 240000,
+      "hardRotate": 340000,
       "hardLimit": 400000,
-      "geminiCarbonRotate": 140000
+      "geminiCarbonRotate": 160000
     },
     "domNodes": {
-      "preDispatch": 25000,
-      "midTaskSoft": 40000,
-      "hardRotate": 45000
+      "preDispatch": 30000,
+      "midTaskSoft": 45000,
+      "hardRotate": 60000
     },
     "jsHeapMb": {
       "preDispatch": 850,
@@ -41,13 +41,13 @@
       "hardRotate": 1500
     },
     "turns": {
-      "preDispatch": 28,
-      "managedMax": 30,
-      "buildOomMedium": 60,
-      "buildOomHigh": 85
+      "preDispatch": 55,
+      "managedMax": 65,
+      "buildOomMedium": 90,
+      "buildOomHigh": 120
     },
-    "idleReclaimSeconds": 1800,
-    "hotReuseHysteresisMultiplier": 1.15
+    "idleReclaimSeconds": 3600,
+    "hotReuseHysteresisMultiplier": 1.2
   },
   "quotaProfiles": {
     "defaultProfile": "BATCH_85_15",
@@ -112,11 +112,11 @@
     }
   },
   "timeouts": {
-    "pythonSoftDefaultSec": 45,
+    "pythonSoftDefaultSec": 65,
     "pythonSoftSafetyMarginSec": 5,
     "pythonSoftMaxSec": 540,
-    "shimDefaultTimeoutSec": 55,
-    "hubDefaultTimeoutMs": 60000,
+    "shimDefaultTimeoutSec": 75,
+    "hubDefaultTimeoutMs": 85000,
     "hubDynamicMaxTimeoutMs": 550000,
     "hubToolsListTimeoutMs": 25000,
     "gatewayEdge3006TimeoutSec": 90,

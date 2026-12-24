@@ -301,8 +301,8 @@ test('v0.5 Fix1 Gate 3b: Config-driven streamable-servers.json bridges ctx + rep
 });
 
 test('Wave 2 Gate 3c (I-03 + Issue #24): Dynamic tools/call timeoutMs ceiling (60s..550s) and native peer_send (:3008 -> :17755 zero-relay envelope)', async (t) => {
-  assert.equal(computeBridgeCallTimeoutMs({}), 60_000);
-  assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 15_000 }), 60_000);
+  assert.equal(computeBridgeCallTimeoutMs({}), 85_000);
+  assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 15_000 }), 85_000);
   assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 120_000 }), 130_000);
   assert.equal(computeBridgeCallTimeoutMs({ timeoutMs: 600_000 }), 550_000);
 

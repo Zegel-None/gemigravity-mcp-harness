@@ -1427,7 +1427,7 @@ def _enrich_context_tokens(
                 and latest_stream_ts > 1e9
                 and rpc_ts_sec >= (latest_stream_ts - 15.0)
                 and turn_cnt >= 12
-                and text_chars >= max(48000, rpc_val * 8)
+                and text_chars >= max(48000, int(rpc_val * 4.5))
             )
             if fresh_server_compaction:
                 inspect_data["serverCompacted"] = True

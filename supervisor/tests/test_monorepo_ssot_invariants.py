@@ -53,6 +53,7 @@ def test_ssot_policy_python_parity():
 
     # Python control-plane live SSOT binding across bd_dispatcher, quota_policy, token_ledger, and supervisor_mcp
     assert disp.PRE_DISPATCH_ROTATE_TOKENS == rot_tok["preDispatch"]
+    assert disp.GEMINI_CARBON_ROTATE_TOKENS == rot_tok["geminiCarbonRotate"]
     assert disp.MID_TASK_CEILING_TOKENS == rot_tok["midTaskSoft"]
     assert disp.HARD_ROTATE_TOKENS == rot_tok["hardRotate"]
     assert disp.PRE_DISPATCH_ROTATE_DOM_NODES == rot_dom["preDispatch"]

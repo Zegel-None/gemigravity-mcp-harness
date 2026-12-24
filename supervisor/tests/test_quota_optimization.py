@@ -119,7 +119,7 @@ def test_p0_1_browser_supervise_long_poll_and_compact_circuit_breaker() -> None:
                     "lastReplyLen": 200,
                     "lastReplyTail": "X" * 3000,
                     "recentTurns": [{"role": "model", "text": "Y" * 3000}],
-                    "contextTokens": 230000,
+                    "contextTokens": 250000,
                     "contextTokenSource": "aistudio_server_rpc",
                     "contextModel": "gemini-4-carbon",
                     "channelMode": "aistudio_build_app",
@@ -131,7 +131,7 @@ def test_p0_1_browser_supervise_long_poll_and_compact_circuit_breaker() -> None:
             assert r1["status"] == "still_busy" and r1["consecutiveBusyPolls"] == 1
             assert "recentTurns" not in r1["worker"]
             assert len(json.dumps(r1, ensure_ascii=False)) < 800
-            assert r1["worker"]["costTier"] == "long_context_2x(200K-350K)"
+            assert r1["worker"]["costTier"] == "long_context_2x(240K-340K)"
 
             r2 = sup._handle_tool_call("web_supervise_worker", {"tab_id": 202, "max_wait_sec": 0})
             assert r2["ok"] is True and r2["status"] == "still_busy_stop_polling"
@@ -300,18 +300,18 @@ def test_p1_1_and_p1_3_slim_browser_schemas_cost_tier_and_thinking_default() -> 
     assert len(bjson) < 7500, f"Browser schema still too large: {len(bjson)} chars"
     assert {t["name"] for t in btools} == set(mode_state.BROWSER_ALLOWED_TOOLS)
 
-    # P1-3: costTier 200K / 350K thresholds
+    # P1-3: costTier 240K / 340K SSOT thresholds
     d1 = {"ok": True, "contextTokens": 150000, "contextTokenSource": "aistudio_server_rpc"}
     sup._enrich_context_tokens(1, d1, fetch_if_missing=False)
     assert d1["costTier"] == "optimal(<200K)" and "costAdvisory" not in d1
 
-    d2 = {"ok": True, "contextTokens": 240000, "contextTokenSource": "aistudio_server_rpc"}
+    d2 = {"ok": True, "contextTokens": 250000, "contextTokenSource": "aistudio_server_rpc"}
     sup._enrich_context_tokens(1, d2, fetch_if_missing=False)
-    assert d2["costTier"] == "long_context_2x(200K-350K)" and "200K" in d2["costAdvisory"]
+    assert d2["costTier"] == "long_context_2x(240K-340K)" and "240K" in d2["costAdvisory"]
 
-    d3 = {"ok": True, "contextTokens": 360000, "contextTokenSource": "aistudio_server_rpc"}
+    d3 = {"ok": True, "contextTokens": 350000, "contextTokenSource": "aistudio_server_rpc"}
     sup._enrich_context_tokens(1, d3, fetch_if_missing=False)
-    assert d3["costTier"] == "rotate_now(>=350K)" and "HANDOFF.md" in d3["costAdvisory"]
+    assert d3["costTier"] == "rotate_now(>=340K)" and "HANDOFF.md" in d3["costAdvisory"]
 
     # P1-3: Build landing dispatch preserves thinking_level="auto" instead of blindly forcing "max"
     prev_rpc = sup._rpc
@@ -1046,6 +1046,34 @@ def test_v2_7_round2_red_team_regressions() -> None:
         assert client.calls[0][1]["arguments"]["sync_wait_secs"] == 55
 
 
+def test_dbg02_256k_server_auto_compaction_ratio() -> None:
+    """DBG-02: Fresh History RPC at ~255K after AI Studio 256K auto-compaction with 1.5M DOM chars resolves to compacted."""
+    now_sec = 1_800_000_100.0
+    snap: dict[str, Any] = {
+        "ok": True,
+        "url": "https://aistudio.google.com/apps/da2b0204-708b-42a9-a8f6-64071a05a803",
+        "turnCount": 80,
+        "contextTokens": 255_000,
+        "contextTokenSource": "aistudio_server_rpc",
+        "contextTokenTs": int(now_sec * 1000),
+        "contextTextChars": 1_500_000,
+        "contextTextHash": "sha256_compacted_1500k",
+        "network": {
+            "source": "main_tap",
+            "phase": "idle",
+            "httpStatus": 200,
+            "streamCompletedAt": now_sec - 2.0,
+            "lastChunkAt": now_sec - 2.0,
+        },
+    }
+    enriched = sup._enrich_context_tokens(202, snap, fetch_if_missing=False)
+    assert enriched["serverCompacted"] is True
+    assert enriched["contextRpcStale"] is False
+    assert enriched["contextTokenSource"] == "aistudio_server_rpc_compacted"
+    assert enriched["contextTokens"] == 255_000
+    assert enriched["costTier"] == "long_context_2x(240K-340K)"
+
+
 def main() -> int:
     test_p0_1_browser_supervise_long_poll_and_compact_circuit_breaker()
     test_p0_2_observe_jobs_and_run_shell_wait_floors()
@@ -1058,7 +1086,8 @@ def main() -> int:
     test_v2_5_red_team_audit_regressions()
     test_v2_6_live_forensic_fixes()
     test_v2_7_round2_red_team_regressions()
-    print("ALL QUOTA OPTIMIZATION TESTS PASSED (11/11)!")
+    test_dbg02_256k_server_auto_compaction_ratio()
+    print("ALL QUOTA OPTIMIZATION TESTS PASSED (12/12)!")
     return 0
 
 

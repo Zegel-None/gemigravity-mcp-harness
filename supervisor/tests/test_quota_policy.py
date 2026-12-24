@@ -218,13 +218,13 @@ def test_v05_effective_gemini_quota_pessimistic_circuit() -> None:
 def test_v05_session_rotation_policy_human_vs_managed_and_protected() -> None:
     import os
 
-    # 1. Human chat tab (agent_managed=False) at 150K tokens & 55 turns MUST NEVER rotate, only advisory=True
+    # 1. Human chat tab (agent_managed=False) at 190K tokens & 70 turns MUST NEVER rotate, only advisory=True
     res_human = check_session_rotation_policy(
         agent_managed=False,
         tab_id=888,
         app_id="https://gemini.google.com/app/human_chat",
-        current_ctx_tokens=150_000,
-        turn_count=55,
+        current_ctx_tokens=190_000,
+        turn_count=70,
     )
     assert res_human["action"] == "none" and res_human["advisory"] is True
 
@@ -235,29 +235,29 @@ def test_v05_session_rotation_policy_human_vs_managed_and_protected() -> None:
             agent_managed=True,
             tab_id=202,
             app_id=f"https://aistudio.google.com/apps/{pid}-1234",
-            current_ctx_tokens=180_000,
-            turn_count=60,
+            current_ctx_tokens=190_000,
+            turn_count=70,
         )
         assert res_prot["action"] == "none", (pid, res_prot)
 
-    # 3. Managed worker tab >= 140K tokens (SSOT preDispatch) or >= 30 turns triggers rotate_handoff
+    # 3. Managed worker tab >= 180K tokens (SSOT preDispatch) or >= 65 turns triggers rotate_handoff
     res_tok = check_session_rotation_policy(
         agent_managed=True,
         tab_id=202,
         app_id="https://gemini.google.com/app/worker_1",
-        current_ctx_tokens=140_000,
+        current_ctx_tokens=180_000,
         turn_count=12,
     )
-    assert res_tok["action"] == "rotate_handoff" and "140000" in res_tok["reason"]
+    assert res_tok["action"] == "rotate_handoff" and "180000" in res_tok["reason"]
 
     res_turn = check_session_rotation_policy(
         agent_managed=True,
         tab_id=202,
         app_id="https://gemini.google.com/app/worker_1",
         current_ctx_tokens=35_000,
-        turn_count=30,
+        turn_count=65,
     )
-    assert res_turn["action"] == "rotate_handoff" and "30" in res_turn["reason"]
+    assert res_turn["action"] == "rotate_handoff" and "65" in res_turn["reason"]
 
     # 4. Rollback kill-switch HARNESS_DISABLE_AUTO_ROTATION=1 disables rotation cleanly
     prev_env = os.environ.get("HARNESS_DISABLE_AUTO_ROTATION")
@@ -267,8 +267,8 @@ def test_v05_session_rotation_policy_human_vs_managed_and_protected() -> None:
             agent_managed=True,
             tab_id=202,
             app_id="https://gemini.google.com/app/worker_1",
-            current_ctx_tokens=140_000,
-            turn_count=40,
+            current_ctx_tokens=185_000,
+            turn_count=70,
         )
         assert res_off["action"] == "none" and res_off["advisory"] is False
     finally:

@@ -48,6 +48,7 @@ UNHEALTHY_WORKER_STATES = frozenset({"quota_exhausted", "offline_or_crashed", "e
 
 # Three-tier SSOT session rotation & mid-task / hard ceiling thresholds (config/harness-policy.json)
 PRE_DISPATCH_ROTATE_TOKENS = int(_ROT_CFG["contextTokens"]["preDispatch"])
+GEMINI_CARBON_ROTATE_TOKENS = int(_ROT_CFG["contextTokens"]["geminiCarbonRotate"])
 PRE_DISPATCH_ROTATE_DOM_NODES = int(_ROT_CFG["domNodes"]["preDispatch"])
 PRE_DISPATCH_ROTATE_TURNS = int(_ROT_CFG["turns"]["preDispatch"])
 PRE_DISPATCH_ROTATE_HEAP_MB = float(_ROT_CFG["jsHeapMb"]["preDispatch"])
@@ -789,11 +790,15 @@ def decide_session_routing(
         base_floor = 25_200 if "helium" in model_l else 27_000
         net_history_h = max(0, int(state.prompt_tokens) - base_floor)
 
-        if state.prompt_tokens >= 88_000 or state.turn_count >= 18:
+        if (
+            state.prompt_tokens >= PRE_DISPATCH_ROTATE_TOKENS
+            or state.dom_nodes >= PRE_DISPATCH_ROTATE_DOM_NODES
+            or state.turn_count >= PRE_DISPATCH_ROTATE_TURNS
+        ):
             return "ROTATE_WITH_HANDOFF" if relation != "unrelated" else "ROTATE_NEW_CHAT"
         if relation == "unrelated" and net_history_h >= 8_000:
             return "ROTATE_NEW_CHAT"
-        if not cache_likely_warm and state.prompt_tokens >= 55_000:
+        if not cache_likely_warm and state.prompt_tokens >= int(PRE_DISPATCH_ROTATE_TOKENS * 2 // 3):
             return "ROTATE_WITH_HANDOFF"
         if net_history_h < 20_000 and relation in ("same_module", "same_repo_diff_module"):
             return "REUSE_HOT"
@@ -807,9 +812,13 @@ def decide_session_routing(
     if relation == "unrelated":
         if (not state.has_mcp) or state.prompt_tokens >= 12_000:
             return "ROTATE_NEW_CHAT"
-    if state.prompt_tokens >= 80_000 or state.dom_nodes >= PRE_DISPATCH_ROTATE_DOM_NODES or state.turn_count >= 20:
+    if (
+        state.prompt_tokens >= GEMINI_CARBON_ROTATE_TOKENS
+        or state.dom_nodes >= PRE_DISPATCH_ROTATE_DOM_NODES
+        or state.turn_count >= 40
+    ):
         return "ROTATE_WITH_HANDOFF"
-    if not cache_likely_warm and state.prompt_tokens >= 40_000:
+    if not cache_likely_warm and state.prompt_tokens >= 80_000:
         return "ROTATE_WITH_HANDOFF"
     if state.prompt_tokens < 25_000 and relation == "same_module":
         return "REUSE_HOT"

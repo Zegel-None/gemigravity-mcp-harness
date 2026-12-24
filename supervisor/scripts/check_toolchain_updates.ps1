@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$AutoUpgrade,
   [switch]$Json,
   [string]$ExtensionDir = $env:MCP_EXT_DIR

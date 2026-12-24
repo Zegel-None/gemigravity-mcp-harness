@@ -1,0 +1,12 @@
+# Enforce LF line endings across all text files on Windows/macOS/Linux
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.db binary
+*.zip binary

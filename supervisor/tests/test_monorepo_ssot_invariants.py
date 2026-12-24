@@ -137,10 +137,18 @@ def test_zero_legacy_repo_paths_in_active_source():
         REPO_ROOT / "apps",
         REPO_ROOT / "skills",
         REPO_ROOT / "config",
+        REPO_ROOT / "scripts",
+        REPO_ROOT / "supervisor" / "mcp",
+        REPO_ROOT / "supervisor" / "bridge",
+        REPO_ROOT / "supervisor" / "extension",
+        REPO_ROOT / "supervisor" / "skills",
         REPO_ROOT / "supervisor" / "scripts",
     ]
     exempt_names = {"test_monorepo_ssot_invariants.py", "test-shim-v05-guards.mjs", "EXTENSION_NOFOCUS_AUDIT.md"}
     hits: list[str] = []
+    agents_md = REPO_ROOT / "AGENTS.md"
+    if agents_md.is_file() and legacy_re.search(agents_md.read_text(encoding="utf-8", errors="ignore")):
+        hits.append("AGENTS.md")
     for base in active_dirs:
         if not base.exists():
             continue

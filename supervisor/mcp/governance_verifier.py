@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -79,6 +80,20 @@ def _strip_outer_quotes(tok: str) -> str:
     return tok
 
 
+def _resolve_windows_pytest_runner(argv: list[str]) -> list[str]:
+    """Normalize bare `pytest` or pytest-less `python -m pytest` on Windows to `py -3.14 -m pytest`."""
+    if os.name != "nt" or not argv or not shutil.which("py"):
+        return argv
+    head = Path(argv[0]).name.lower()
+    if head in ("pytest", "pytest.exe") and shutil.which(argv[0]) is None:
+        return ["py", "-3.14", "-m", "pytest", *argv[1:]]
+    if head in ("python", "python.exe", "python3", "python3.exe") and len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pytest":
+        probe = subprocess.run([argv[0], "-c", "import pytest"], capture_output=True, timeout=5)
+        if probe.returncode != 0:
+            return ["py", "-3.14", "-m", "pytest", *argv[3:]]
+    return argv
+
+
 def _prepare_cmd_args(raw_cmd: list[str] | str, contract: dict[str, Any], temp_cache_dir: Path) -> list[str]:
     if isinstance(raw_cmd, list):
         argv = [gs.resolve_template(str(tok), contract) for tok in raw_cmd]
@@ -88,6 +103,8 @@ def _prepare_cmd_args(raw_cmd: list[str] | str, contract: dict[str, Any], temp_c
             argv = [_strip_outer_quotes(t) for t in shlex.split(resolved, posix=False)]
         else:
             argv = shlex.split(resolved, posix=True)
+
+    argv = _resolve_windows_pytest_runner(argv)
 
     # Inject temp cache_dir for pytest so protected repos never get .pytest_cache mutations
     is_pytest = any("pytest" in Path(tok).name.lower() or tok == "pytest" for tok in argv[:4])

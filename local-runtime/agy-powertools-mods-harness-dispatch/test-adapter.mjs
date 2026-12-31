@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildDispatcherArgs, DEFAULT_SANDBOX_REPO, MONOREPO_ROOT } from './adapter.mjs';
@@ -19,7 +19,7 @@ if (!existsSync(join(SANDBOX_REPO, '.git'))) {
 if (!existsSync(join(SANDBOX_REPO, '.harness', 'tasks.json'))) {
   writeFileSync(join(SANDBOX_REPO, '.harness', 'tasks.json'), JSON.stringify({ tasks: [] }, null, 2) + '\n', 'utf8');
 }
-const POWERTOOLS_MODS_LIB = 'C:\\Users\\Zegel\\.gemini\\config\\plugins\\agy-powertools\\lib\\companion-mods.mjs';
+const POWERTOOLS_MODS_LIB = join(homedir(), '.gemini', 'config', 'plugins', 'agy-powertools', 'lib', 'companion-mods.mjs');
 
 const MOD_ID_RE = /^agy-powertools-mods-[a-z0-9][a-z0-9-]{0,47}$/;
 const ADAPTER_ID_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;

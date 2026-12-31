@@ -437,7 +437,7 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   vm.createContext(sb);
   vm.runInContext(fnSource, sb);
 
-  const dispRes = await sb.__testHandle('dispatch', { prompt: 'Research topic X', geminiTool: 'deep_research', injectInstructions: 'never' });
+  const dispRes = await sb.__testHandle('dispatch', { prompt: 'Research topic X', geminiTool: 'deep_research', geminiMode: 'keep', injectInstructions: 'never' });
   assert.equal(dispRes.ok, true);
   assert.equal(dispRes.geminiToolSelected, true);
   assert.equal(decoyMainMenuBtn.clicked, 0, 'Must never click top-left 主菜单 hamburger button');
@@ -538,7 +538,7 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   };
   vm.createContext(sbG);
   vm.runInContext(fnSource, sbG);
-  const gRes = await sbG.__testHandle('dispatch', { prompt: 'Hard math problem', thinkingLevel: 'deep_think', injectInstructions: 'never' });
+  const gRes = await sbG.__testHandle('dispatch', { prompt: 'Hard math problem', thinkingLevel: 'deep_think', geminiMode: 'keep', injectInstructions: 'never' });
   assert.equal(gRes.ok, true);
   assert.equal(gRes.thinkingLevelChanged, true);
   assert.equal(dtOpt.clicked, 1);
@@ -995,6 +995,12 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   assert.equal(s2.liveDomModelLabel, 'Hydrogen');
   assert.equal(s2.modelDowngraded, true);
   assert.equal(s2.uiSelectedModel, 'gemini-auto-downgraded');
+  curLbl = '基础 4 Helium';
+  const s3 = await sb.__testHandle('inspect', {});
+  assert.equal(s3.ok, true);
+  assert.equal(s3.liveDomModelLabel, '基础 4 Helium');
+  assert.equal(s3.modelDowngraded, true);
+  assert.equal(s3.uiSelectedModel, 'gemini-auto-downgraded');
 }
 // Test 24 (v1.4.11): gemini.google.com/usage read-only DOM parsing returns geminiUsageQuota
 {
@@ -1106,6 +1112,16 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   editor.innerText = 'Human draft in progress';
   const richTa = new MockEl('rich-textarea', {}, '', [editor]);
   const sendBtn = new MockEl('button', { class: 'send-button', 'aria-label': 'Send message' }, '');
+  let lastSilentSentText = '';
+  sendBtn.click = () => {
+    sendBtn.clicked++;
+    if (!sendBtn.disabled && sendBtn.attrs['aria-disabled'] !== 'true') {
+      lastSilentSentText = editor.innerText || editor.textContent || '';
+      editor._text = '';
+      editor.innerText = '';
+      editor.children = [];
+    }
+  };
   const uTurn = new MockEl('user-query', {}, 'Audit architecture');
   const longBody = 'Detailed analysis paragraph. '.repeat(520) + '\nFinal summary note. '.repeat(55) + '\n[[SUPERVISOR_DONE]]';
   const aTurn = new MockEl('model-response', {}, longBody);
@@ -1190,8 +1206,9 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   assert.equal(okDisp.ok, true);
   assert.equal(okDisp.instructionsInjected, false, 'instructionsInjected must ALWAYS be false on Gemini silent bridge');
   assert.equal(okDisp.submitted, true);
-  assert.equal(editor.innerText, '[PEER_MSG mission=w2] Review artifact');
-  assert.ok(!editor.innerText.includes('<system>'));
+  assert.equal(lastSilentSentText, '[PEER_MSG mission=w2] Review artifact');
+  assert.ok(!lastSilentSentText.includes('<system>'));
+  assert.equal(editor.innerText, '');
   assert.equal(sendBtn.clicked, 1);
 
   // Extract / read_full_reply works end-to-end
@@ -1550,4 +1567,890 @@ function makeSandbox({ siteMode = 'aistudio_build', draft = '', turns = [], stop
   assert.equal(rescueLockRes.error, 'send_button_disabled_after_agent_error');
   assert.equal(rescueLockRes.submitDiagnostics?.sendButtonEnabled, false);
 }
-console.log('ALL SUPERVISOR BRIDGE VM TESTS PASSED (28/28, including Wave 2 Test C3-C5 multiline + Build self-heal & diagnostics)!');
+
+// --- Test C6: Gemini attachment ready-wait + post-submit draft verification (no Enter preventDefault false-positive) ---
+{
+  const silentPath = path.join(path.resolve(extDir), 'content', 'gemini_silent_bridge.js');
+  const silentSrc = fs.readFileSync(silentPath, 'utf8');
+  const buildGeminiAttachVm = ({ unlockAfterMs }) => {
+    let virtualElapsedMs = 0;
+    let uploadStarted = false;
+    const editor = new MockEl('div', { class: 'ql-editor', role: 'textbox', contenteditable: 'true' }, '');
+    editor.innerText = '';
+    // Simulate Quill keydown calling preventDefault() (dispatchEvent returns false) WITHOUT sending when Send button is aria-disabled!
+    editor.dispatchEvent = (ev) => {
+      if (ev && ev.type === 'keydown' && ev.key === 'Enter') {
+        if (!sendBtn.disabled && sendBtn.attrs['aria-disabled'] !== 'true') {
+          editor._text = '';
+          editor.innerText = '';
+          editor.children = [];
+        }
+        return false; // Quill prevented default newline/keydown
+      }
+      return true;
+    };
+    const richTa = new MockEl('rich-textarea', {}, '', [editor]);
+    const fileInput = new MockEl('input', { type: 'file' }, '');
+    const sendBtn = new MockEl('button', { class: 'send-button', 'aria-label': 'Send message', 'aria-disabled': 'false' }, '');
+    fileInput.dispatchEvent = (ev) => {
+      if (ev && ev.type === 'change') {
+        uploadStarted = true;
+        virtualElapsedMs = 0;
+        sendBtn.attrs['aria-disabled'] = 'true';
+      }
+      return true;
+    };
+    sendBtn.click = () => {
+      sendBtn.clicked++;
+      if (!sendBtn.disabled && sendBtn.attrs['aria-disabled'] !== 'true') {
+        editor._text = '';
+        editor.innerText = '';
+        editor.children = [];
+      }
+    };
+    const root = new MockEl('div', { id: 'gemini-root' }, '', [richTa, fileInput, sendBtn]);
+    const msgListeners = [];
+    const sb = {
+      Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
+      URL,
+      atob: (b64) => Buffer.from(b64, 'base64').toString('binary'),
+      Uint8Array,
+      File: class MockFile {
+        constructor(parts, name, opts) {
+          this.parts = parts;
+          this.name = name;
+          this.type = opts?.type || '';
+        }
+      },
+      DataTransfer: class MockDataTransfer {
+        constructor() {
+          this.files = [];
+          this.items = { add: (f) => this.files.push(f) };
+        }
+      },
+      location: { hostname: 'gemini.google.com', pathname: '/app/attach_c6', href: 'https://gemini.google.com/app/attach_c6', origin: 'https://gemini.google.com' },
+      document: {
+        title: 'Google Gemini',
+        documentElement: { dataset: {} },
+        querySelector: (s) => root.querySelector(s),
+        querySelectorAll: (s) => root.querySelectorAll(s),
+        getElementsByTagName: () => new Array(50),
+        createElement: (t) => new MockEl(t),
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      window: {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      chrome: {
+        runtime: {
+          sendMessage: () => Promise.resolve({ ok: true }),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+        },
+      },
+      Event: class MockEvent { constructor(t, o) { this.type = t; this.opts = o; } },
+      InputEvent: class MockInputEvent { constructor(t, o) { this.type = t; this.data = o?.data; } },
+      KeyboardEvent: class MockKeyboardEvent { constructor(t, o) { this.type = t; this.key = o?.key; this.cancelable = !!o?.cancelable; } },
+      CustomEvent: class MockCustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      setTimeout: (fn, ms = 0) => {
+        virtualElapsedMs += Number(ms || 0);
+        if (uploadStarted && unlockAfterMs !== null && virtualElapsedMs >= unlockAfterMs) {
+          sendBtn.attrs['aria-disabled'] = 'false';
+        }
+        fn();
+        return 1;
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+    };
+    sb.globalThis = sb;
+    vm.createContext(sb);
+    vm.runInContext(silentSrc, sb);
+    const sendCmd = (action, payload) => new Promise((resolve) => {
+      msgListeners[0]({ type: 'supervisor:cmd', action, payload }, {}, resolve);
+    });
+    return { sb, editor, sendBtn, sendCmd, getElapsedMs: () => virtualElapsedMs };
+  };
+
+  // C6a: Delayed attachment upload unlocks Send button after ~600ms -> polls until unlocked, clicks Send, clears draft, returns submitted:true
+  {
+    const { editor, sendBtn, sendCmd, getElapsedMs } = buildGeminiAttachVm({ unlockAfterMs: 600 });
+    const res = await sendCmd('dispatch', {
+      prompt: 'Audit attached architecture doc',
+      files: [{ fileName: 'arch.md', mimeType: 'text/markdown', dataBase64: Buffer.from('# Architecture\nDetails').toString('base64') }],
+      autoSubmit: true,
+    });
+    assert.equal(res.ok, true, `Delayed Gemini attachment upload should succeed once Send unlocks: ${JSON.stringify(res)}`);
+    assert.equal(res.attachedCount, 1);
+    assert.equal(res.submitted, true);
+    assert.equal(sendBtn.clicked, 1, 'Send button must be clicked after unlocking at ~600ms');
+    assert.equal((editor.innerText || editor.textContent || '').trim(), '', 'Draft must be cleared after Send');
+    assert.ok(getElapsedMs() >= 600, 'Adapter must wait until Send button unlocks (~600ms)');
+  }
+
+  // C6b: Permanently disabled Send button + Quill preventDefault() on Enter with draft intact -> fails honestly (ok:false, submitted:false)
+  {
+    const { sb, editor, sendBtn, sendCmd } = buildGeminiAttachVm({ unlockAfterMs: null });
+    const res = await sendCmd('dispatch', {
+      prompt: 'Unsent draft behind disabled upload chip',
+      files: [{ fileName: 'broken.md', mimeType: 'text/markdown', dataBase64: Buffer.from('test').toString('base64') }],
+      autoSubmit: true,
+    });
+    assert.equal(res.ok, false, `Must NOT return false-positive ok:true when draft remains unsent: ${JSON.stringify(res)}`);
+    assert.equal(res.submitted, false, 'Must report submitted:false when Send stays aria-disabled and draft remains in .ql-editor');
+    assert.equal(sendBtn.clicked, 0, 'Disabled Send button must never be clicked');
+    assert.equal(res.error, 'send_button_disabled');
+    assert.equal(res.submitDiagnostics?.sendButtonFound, true);
+    assert.equal(res.submitDiagnostics?.sendButtonEnabled, false);
+    assert.ok((editor.innerText || editor.textContent || '').includes('Unsent draft behind disabled upload chip'));
+    // Direct adapter submitForm() also returns false (never tricked by Quill keydown preventDefault alone)
+    const directSub = await sb.window.__mcpSilentAdapter.submitForm();
+    assert.equal(directSub, false);
+  }
+}
+
+// ---------- Test C7: Gemini Web mechanical DOM Chat/Task ('对话'/'任务') mode auto-switch ----------
+{
+  const silentSrc = fs.readFileSync(path.join(path.resolve(extDir), 'content', 'gemini_silent_bridge.js'), 'utf8');
+  const buildGeminiWorkModeVm = ({
+    pathname = '/app',
+    chatLabel = '对话',
+    taskLabel = '任务',
+    initialMode = 'chat',
+    includeToggle = true,
+    toggleWorks = true,
+  } = {}) => {
+    const root = new MockEl('div');
+    // Sidebar decoys that must NEVER be clicked as work-mode toggles
+    const sidenav = new MockEl('nav', { role: 'navigation' });
+    const newChatDecoy = new MockEl('button', { 'aria-label': '发起新对话' }, '发起新对话');
+    sidenav.appendChild(newChatDecoy);
+    root.appendChild(sidenav);
+
+    const composer = new MockEl('div', { class: 'input-area-container' });
+    const richTa = new MockEl('rich-textarea', { 'data-placeholder': initialMode === 'task' ? '描述任务' : '问问 Gemini' });
+    const editor = new MockEl('div', { class: 'ql-editor', contenteditable: 'true', role: 'textbox' });
+    editor.innerText = '';
+    editor.focus = () => {};
+    editor.dispatchEvent = () => true;
+    richTa.appendChild(editor);
+    composer.appendChild(richTa);
+
+    let chatBtn = null;
+    let taskBtn = null;
+    let currentMode = initialMode;
+    if (includeToggle) {
+      const toggleGroup = new MockEl('div', { class: 'work-mode-toggle-group' });
+      chatBtn = new MockEl('button', { 'aria-pressed': initialMode === 'chat' ? 'true' : 'false' }, chatLabel);
+      taskBtn = new MockEl('button', { 'aria-pressed': initialMode === 'task' ? 'true' : 'false' }, taskLabel);
+      chatBtn.click = () => {
+        chatBtn.clicked++;
+        if (toggleWorks) {
+          currentMode = 'chat';
+          chatBtn.setAttribute('aria-pressed', 'true');
+          taskBtn.setAttribute('aria-pressed', 'false');
+          richTa.setAttribute('data-placeholder', '问问 Gemini');
+        }
+      };
+      taskBtn.click = () => {
+        taskBtn.clicked++;
+        if (toggleWorks) {
+          currentMode = 'task';
+          taskBtn.setAttribute('aria-pressed', 'true');
+          chatBtn.setAttribute('aria-pressed', 'false');
+          richTa.setAttribute('data-placeholder', '描述任务');
+        }
+      };
+      toggleGroup.appendChild(chatBtn);
+      toggleGroup.appendChild(taskBtn);
+      composer.appendChild(toggleGroup);
+    }
+
+    const sendBtn = new MockEl('button', { class: 'send-button', 'aria-label': '发送', 'aria-disabled': 'false' }, '发送');
+    sendBtn.click = () => {
+      sendBtn.clicked++;
+      editor.innerText = '';
+      editor._text = '';
+    };
+    composer.appendChild(sendBtn);
+    root.appendChild(composer);
+
+    const msgListeners = [];
+    const sb = {
+      console,
+      URL,
+      Blob,
+      Buffer,
+      Uint8Array,
+      File: class MockFile { constructor(parts, name, opts = {}) { this.name = name; this.type = opts.type || ''; } },
+      location: { hostname: 'gemini.google.com', pathname, href: `https://gemini.google.com${pathname}`, origin: 'https://gemini.google.com' },
+      document: {
+        title: 'Google Gemini',
+        documentElement: { dataset: {} },
+        querySelector: (s) => root.querySelector(s),
+        querySelectorAll: (s) => root.querySelectorAll(s),
+        getElementsByTagName: () => new Array(50),
+        createElement: (t) => new MockEl(t),
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      window: {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      chrome: {
+        runtime: {
+          sendMessage: () => Promise.resolve({ ok: true }),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+        },
+      },
+      Event: class MockEvent { constructor(t, o) { this.type = t; this.opts = o; } },
+      InputEvent: class MockInputEvent { constructor(t, o) { this.type = t; this.data = o?.data; } },
+      KeyboardEvent: class MockKeyboardEvent { constructor(t, o) { this.type = t; this.key = o?.key; this.cancelable = !!o?.cancelable; } },
+      CustomEvent: class MockCustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      setTimeout: (fn) => { fn(); return 1; },
+      setInterval: () => 1,
+      clearInterval: () => {},
+    };
+    sb.globalThis = sb;
+    vm.createContext(sb);
+    vm.runInContext(silentSrc, sb);
+    const sendCmd = (action, payload) => new Promise((resolve) => {
+      msgListeners[0]({ type: 'supervisor:cmd', action, payload }, {}, resolve);
+    });
+    return { sendCmd, chatBtn, taskBtn, sendBtn, newChatDecoy, getMode: () => currentMode };
+  };
+
+  // C7a: Fresh /app in '对话' mode -> default dispatch mechanically clicks '任务' before sending
+  {
+    const { sendCmd, chatBtn, taskBtn, sendBtn, newChatDecoy } = buildGeminiWorkModeVm({ initialMode: 'chat' });
+    const preProbe = await sendCmd('inspect', { summaryOnly: true });
+    assert.equal(preProbe.geminiWorkMode, 'chat');
+    const disp = await sendCmd('dispatch', { prompt: 'Run red-team hygiene audit', autoSubmit: true });
+    assert.equal(disp.ok, true, `Default task-mode dispatch must succeed: ${JSON.stringify(disp)}`);
+    assert.equal(disp.geminiWorkMode, 'task');
+    assert.equal(disp.geminiWorkModeChanged, true);
+    assert.equal(disp.geminiWorkModeWarning, '');
+    assert.equal(taskBtn.clicked, 1);
+    assert.equal(chatBtn.clicked, 0);
+    assert.equal(newChatDecoy.clicked, 0);
+    assert.equal(sendBtn.clicked, 1);
+    const postProbe = await sendCmd('inspect', { summaryOnly: true });
+    assert.equal(postProbe.geminiWorkMode, 'task');
+  }
+
+  // C7b: Already in '任务' mode -> idempotent, zero extra toggle clicks
+  {
+    const { sendCmd, taskBtn, sendBtn } = buildGeminiWorkModeVm({ initialMode: 'task' });
+    const disp = await sendCmd('dispatch', { prompt: 'Already in task mode', autoSubmit: true });
+    assert.equal(disp.ok, true);
+    assert.equal(disp.geminiWorkMode, 'task');
+    assert.equal(disp.geminiWorkModeChanged, false);
+    assert.equal(taskBtn.clicked, 0);
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C7c: English 'Chat'/'Tasks' labels + explicit intervene(select_gemini_mode)
+  {
+    const { sendCmd, chatBtn, taskBtn } = buildGeminiWorkModeVm({ chatLabel: 'Chat', taskLabel: 'Tasks', initialMode: 'chat' });
+    const r1 = await sendCmd('intervene', { interveneAction: 'select_gemini_mode', geminiMode: 'task' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.before, 'chat');
+    assert.equal(r1.after, 'task');
+    assert.equal(r1.changed, true);
+    assert.equal(taskBtn.clicked, 1);
+    const r2 = await sendCmd('intervene', { interveneAction: 'select_gemini_mode', geminiMode: 'chat' });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.before, 'task');
+    assert.equal(r2.after, 'chat');
+    assert.equal(chatBtn.clicked, 1);
+  }
+
+  // C7d: Fail-closed when toggle pair exists but mechanical click fails to flip state
+  {
+    const { sendCmd, sendBtn } = buildGeminiWorkModeVm({ initialMode: 'chat', toggleWorks: false });
+    const disp = await sendCmd('dispatch', { prompt: 'Must not send in wrong chat mode', autoSubmit: true });
+    assert.equal(disp.ok, false);
+    assert.equal(disp.error, 'gemini_work_mode_switch_failed');
+    assert.equal(disp.inserted, false);
+    assert.equal(disp.submitted, false);
+    assert.equal(sendBtn.clicked, 0, 'Must NOT submit prompt when mechanical Task-mode switch failed');
+  }
+
+  // C7e: Existing /app/<id> conversation (toggle hidden by Gemini) -> skips gracefully with zero warning
+  {
+    const { sendCmd, sendBtn } = buildGeminiWorkModeVm({ pathname: '/app/ec4ceb749cc802e7', includeToggle: false });
+    const disp = await sendCmd('dispatch', { prompt: 'Follow-up nudge in active task thread', autoSubmit: true });
+    assert.equal(disp.ok, true);
+    assert.equal(disp.geminiWorkModeWarning, '');
+    assert.equal(sendBtn.clicked, 1);
+  }
+}
+
+// ---------- Test C8 (ISS-020): AI Studio Build 3-signal quota gate & mechanical grey-button force-click ----------
+{
+  const runBuildGreyBtnCase = async ({ netSignal = null, backendBuildQuotaExhausted = false, clickClearsDraft = true, mode = 'dispatch' }) => {
+    let curDraft = mode === 'rescue' ? 'Stuck draft waiting behind grey false-locked button' : '';
+    const sb = makeSandbox({ siteMode: 'aistudio_build', draft: curDraft });
+    if (netSignal) {
+      if (!sb.sandbox.document.documentElement) sb.sandbox.document.documentElement = { dataset: {} };
+      if (!sb.sandbox.document.documentElement.dataset) sb.sandbox.document.documentElement.dataset = {};
+      sb.sandbox.document.documentElement.dataset.mcpNetSignal = JSON.stringify(netSignal);
+    }
+    sb.adapter.captureComposerSnapshot = () => ({ draft: curDraft });
+    sb.adapter.insertText = async (txt) => { curDraft = String(txt || ''); return true; };
+    sb.adapter.submitForm = async () => false; // Simulate upstream adapter refusing to click aria-disabled button
+    const greyBtn = new MockEl('button', { class: 'send-button', 'aria-label': '发送', 'aria-disabled': 'true' }, '发送');
+    greyBtn.disabled = false; // Real AI Studio Build ISS-020 state: disabled=false, aria-disabled="true"
+    greyBtn.click = () => {
+      greyBtn.clicked++;
+      if (clickClearsDraft) curDraft = '';
+    };
+    const origQsa = sb.sandbox.document.querySelectorAll.bind(sb.sandbox.document);
+    sb.sandbox.document.querySelectorAll = (sel) => {
+      if (sel.includes('button.send-button')) return [greyBtn];
+      return origQsa(sel);
+    };
+    const res = mode === 'rescue'
+      ? await sb.handle('intervene', {
+          interveneAction: 'rescue',
+          desiredModel: 'carbon',
+          backendBuildQuotaExhausted,
+          backendBuildQuotaReason: backendBuildQuotaExhausted ? 'buildQuotaExhaustedAt=active' : '',
+        })
+      : await sb.handle('dispatch', {
+          prompt: 'Audit ATP repo cleanly',
+          desiredModel: 'carbon',
+          backendBuildQuotaExhausted,
+          backendBuildQuotaReason: backendBuildQuotaExhausted ? 'buildQuotaExhaustedAt=active' : '',
+          autoSubmit: true,
+        });
+    return { res, greyBtn, curDraft: () => curDraft };
+  };
+
+  // C8a: Pure ISS-020 false lock (grey button, NO 429, NO backend exhaustion) -> mechanically clicks grey button & succeeds
+  {
+    const { res, greyBtn } = await runBuildGreyBtnCase({ netSignal: { httpStatus: 200 }, backendBuildQuotaExhausted: false });
+    assert.equal(res.ok, true, `ISS-020 false lock must mechanically force-click grey button: ${JSON.stringify(res)}`);
+    assert.equal(res.submitted, true);
+    assert.equal(greyBtn.clicked, 1);
+    assert.equal(res.forceClick?.succeeded, true);
+    assert.equal(res.buildQuotaTripleCheck?.confirmedExhausted, false);
+    assert.equal(res.buildQuotaTripleCheck?.shouldForceClick, true);
+  }
+
+  // C8b-1: Only HTTP 429 + grey button (backend quota NOT exhausted) -> still mechanically force-clicks
+  {
+    const { res, greyBtn } = await runBuildGreyBtnCase({ netSignal: { httpStatus: 429, quotaKind: 'daily' }, backendBuildQuotaExhausted: false });
+    assert.equal(res.ok, true);
+    assert.equal(res.submitted, true);
+    assert.equal(greyBtn.clicked, 1);
+    assert.equal(res.buildQuotaTripleCheck?.http429, true);
+    assert.equal(res.buildQuotaTripleCheck?.backendQuotaExhausted, false);
+    assert.equal(res.buildQuotaTripleCheck?.confirmedExhausted, false);
+  }
+
+  // C8b-2: Only backend quota exhausted + grey button (NO HTTP 429) -> still mechanically force-clicks
+  {
+    const { res, greyBtn } = await runBuildGreyBtnCase({ netSignal: { httpStatus: 200 }, backendBuildQuotaExhausted: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.submitted, true);
+    assert.equal(greyBtn.clicked, 1);
+    assert.equal(res.buildQuotaTripleCheck?.http429, false);
+    assert.equal(res.buildQuotaTripleCheck?.backendQuotaExhausted, true);
+    assert.equal(res.buildQuotaTripleCheck?.confirmedExhausted, false);
+  }
+
+  // C8c: ALL 3 signals true (HTTP 429 + backend quota exhausted + grey button) -> confirmed exhausted, zero clicks
+  {
+    const { res, greyBtn } = await runBuildGreyBtnCase({ netSignal: { httpStatus: 429, quotaKind: 'daily' }, backendBuildQuotaExhausted: true });
+    assert.equal(res.ok, false);
+    assert.equal(res.submitted, false);
+    assert.equal(res.error, 'build_quota_exhausted_confirmed');
+    assert.equal(greyBtn.clicked, 0, 'Must NOT force-click when all 3 exhaustion signals are simultaneously true');
+    assert.equal(res.buildQuotaTripleCheck?.confirmedExhausted, true);
+    assert.equal(res.buildQuotaTripleCheck?.shouldForceClick, false);
+  }
+
+  // C8d: rescue also mechanically force-clicks stuck draft behind grey false-locked button
+  {
+    const { res, greyBtn } = await runBuildGreyBtnCase({ netSignal: { httpStatus: 200 }, backendBuildQuotaExhausted: false, mode: 'rescue' });
+    assert.equal(res.ok, true, `rescue must mechanically force-click ISS-020 grey button: ${JSON.stringify(res)}`);
+    assert.equal(res.submitted, true);
+    assert.equal(greyBtn.clicked, 1);
+    assert.equal(res.forceClick?.succeeded, true);
+  }
+
+  // C8e: When synthetic DOM btn.click() is ignored (isTrusted=false), falls back to chrome.debugger trusted_click via background.js
+  {
+    let curDraft = 'Stuck draft needing isTrusted=true debugger click';
+    const sb = makeSandbox({ siteMode: 'aistudio_build', draft: curDraft });
+    sb.adapter.captureComposerSnapshot = () => ({ draft: curDraft });
+    sb.adapter.insertText = async (txt) => { curDraft = String(txt || ''); return true; };
+    sb.adapter.submitForm = async () => false;
+    const greyBtn = new MockEl('button', { class: 'send-button', 'aria-label': '发送', 'aria-disabled': 'true' }, '发送');
+    greyBtn.disabled = false;
+    greyBtn.getBoundingClientRect = () => ({ left: 260, top: 820, width: 36, height: 36, right: 296, bottom: 856 });
+    // Synthetic click does nothing (simulates Angular rejecting isTrusted=false)
+    greyBtn.click = () => { greyBtn.clicked++; };
+    const origQsa = sb.sandbox.document.querySelectorAll.bind(sb.sandbox.document);
+    sb.sandbox.document.querySelectorAll = (sel) => {
+      if (sel.includes('button.send-button')) return [greyBtn];
+      return origQsa(sel);
+    };
+    const trustedMsgs = [];
+    sb.sandbox.chrome = {
+      runtime: {
+        sendMessage: (msg, cb) => {
+          trustedMsgs.push(msg);
+          if (msg && msg.type === 'supervisor:trusted_click') {
+            curDraft = '';
+            const resp = { ok: true, trustedClick: true, x: msg.x, y: msg.y };
+            if (typeof cb === 'function') cb(resp);
+            return Promise.resolve(resp);
+          }
+          if (typeof cb === 'function') cb({ ok: true });
+          return Promise.resolve({ ok: true });
+        },
+      },
+    };
+    const res = await sb.handle('intervene', {
+      interveneAction: 'rescue',
+      desiredModel: 'carbon',
+      backendBuildQuotaExhausted: false,
+    });
+    assert.equal(res.ok, true, `trusted_click fallback must submit when DOM click fails: ${JSON.stringify(res)}`);
+    assert.equal(res.submitted, true);
+    assert.equal(res.forceClick?.via, 'chrome_debugger_trusted_click');
+    assert.equal(trustedMsgs.length, 1);
+    assert.equal(trustedMsgs[0].type, 'supervisor:trusted_click');
+    assert.equal(trustedMsgs[0].x, 278);
+    assert.equal(trustedMsgs[0].y, 838);
+  }
+}
+
+// ---------- Test C9 (ISS-021): Gemini Task-mode icon-ligature/Shadow-DOM/dropdown detection, fail-closed unready guard & + menu MCP auto-enable ----------
+{
+  const runtimeContentSrc = fs.readFileSync(path.join(__TEST_DIR, '..', 'extension', 'runtime', 'supervisor_content.js'), 'utf8');
+  const silentAdapterSrc = fs.readFileSync(path.join(__TEST_DIR, '..', 'extension', 'runtime', 'gemini_silent_adapter.js'), 'utf8');
+  const buildLiveSilentVm = ({ setupDom, pathname = '/app' }) => {
+    const root = new MockEl('div', { id: 'gemini-root' });
+    const composer = new MockEl('div', { class: 'input-area-container' });
+    const richTa = new MockEl('rich-textarea', { 'data-placeholder': '问问 Gemini' });
+    const editor = new MockEl('div', { class: 'ql-editor', contenteditable: 'true', role: 'textbox' });
+    editor.innerText = '';
+    editor.focus = () => {};
+    editor.dispatchEvent = () => true;
+    richTa.appendChild(editor);
+    composer.appendChild(richTa);
+    const sendBtn = new MockEl('button', { class: 'send-button', 'aria-label': '发送', 'aria-disabled': 'false' }, '发送');
+    sendBtn.click = () => { sendBtn.clicked++; editor.innerText = ''; editor._text = ''; };
+    composer.appendChild(sendBtn);
+    root.appendChild(composer);
+    const extras = setupDom ? setupDom({ root, composer, richTa, editor, sendBtn }) : {};
+
+    const msgListeners = [];
+    const sb = {
+      console,
+      URL,
+      Blob,
+      Buffer,
+      Uint8Array,
+      File: class MockFile { constructor(parts, name, opts = {}) { this.name = name; this.type = opts.type || ''; } },
+      location: { hostname: 'gemini.google.com', pathname, href: `https://gemini.google.com${pathname}`, origin: 'https://gemini.google.com' },
+      document: {
+        title: 'Google Gemini',
+        body: root,
+        documentElement: { dataset: {} },
+        querySelector: (s) => root.querySelector(s),
+        querySelectorAll: (s) => root.querySelectorAll(s),
+        getElementsByTagName: () => new Array(50),
+        createElement: (t) => new MockEl(t),
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      window: {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+      },
+      chrome: {
+        runtime: {
+          sendMessage: () => Promise.resolve({ ok: true }),
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+        },
+      },
+      Event: class MockEvent { constructor(t, o) { this.type = t; this.opts = o; } },
+      InputEvent: class MockInputEvent { constructor(t, o) { this.type = t; this.data = o?.data; } },
+      KeyboardEvent: class MockKeyboardEvent { constructor(t, o) { this.type = t; this.key = o?.key; this.cancelable = !!o?.cancelable; } },
+      CustomEvent: class MockCustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      setTimeout: (fn) => { fn(); return 1; },
+      setInterval: () => 1,
+      clearInterval: () => {},
+    };
+    sb.globalThis = sb;
+    vm.createContext(sb);
+    vm.runInContext(`${silentAdapterSrc}\n${runtimeContentSrc}\nchrome.runtime.onMessage.addListener((m,s,sr)=>{if(!m||m.type!=="supervisor:cmd")return!1;__mcpSupervisorHandleCmd(m.action,m.payload).then(sr);return!0;});`, sb);
+    const sendCmd = (action, payload) => new Promise((resolve) => {
+      msgListeners[0]({ type: 'supervisor:cmd', action, payload }, {}, resolve);
+    });
+    return { sendCmd, root, composer, richTa, sendBtn, ...extras };
+  };
+
+  // C9a: <mat-icon> ligature + aria-label short-circuit fix + Spark Beta label inside Shadow DOM
+  {
+    const { sendCmd, taskToggle, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ composer, richTa }) => {
+        const shadowHost = new MockEl('div', { class: 'mode-shadow-host' });
+        const shadowRoot = new MockEl('div', { class: 'shadow-root' });
+        shadowHost.shadowRoot = shadowRoot;
+        const chatToggle = new MockEl('mat-button-toggle', { 'aria-label': '对话', 'aria-pressed': 'true' }, '', [
+          new MockEl('mat-icon', {}, 'chat_bubble'),
+        ]);
+        const taskToggle = new MockEl('mat-button-toggle', { 'aria-pressed': 'false' }, 'Spark', [
+          new MockEl('mat-icon', {}, 'auto_awesome'),
+          new MockEl('span', { class: 'beta-badge' }, 'Beta'),
+        ]);
+        taskToggle.click = () => {
+          taskToggle.clicked++;
+          chatToggle.setAttribute('aria-pressed', 'false');
+          taskToggle.setAttribute('aria-pressed', 'true');
+          richTa.setAttribute('data-placeholder', '描述任务');
+        };
+        shadowRoot.appendChild(chatToggle);
+        shadowRoot.appendChild(taskToggle);
+        composer.appendChild(shadowHost);
+        return { chatToggle, taskToggle };
+      },
+    });
+    const disp = await sendCmd('dispatch', { prompt: 'Audit via Spark Beta shadow toggle', autoSubmit: true });
+    assert.equal(disp.ok, true, `Shadow DOM + mat-icon Spark Beta toggle must switch cleanly: ${JSON.stringify(disp)}`);
+    assert.equal(disp.geminiWorkMode, 'task');
+    assert.equal(disp.geminiWorkModeChanged, true);
+    assert.equal(taskToggle.clicked, 1);
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C9b: Single dropdown work-mode switcher flips Chat -> Task
+  {
+    const { sendCmd, ddBtn, optTask, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ root, composer, richTa }) => {
+        const ddBtn = new MockEl('button', { class: 'work-mode-switch', 'aria-haspopup': 'menu', 'aria-label': '工作模式：当前为对话' }, '对话');
+        const menu = new MockEl('div', { class: 'gem-menu', role: 'menu' });
+        const optChat = new MockEl('button', { role: 'menuitemradio' }, '对话');
+        const optTask = new MockEl('button', { role: 'menuitemradio' }, 'Agent');
+        menu.appendChild(optChat);
+        menu.appendChild(optTask);
+        ddBtn.click = () => { ddBtn.clicked++; root.appendChild(menu); };
+        optTask.click = () => {
+          optTask.clicked++;
+          ddBtn._text = 'Agent';
+          ddBtn.setAttribute('aria-label', '工作模式：当前为Agent');
+          richTa.setAttribute('data-placeholder', '描述任务');
+          menu.remove();
+        };
+        composer.appendChild(ddBtn);
+        return { ddBtn, optTask };
+      },
+    });
+    const disp = await sendCmd('dispatch', { prompt: 'Switch via single dropdown', autoSubmit: true });
+    assert.equal(disp.ok, true, `Dropdown mode switcher must flip to task: ${JSON.stringify(disp)}`);
+    assert.equal(disp.geminiWorkMode, 'task');
+    assert.equal(ddBtn.clicked, 1);
+    assert.equal(optTask.clicked, 1);
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C9c: Fail-closed (gemini_task_mode_and_mcp_unready) on 0-turn fresh /app when Task toggle is absent AND native :3008 MCP is unmounted
+  {
+    const { sendCmd, sendBtn } = buildLiveSilentVm({ pathname: '/app' });
+    const disp = await sendCmd('dispatch', { prompt: 'Must refuse tool-less chat submission', autoSubmit: true });
+    assert.equal(disp.ok, false);
+    assert.equal(disp.error, 'gemini_task_mode_and_mcp_unready');
+    assert.equal(disp.inserted, false);
+    assert.equal(disp.submitted, false);
+    assert.equal(sendBtn.clicked, 0);
+    // Explicit geminiMode: 'chat' is still allowed when caller intentionally wants Chat mode
+    const chatDisp = await sendCmd('dispatch', { prompt: 'Intentional chat query', geminiMode: 'chat', autoSubmit: true });
+    assert.equal(chatDisp.ok, true);
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C9d: + menu MCP connector auto-enable mounts omniroute/gemigravity connector (when geminiMode='chat' or Task toggle is present)
+  {
+    const { sendCmd, plusBtn, mcpMenuItem, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ root, composer }) => {
+        const plusBtn = new MockEl('button', { 'aria-label': '上传和工具' }, '', [new MockEl('mat-icon', {}, 'add')]);
+        const menu = new MockEl('div', { class: 'gem-menu', role: 'menu' });
+        const mcpMenuItem = new MockEl('button', { role: 'menuitemcheckbox', 'aria-checked': 'false' }, 'gemigravity-omniroute-mcp');
+        menu.appendChild(mcpMenuItem);
+        plusBtn.click = () => { plusBtn.clicked++; root.appendChild(menu); };
+        mcpMenuItem.click = () => {
+          mcpMenuItem.clicked++;
+          mcpMenuItem.setAttribute('aria-checked', 'true');
+          composer.appendChild(new MockEl('button', { class: 'mcp-chip', 'aria-label': 'omniroute-0de92e02' }, 'omniroute'));
+          menu.remove();
+        };
+        composer.appendChild(plusBtn);
+        return { plusBtn, mcpMenuItem };
+      },
+    });
+    // Task mode must STILL refuse to silently submit into Chat mode when the Task toggle is absent, even after MCP auto-mounts
+    const taskBlocked = await sendCmd('dispatch', { prompt: 'Must not silently fall back to Chat mode', geminiMode: 'task', autoSubmit: true });
+    assert.equal(taskBlocked.ok, false, 'Task mode must fail closed when Task toggle is missing even if MCP mounts');
+    assert.equal(taskBlocked.error, 'gemini_work_mode_toggle_not_found');
+    assert.equal(taskBlocked.nativeStreamableMcpMounted, true);
+    assert.equal(plusBtn.clicked, 1);
+    assert.equal(mcpMenuItem.clicked, 1);
+    assert.equal(sendBtn.clicked, 0);
+    // Explicit chat mode proceeds once MCP is mounted
+    const disp = await sendCmd('dispatch', { prompt: 'Run via auto-enabled + menu MCP connector', geminiMode: 'chat', autoSubmit: true });
+    assert.equal(disp.ok, true, `Expected explicit chat dispatch with auto-enabled MCP to succeed: ${JSON.stringify(disp)}`);
+    assert.equal(disp.nativeStreamableMcpMounted, true);
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C9e: + menu ignores sidebar New-chat '+' decoy, blocks destructive/manage menu items, dismisses stray open menus, and dropdown handles subtitle spans
+  {
+    let escapeCount = 0;
+    const { sendCmd, newChatDecoy, plusBtn, manageItem, disconnectItem, backdrop, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ root, composer }) => {
+        const sidenav = new MockEl('nav', { role: 'navigation' });
+        const newChatDecoy = new MockEl('button', { 'aria-label': '发起新对话' }, '', [new MockEl('mat-icon', {}, 'add')]);
+        sidenav.appendChild(newChatDecoy);
+        root.appendChild(sidenav);
+        const plusBtn = new MockEl('button', { 'aria-label': '上传和工具' }, '', [new MockEl('mat-icon', {}, 'add')]);
+        const menu = new MockEl('div', { class: 'gem-menu', role: 'menu' });
+        const manageItem = new MockEl('button', { role: 'menuitem' }, '管理已连接的应用');
+        const disconnectItem = new MockEl('button', { role: 'menuitem' }, 'Disconnect gemigravity-omniroute');
+        const backdrop = new MockEl('div', { class: 'cdk-overlay-backdrop' });
+        backdrop.click = () => { backdrop.clicked++; menu.remove(); backdrop.remove(); };
+        menu.dispatchEvent = (ev) => { if (ev && ev.key === 'Escape') escapeCount++; return true; };
+        menu.appendChild(manageItem);
+        menu.appendChild(disconnectItem);
+        plusBtn.click = () => { plusBtn.clicked++; root.appendChild(backdrop); root.appendChild(menu); };
+        composer.appendChild(plusBtn);
+        return { newChatDecoy, plusBtn, manageItem, disconnectItem, backdrop, menu };
+      },
+    });
+    const disp = await sendCmd('dispatch', { prompt: 'Never click destructive or manage items', autoSubmit: true });
+    assert.equal(disp.ok, false);
+    assert.equal(disp.error, 'gemini_task_mode_and_mcp_unready');
+    assert.equal(newChatDecoy.clicked, 0, 'Must never click sidebar New-chat + decoy');
+    assert.equal(plusBtn.clicked, 1);
+    assert.equal(manageItem.clicked, 0, 'Must never click Manage connected apps');
+    assert.equal(disconnectItem.clicked, 0, 'Must never click Disconnect MCP item');
+    assert.ok(escapeCount >= 1 && backdrop.clicked >= 1, 'Must dismiss open + menu via Escape/backdrop when no safe MCP item is present');
+    assert.equal(sendBtn.clicked, 0);
+  }
+
+  // C9f: Detached unchecked + menu MCP item stays fail-closed, and select_gemini_mode respects existing turns on /app
+  {
+    const { sendCmd, root, mcpMenuItem, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ root, composer }) => {
+        const plusBtn = new MockEl('button', { 'aria-label': '上传和工具' }, '', [new MockEl('mat-icon', {}, 'add')]);
+        const menu = new MockEl('div', { class: 'gem-menu', role: 'menu' });
+        const mcpMenuItem = new MockEl('button', { role: 'menuitemcheckbox', 'aria-checked': 'false' }, 'gemigravity-omniroute-mcp');
+        menu.appendChild(mcpMenuItem);
+        plusBtn.click = () => { plusBtn.clicked++; root.appendChild(menu); };
+        // Menu closes on click without flipping aria-checked='true' or mounting any connector chip
+        mcpMenuItem.click = () => { mcpMenuItem.clicked++; menu.remove(); };
+        composer.appendChild(plusBtn);
+        return { mcpMenuItem };
+      },
+    });
+    const disp = await sendCmd('dispatch', { prompt: 'Must stay fail-closed on failed connector click', autoSubmit: true });
+    assert.equal(mcpMenuItem.clicked, 1);
+    assert.equal(disp.ok, false);
+    assert.equal(disp.error, 'gemini_task_mode_and_mcp_unready');
+    assert.equal(disp.nativeStreamableMcpMounted, false);
+    assert.equal(sendBtn.clicked, 0);
+
+    // Simulate an already-started conversation still at pathname '/app'
+    root.appendChild(new MockEl('user-query', {}, 'Existing prompt'));
+    root.appendChild(new MockEl('model-response', {}, 'Existing reply'));
+    const ivRes = await sendCmd('intervene', { interveneAction: 'select_gemini_mode', geminiMode: 'task' });
+    assert.equal(ivRes.ok, true);
+    assert.equal(ivRes.skipped, true);
+    assert.equal(ivRes.reason, 'conversation_already_started');
+  }
+
+  // C9g: Shadow-DOM decoys inside <bard-sidenav> (>4500 nodes) never starve or spoof composer discovery, and shadow-hosted '+' button inside composer matches closestDeep
+  {
+    const { sendCmd, decoyChip, decoyTaskBtn, plusBtn, mcpMenuItem, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ root, composer }) => {
+        // Prepend a huge <bard-sidenav> (>4500 nodes + shadow-hosted decoys) BEFORE composer
+        const bigNav = new MockEl('bard-sidenav', {});
+        for (let i = 0; i < 4600; i++) {
+          bigNav.appendChild(new MockEl('span', {}, `hist-${i}`));
+        }
+        const navShadowHost = new MockEl('div', { class: 'nav-shadow-host' });
+        const navShadowRoot = new MockEl('div', { class: 'nav-shadow-root' });
+        navShadowHost.shadowRoot = navShadowRoot;
+        const decoyChip = new MockEl('button', { class: 'mcp-chip', 'aria-label': 'streamable-3008' }, 'streamable-3008');
+        const decoyChatBtn = new MockEl('button', { 'aria-pressed': 'true' }, 'Chat');
+        const decoyTaskBtn = new MockEl('button', { 'aria-pressed': 'false' }, 'Task');
+        navShadowRoot.appendChild(decoyChip);
+        navShadowRoot.appendChild(decoyChatBtn);
+        navShadowRoot.appendChild(decoyTaskBtn);
+        bigNav.appendChild(navShadowHost);
+        // Insert bigNav BEFORE composer in document.body.children
+        root.children.unshift(bigNav);
+        bigNav.parent = root;
+
+        // Put real '+' button inside a ShadowRoot under composer (.input-area-container)
+        const compToolbarHost = new MockEl('div', { class: 'composer-toolbar-host' });
+        const compToolbarShadow = new MockEl('div', { class: 'composer-toolbar-shadow' });
+        compToolbarHost.shadowRoot = compToolbarShadow;
+        const plusBtn = new MockEl('button', { 'aria-label': 'Upload and tools' }, '', [new MockEl('mat-icon', {}, 'add')]);
+        const menu = new MockEl('div', { class: 'gem-menu', role: 'menu' });
+        const menuItemHost = new MockEl('div', { class: 'gem-menu-shadow-host' });
+        const menuItemShadow = new MockEl('div', { class: 'gem-menu-shadow-root' });
+        menuItemHost.shadowRoot = menuItemShadow;
+        const mcpMenuItem = new MockEl('button', { role: 'menuitemcheckbox', 'aria-checked': 'false' }, 'gemigravity-omniroute-mcp');
+        menuItemShadow.appendChild(mcpMenuItem);
+        menu.appendChild(menuItemHost);
+        plusBtn.click = () => { plusBtn.clicked++; root.appendChild(menu); };
+        mcpMenuItem.click = () => {
+          mcpMenuItem.clicked++;
+          mcpMenuItem.setAttribute('aria-checked', 'true');
+          compToolbarShadow.appendChild(new MockEl('button', { class: 'mcp-chip', 'aria-label': 'omniroute-0de92e02' }, 'omniroute'));
+          menu.remove();
+        };
+        compToolbarShadow.appendChild(plusBtn);
+        composer.appendChild(compToolbarHost);
+        return { decoyChip, decoyTaskBtn, plusBtn, mcpMenuItem };
+      },
+    });
+    const pre = await sendCmd('inspect', { summaryOnly: true });
+    assert.equal(pre.nativeStreamableMcpMounted, false, 'Shadow decoy inside <bard-sidenav> must not spoof nativeStreamableMcpMounted');
+    assert.equal(pre.geminiWorkMode, 'chat');
+    assert.equal(decoyChip.clicked, 0);
+    assert.equal(decoyTaskBtn.clicked, 0);
+
+    const disp = await sendCmd('dispatch', { prompt: 'Shadow-DOM composer + >4500 nav nodes test', geminiMode: 'chat', autoSubmit: true });
+    assert.equal(disp.ok, true, `Shadow-hosted + button after 4600 nav nodes must succeed: ${JSON.stringify(disp)}`);
+    assert.equal(decoyTaskBtn.clicked, 0, 'Must never click shadow-hosted Task decoy inside <bard-sidenav>');
+    assert.equal(plusBtn.clicked, 1);
+    assert.equal(mcpMenuItem.clicked, 1);
+    assert.equal(disp.nativeStreamableMcpMounted, true);
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C9h: Live Google Gemini DOM shape — <side-navigation-v2> wraps <bard-sidenav-content><chat-window><chat-spark-toggle><gem-segmented-button>, plus #harness-mcp-v6-badge on document.body must NOT spoof nativeStreamableMcpMounted
+  {
+    const { sendCmd, chatSeg, taskSeg, taskBtn, sendBtn } = buildLiveSilentVm({
+      setupDom: ({ root, composer }) => {
+        // Wrap composer inside real live <side-navigation-v2> -> <bard-sidenav-container> -> <bard-sidenav-content> -> <chat-window>
+        composer.remove();
+        const sideNavV2 = new MockEl('side-navigation-v2', { class: 'content enable-mweb-nav-improvements' });
+        const sideNavContent = new MockEl('side-navigation-content', { class: 'ia-redesign' });
+        const sideDecoy = new MockEl('button', { 'aria-label': '对话' }, '对话');
+        sideNavContent.appendChild(sideDecoy);
+        const sidenavContainer = new MockEl('bard-sidenav-container', {});
+        const sidenavMain = new MockEl('bard-sidenav-content', {});
+        const chatWindow = new MockEl('chat-window', {});
+        const sparkToggle = new MockEl('chat-spark-toggle', {});
+        const segRow = new MockEl('gem-segmented-button-row', { role: 'group' });
+        const chatSeg = new MockEl('gem-segmented-button', { class: 'gem-segmented-button gem-segmented-button-selected' });
+        const taskSeg = new MockEl('gem-segmented-button', { class: 'gem-segmented-button' });
+        const chatBtn = new MockEl('button', { class: 'mat-ripple gem-segmented-button-action' }, '对话');
+        const taskBtn = new MockEl('button', { class: 'mat-ripple gem-segmented-button-action' }, '任务');
+        taskBtn.click = () => {
+          taskBtn.clicked++;
+          chatSeg.className = 'gem-segmented-button';
+          chatSeg.setAttribute('class', 'gem-segmented-button');
+          taskSeg.className = 'gem-segmented-button gem-segmented-button-selected';
+          taskSeg.setAttribute('class', 'gem-segmented-button gem-segmented-button-selected');
+        };
+        chatSeg.appendChild(chatBtn);
+        taskSeg.appendChild(taskBtn);
+        segRow.appendChild(chatSeg);
+        segRow.appendChild(taskSeg);
+        sparkToggle.appendChild(segRow);
+        composer.appendChild(sparkToggle);
+        chatWindow.appendChild(composer);
+        sidenavMain.appendChild(chatWindow);
+        sidenavContainer.appendChild(sidenavMain);
+        sideNavV2.appendChild(sideNavContent);
+        sideNavV2.appendChild(sidenavContainer);
+        root.appendChild(sideNavV2);
+
+        // Add real Tampermonkey Auto-Allow badge on document.body (must NEVER spoof nativeStreamableMcpMounted)
+        const tmBadge = new MockEl('button', {
+          id: 'harness-mcp-v6-badge',
+          'aria-label': 'Toggle Gemini Harness MCP Auto-Allow v6.4.3',
+        }, 'MCP Allow v6.4.3: AllSafe (0)');
+        root.appendChild(tmBadge);
+        return { chatSeg, taskSeg, taskBtn };
+      },
+    });
+    const pre = await sendCmd('inspect', { summaryOnly: true });
+    assert.equal(pre.nativeStreamableMcpMounted, false, '#harness-mcp-v6-badge must NEVER spoof nativeStreamableMcpMounted');
+    assert.equal(pre.geminiWorkMode, 'chat', 'Must detect gem-segmented-button-selected on 对话 inside <side-navigation-v2>');
+
+    const disp = await sendCmd('dispatch', { prompt: 'Switch real chat-spark-toggle to 任务 mode', geminiMode: 'task', autoSubmit: true });
+    assert.equal(disp.ok, true, `Must find and flip <chat-spark-toggle> inside <side-navigation-v2>: ${JSON.stringify(disp)}`);
+    assert.equal(disp.geminiWorkMode, 'task');
+    assert.equal(disp.geminiWorkModeChanged, true);
+    assert.equal(taskBtn.clicked, 1);
+    assert.ok(String(taskSeg.className).includes('gem-segmented-button-selected'));
+    assert.ok(!String(chatSeg.className).includes('gem-segmented-button-selected'));
+    assert.equal(sendBtn.clicked, 1);
+  }
+
+  // C9i: Shadow-DOM model picker button with <mat-icon>auto_awesome</mat-icon> ligature must strip icon ligature cleanly & never false-trigger 'auto' downgrade
+  {
+    const { sendCmd } = buildLiveSilentVm({
+      pathname: '/app',
+      setupDom: ({ root }) => {
+        const host = new MockEl('bard-mode-switcher');
+        const sr = new MockEl('div', { class: 'shadow-root' });
+        host.shadowRoot = sr;
+        const mBtn = new MockEl('button', { 'aria-label': '打开模式选择器' }, '');
+        mBtn.appendChild(new MockEl('mat-icon', {}, 'auto_awesome'));
+        mBtn.appendChild(new MockEl('span', {}, '4 Carbon'));
+        sr.appendChild(mBtn);
+        root.appendChild(host);
+      },
+    });
+    const insp = await sendCmd('inspect', { summaryOnly: true });
+    assert.equal(insp.liveDomModelLabel, '4 Carbon');
+    assert.equal(insp.modelDowngraded, false);
+  }
+
+  // C9j: select_model strips <mat-icon>flash_on</mat-icon> ligatures (never false-matching Hydrogen) and fails fast with model_option_disabled when Carbon is quota-disabled
+  {
+    const { sendCmd } = buildLiveSilentVm({
+      pathname: '/app',
+      setupDom: ({ root }) => {
+        const mBtn = new MockEl('button', { 'aria-label': '打开模式选择器' }, '');
+        mBtn.appendChild(new MockEl('mat-icon', {}, 'flash_on'));
+        mBtn.appendChild(new MockEl('span', {}, '基础 4 Helium'));
+        root.appendChild(mBtn);
+
+        const menu = new MockEl('div', { id: 'ng-menu-model-picker', role: 'menu' });
+        const carbonOpt = new MockEl(
+          'button',
+          { role: 'menuitemradio', 'aria-disabled': 'true' },
+          '4 Carbon 代码和复杂工作'
+        );
+        const hydOpt = new MockEl('button', { role: 'menuitemradio', 'aria-disabled': 'true' }, '4 Hydrogen 日常帮助');
+        menu.appendChild(carbonOpt);
+        menu.appendChild(hydOpt);
+        root.appendChild(menu);
+      },
+    });
+    const selCarbon = await sendCmd('intervene', { interveneAction: 'select_model', model: 'carbon' });
+    assert.equal(selCarbon.ok, false);
+    assert.equal(selCarbon.error, 'model_option_disabled');
+
+    const selHyd = await sendCmd('intervene', { interveneAction: 'select_model', model: 'hydrogen' });
+    assert.equal(selHyd.ok, false, 'flash_on icon ligature must not spoof Hydrogen selection');
+    assert.equal(selHyd.error, 'model_option_disabled');
+  }
+}
+console.log('ALL SUPERVISOR BRIDGE VM TESTS PASSED (47/47, including ISS-021/ISS-022/ISS-024 model-picker ligature & disabled-option guards)!');

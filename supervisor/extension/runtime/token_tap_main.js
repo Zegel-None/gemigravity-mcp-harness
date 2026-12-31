@@ -694,52 +694,171 @@
     }
   } catch {}
 
-  window.addEventListener('mcp-main-sync-composer', () => {
-    try {
-      const selList = [
-        'ms-code-assistant-chat .input-container textarea',
-        'ms-code-assistant-chat textarea',
-        'ms-code-assistant-chat [role="textbox"][contenteditable]',
-        'ms-applet-generator-form ms-autocomplete-textarea [role="textbox"][contenteditable]',
-        'ms-applet-generator-form [role="textbox"][contenteditable]',
-        'ms-autocomplete-textarea [role="textbox"][contenteditable]',
-      ];
-      let el = null;
-      for (const s of selList) {
-        const hit = document.querySelector(s);
-        if (hit && !hit.closest('.monaco-editor')) { el = hit; break; }
+  const _findBuildComposerEl = () => {
+    const selList = [
+      'ms-code-assistant-chat .input-container textarea',
+      'ms-code-assistant-chat textarea',
+      'ms-autosize-textarea textarea',
+      'ms-prompt-input-wrapper textarea',
+      'ms-code-assistant-chat [role="textbox"][contenteditable]',
+      'ms-applet-generator-form ms-autocomplete-textarea [role="textbox"][contenteditable]',
+      'ms-applet-generator-form [role="textbox"][contenteditable]',
+      'ms-autocomplete-textarea [role="textbox"][contenteditable]',
+      'textarea',
+    ];
+    for (const s of selList) {
+      const hits = document.querySelectorAll(s);
+      for (const hit of hits) {
+        if (!hit || hit.closest('.monaco-editor')) continue;
+        if (hit.closest('#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar')) continue;
+        const r = hit.getBoundingClientRect ? hit.getBoundingClientRect() : null;
+        if (r && (r.width === 0 || r.height === 0)) continue;
+        return hit;
       }
-      if (!el) return;
-      const readTxt = () => (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)
-        ? String(el.value || '')
-        : String(el.innerText || el.textContent || '');
+    }
+    return null;
+  };
+  const _findBuildSendBtn = () => {
+    const STOP_RE = /\b(stop|cancel)\b|停止|取消生成/i;
+    const cands = document.querySelectorAll(
+      'ms-code-assistant-chat button.send-button, ms-applet-generator-form button.send-button, ms-run-button button, button.send-button, button[data-test-id="send-button"], button[data-testid="send-button"], button[aria-label*="发送"], button[aria-label*="Send" i]'
+    );
+    for (const b of cands) {
+      if (!b || b.closest('#mcp-button-wrapper, #mcp-popover-container, .mcp-sidebar')) continue;
+      const r = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+      if (r && (r.width === 0 || r.height === 0)) continue;
+      const lbl = String((b.getAttribute && b.getAttribute('aria-label')) || '') + ' ' + String(b.textContent || '');
+      if (STOP_RE.test(lbl) || (b.classList && (b.classList.contains('stop-button') || b.classList.contains('stop-generating')))) continue;
+      return b;
+    }
+    return null;
+  };
+  const _syncComposerMainWorld = (forceNudge) => {
+    const diag = { found: false, tag: '', ce: false, len: 0, execCmdOk: false, ariaBefore: '', ariaAfter: '' };
+    try {
+      const el = _findBuildComposerEl();
+      if (!el) return diag;
+      const isTa = el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement;
+      const isCe = !isTa && (Boolean(el.isContentEditable) || String(el.getAttribute('contenteditable') || '').toLowerCase() === 'true' || el.getAttribute('role') === 'textbox');
+      const readTxt = () => isTa ? String(el.value || '') : String(el.innerText || el.textContent || '');
       const txt = readTxt();
-      if (!txt.trim()) return;
-      const sendBtn = () => document.querySelector('ms-code-assistant-chat button.send-button, ms-applet-generator-form button.send-button, button.send-button');
+      diag.found = true;
+      diag.tag = String(el.tagName || '').toLowerCase();
+      diag.ce = isCe;
+      diag.len = txt.trim().length;
+      const btn0 = _findBuildSendBtn();
+      diag.ariaBefore = btn0 ? String(btn0.getAttribute('aria-disabled') || '') : 'no_btn';
+      if (!txt.trim()) return diag;
       const isBtnEnabled = () => {
-        const b = sendBtn();
+        const b = _findBuildSendBtn();
         return !!(b && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
       };
-      if (isBtnEnabled()) return;
+      if (!forceNudge && isBtnEnabled()) {
+        diag.ariaAfter = diag.ariaBefore;
+        return diag;
+      }
       try { el.focus(); } catch {}
+      if (isTa) {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const valDesc = Object.getOwnPropertyDescriptor(proto, 'value');
+        const setVal = valDesc && typeof valDesc.set === 'function' ? (v) => valDesc.set.call(el, v) : (v) => { el.value = v; };
+        try {
+          setVal(txt + ' ');
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: ' ' }));
+          setVal(txt);
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward', data: null }));
+        } catch {}
+      } else if (isCe) {
+        // Contenteditable / ProseMirror / ms-autocomplete-textarea: use real execCommand text mutation at end
+        try {
+          const sel = window.getSelection && window.getSelection();
+          if (sel && document.createRange) {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          if (typeof document.execCommand === 'function') {
+            const ok1 = document.execCommand('insertText', false, ' ');
+            const ok2 = document.execCommand('delete', false);
+            diag.execCmdOk = Boolean(ok1 || ok2);
+          }
+        } catch {}
+      }
       try { el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: ' ' })); } catch {}
       try { el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: ' ' })); } catch {}
       try { el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); } catch {}
       try { el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, composed: true, data: '' })); } catch {}
+      try { el.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, composed: true })); } catch {}
       try { el.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true, composed: true })); } catch {}
       try { el.dispatchEvent(new Event('change', { bubbles: true, composed: true })); } catch {}
-      const a2 = el.closest('ms-autocomplete-textarea');
-      if (!isBtnEnabled() && a2) {
-        const vcSet = _mcpValueChangeListeners.get(a2);
-        if (vcSet && vcSet.size > 0) {
-          for (const l of vcSet) {
-            try {
-              if (typeof l === 'function') l(txt);
-              else if (l && typeof l.handleEvent === 'function') l.handleEvent(txt);
-            } catch {}
+      // Walk ancestors for any Angular valueChange listeners (ms-autocomplete-textarea, ms-prompt-input-wrapper, etc.)
+      if (!isBtnEnabled()) {
+        let cur = el;
+        for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+          const vcSet = _mcpValueChangeListeners.get(cur);
+          if (vcSet && vcSet.size > 0) {
+            for (const l of vcSet) {
+              try {
+                if (typeof l === 'function') l(txt);
+                else if (l && typeof l.handleEvent === 'function') l.handleEvent(txt);
+              } catch {}
+            }
           }
         }
       }
+      if (!isBtnEnabled()) {
+        try { el.blur(); } catch {}
+        try { el.dispatchEvent(new FocusEvent('blur', { bubbles: false, composed: true })); } catch {}
+        try { el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true })); } catch {}
+      }
+      const btn1 = _findBuildSendBtn();
+      diag.ariaAfter = btn1 ? String(btn1.getAttribute('aria-disabled') || '') : 'no_btn';
+    } catch {}
+    return diag;
+  };
+  window.addEventListener('mcp-main-sync-composer', () => _syncComposerMainWorld(false));
+  window.addEventListener('mcp-main-force-click-send', () => {
+    try {
+      const syncDiag = _syncComposerMainWorld(true);
+      const btn = _findBuildSendBtn();
+      const fcDiag = { ...syncDiag, btnFound: Boolean(btn), btnTag: btn ? btn.tagName : '', btnClasses: btn ? String(btn.className || '').slice(0, 120) : '', btnDisabled: btn ? Boolean(btn.disabled) : null, btnAria: btn ? String(btn.getAttribute('aria-disabled') || '') : '', clicked: false, enterSent: false };
+      if (btn) {
+        const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+        const cx = r ? Math.round(r.left + r.width / 2) : 0;
+        const cy = r ? Math.round(r.top + r.height / 2) : 0;
+        const evBase = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+        const clickTargets = [btn];
+        try {
+          const inner = btn.querySelector('.mat-mdc-button-touch-target, mat-icon, .material-symbols-outlined, span');
+          if (inner) clickTargets.unshift(inner);
+        } catch {}
+        try { btn.focus(); } catch {}
+        for (const t of clickTargets) {
+          try { t.dispatchEvent(new PointerEvent('pointerdown', { ...evBase, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch {}
+          try { t.dispatchEvent(new MouseEvent('mousedown', { ...evBase, buttons: 1 })); } catch {}
+          try { t.dispatchEvent(new PointerEvent('pointerup', { ...evBase, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch {}
+          try { t.dispatchEvent(new MouseEvent('mouseup', { ...evBase, buttons: 0 })); } catch {}
+        }
+        try { btn.click(); fcDiag.clicked = true; } catch {}
+        // Also try Enter & Ctrl+Enter on composer as mechanical fallback
+        const el = _findBuildComposerEl();
+        if (el) {
+          const isTa = el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement;
+          const curTxt = isTa ? String(el.value || '') : String(el.innerText || el.textContent || '');
+          if (curTxt.trim().length > 0) {
+            try { el.focus(); } catch {}
+            try { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, ctrlKey: true, bubbles: true, cancelable: true, composed: true })); fcDiag.enterSent = true; } catch {}
+            try { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true })); } catch {}
+          }
+        }
+      }
+      try {
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.mcpForceClickDiag = JSON.stringify(fcDiag);
+        }
+      } catch {}
     } catch {}
   });
 

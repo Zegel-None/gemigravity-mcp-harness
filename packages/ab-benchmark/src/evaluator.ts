@@ -1,31 +1,9 @@
 import type {TokenLedgerRecord, ToolTelemetryRecord} from '@harness/shared-contracts';
 import {computeCreu} from './creu.ts';
 import {truncateSingleLine} from './normalize.ts';
-import {formatAbMarkdownReport} from './reporter.ts';
+import {formatAbMarkdownReport, type DedupStats, type GroupMetrics} from './reporter.ts';
 
-export interface GroupMetrics {
-  turnCount: number;
-  taskCount: number;
-  totalCreu: number;
-  avgCreuPerTask: number;
-  totalCachedInputTokens: number;
-  totalUncachedInputTokens: number;
-  totalOutputTokens: number;
-  cacheHitRatio: number;
-  totalUsagePctDelta: number;
-  usagePctPerTask: number;
-  hotReuseRate: number;
-}
-
-export interface DedupStats {
-  rdTotalCalls: number;
-  rdDeduplicatedCalls: number;
-  rdDedupRate: number;
-  researchTotalCalls: number;
-  researchDeduplicatedCalls: number;
-  researchDedupRate: number;
-  topErrors: string[];
-}
+export type {DedupStats, GroupMetrics};
 
 export interface AbBenchmarkResult {
   groupA: GroupMetrics;

@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -195,23 +196,41 @@ TOOLS: list[dict[str, Any]] = [
                 "image_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of local image file paths (max 6 combined with file_paths) to attach natively.",
+                    "description": "Optional list of local image file paths (.png, .jpg, .jpeg, .webp, .gif, .bmp; max 6 combined with file_paths/media_paths) to attach natively.",
                 },
                 "file_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of local file paths (.md, .pdf, .txt, .json, .csv, or images; max 6 combined with image_paths) to upload natively as web attachments.",
+                    "description": (
+                        "Optional list of local file paths (max 6 combined with image_paths/media_paths) to upload natively as web attachments. "
+                        "Gemini Web (channelMode='gemini') native file upload supports ONLY .md/.markdown, .pdf, .txt/.log, .json/.jsonl, .csv, and images "
+                        "(raw code files like .py/.ts are for AI Studio Build or should be read directly via :3008 local MCP read_lines/ctx_execute on Gemini Web)."
+                    ),
                 },
                 "media_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Alias of file_paths/image_paths: list of local media or code/doc file paths (.user.js, .md, .py, .ts, .pdf, .txt, .json, .csv, or images; max 6 total) to attach natively before submitting.",
+                    "description": (
+                        "Alias of file_paths/image_paths (max 6 total combined) to attach natively before submitting. "
+                        "Gemini Web (channelMode='gemini') supports ONLY .md/.markdown, .pdf, .txt/.log, .json/.jsonl, .csv, and images; "
+                        "raw code files (.py, .ts, .tsx, .js, .user.js, etc.) are supported ONLY on AI Studio Build — on Gemini Web read code directly via :3008 local MCP read_lines/ctx_execute."
+                    ),
                 },
                 "gemini_tool": {
                     "type": "string",
                     "enum": ["none", "deep_research", "canvas", "image", "video", "music", "search"],
                     "default": "none",
                     "description": "Optional native Gemini Web tool to toggle via the '+' menu before sending (only applies to Gemini tabs: deep_research, canvas, image, video, music, search).",
+                },
+                "gemini_mode": {
+                    "type": "string",
+                    "enum": ["task", "chat", "keep"],
+                    "default": "task",
+                    "description": (
+                        "Gemini Web work-mode toggle ('任务 / Task' vs '对话 / Chat') on fresh 0-turn /app tabs. "
+                        "Defaults to 'task' so every Gemini Web dispatch mechanically clicks the native DOM '任务 / Task' toggle before typing (zero Computer Use). "
+                        "Pass 'chat' for normal chat mode or 'keep' to leave the current toggle untouched; skipped automatically inside already-started /app/<id> conversations."
+                    ),
                 },
                 "thinking_level": {
                     "type": "string",
@@ -339,6 +358,7 @@ TOOLS: list[dict[str, Any]] = [
             "'new_app' (navigate AI Studio Build tab in-place to /apps to create ONE brand-new dedicated App; use ONLY when starting a brand-new project, NOT for context rotation inside an existing project), "
             "'start_research' (on Gemini Deep Research: click the '开始研究 / Start research' button after reviewing the proposed research plan), "
             "'select_model' (choose Gemini 4 Neon/Carbon/Hydrogen for an AI Studio Build tab through the Build settings dialog or the Gemini mode menu), "
+            "'select_gemini_mode' (mechanically toggle Gemini Web's native '任务/Task' vs '对话/Chat' work-mode button via DOM inside the browser extension, zero Computer Use), "
             "'set_mode' (host-only, zero-restart: switch global orchestration mode between 'direct' and 'host', bind director_tab_id/worker_tab_id whitelist, and record handoff_path), "
             "'get_mode' (inspect current orchestration mode, caller role, bound tabs, and handoff_path), "
             "'get_gemini_skills' (read canonical Gemini Web native SKILL.md bundles so a fresh Director session can self-load/create missing skills via MCP), "
@@ -371,6 +391,7 @@ TOOLS: list[dict[str, Any]] = [
                         "new_app",
                         "start_research",
                         "select_model",
+                        "select_gemini_mode",
                         "set_mode",
                         "get_mode",
                         "get_gemini_skills",
@@ -442,6 +463,12 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": list(mode_state.VALID_MODELS),
                     "description": "Required when action='select_model': underlying Gemini model to select. Use neon for normal work, hydrogen only for repetitive mechanical work, and carbon for complex code, complex logic, or long-horizon reasoning.",
+                },
+                "gemini_mode": {
+                    "type": "string",
+                    "enum": ["task", "chat"],
+                    "default": "task",
+                    "description": "For action='select_gemini_mode': Gemini Web work-mode toggle ('task' = 任务模式, 'chat' = 对话模式) switched mechanically via DOM inside the browser extension.",
                 },
                 "mode": {
                     "type": "string",
@@ -833,6 +860,12 @@ TOOLS: list[dict[str, Any]] = [
                     "default": "none",
                     "description": "Optional for action='spawn': enable a native Gemini tool on the sub-agent tab.",
                 },
+                "gemini_mode": {
+                    "type": "string",
+                    "enum": ["task", "chat", "keep"],
+                    "default": "task",
+                    "description": "For action='spawn': Gemini Web work-mode toggle ('task' = 任务模式 default, 'chat' = 对话模式, 'keep' = unchanged) switched mechanically via DOM.",
+                },
                 "close_after_collect": {
                     "type": "boolean",
                     "default": False,
@@ -869,6 +902,8 @@ def _read_bridge_token() -> str:
 
 def _http_json(method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
     url = f"{BRIDGE_BASE}{path}"
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        return {"ok": False, "error": "invalid_bridge_url_scheme"}
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json"}
     tok = _read_bridge_token()
@@ -982,11 +1017,24 @@ def _parse_iso_ts(raw_ts: Any) -> float | None:
         return None
 
 
+def _telemetry_server_matches_channel(server_name: str, channel_mode: str | None) -> bool:
+    ch = str(channel_mode or "").strip().lower()
+    srv = str(server_name or "").strip().lower()
+    if not ch or not srv:
+        return False
+    if ch == "gemini":
+        return srv.startswith("streamable") or srv == "peer-send"
+    if ch.startswith("aistudio"):
+        return srv.startswith("edge3006")
+    return False
+
+
 def _read_telemetry_summary(
     minutes: int = 10,
     *,
     tab_id: int | None = None,
     session_id: str | None = None,
+    channel_mode: str | None = None,
 ) -> dict[str, Any]:
     telem_file = mode_state.get_base_dir() / "tool-telemetry.jsonl"
     if not telem_file.exists():
@@ -1025,12 +1073,16 @@ def _read_telemetry_summary(
             if tab_id is not None:
                 row_tab = obj.get("tabId", obj.get("tab_id"))
                 if row_tab is None:
-                    continue
-                try:
-                    if int(row_tab) != int(tab_id):
+                    if not _telemetry_server_matches_channel(
+                        str(obj.get("server") or obj.get("gateway") or ""), channel_mode
+                    ):
                         continue
-                except (TypeError, ValueError):
-                    continue
+                else:
+                    try:
+                        if int(row_tab) != int(tab_id):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
             if session_id is not None:
                 row_sid = str(obj.get("sessionId") or obj.get("session_id") or "").strip()
                 if row_sid != str(session_id).strip():
@@ -1061,8 +1113,10 @@ def _read_telemetry_summary(
             "ts": r.get("ts"),
             "tool": r.get("tool"),
             "status": r.get("status"),
-            "duration_ms": r.get("duration_ms"),
+            "duration_ms": r.get("duration_ms", r.get("durationMs")),
         }
+        if r.get("server"):
+            item["server"] = r.get("server")
         if r.get("tabId", r.get("tab_id")) is not None:
             item["tabId"] = r.get("tabId", r.get("tab_id"))
         if r.get("sessionId") or r.get("session_id"):
@@ -1076,6 +1130,7 @@ def _read_telemetry_summary(
         if is_err:
             raw_err = (
                 r.get("error_summary")
+                or r.get("errorPreview")
                 or r.get("errorText")
                 or r.get("error")
                 or r.get("err_msg")
@@ -1085,8 +1140,9 @@ def _read_telemetry_summary(
             err_str = json.dumps(raw_err, ensure_ascii=False) if isinstance(raw_err, (dict, list)) else str(raw_err)
             item["error"] = err_str[:240]
             item["errorPreview"] = err_str[:500]
-        if r.get("target_paths"):
-            item["target_paths"] = r.get("target_paths")[:3]
+        tp = r.get("target_paths")
+        if isinstance(tp, list) and tp:
+            item["target_paths"] = tp[:3]
         recent.append(item)
 
     return {
@@ -1308,6 +1364,8 @@ def _count_tokens_text(text: str) -> tuple[int | None, str]:
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if api_key:
         model = (os.environ.get("WEB_SUPERVISOR_COUNT_MODEL") or "gemini-2.5-flash").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
+            model = "gemini-2.5-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:countTokens"
         payload = json.dumps({"contents": [{"parts": [{"text": text}]}]}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -1331,7 +1389,7 @@ def _count_tokens_text(text: str) -> tuple[int | None, str]:
     with _token_lock:
         if not _TIKTOKEN_CHECKED:
             try:
-                import tiktoken  # type: ignore
+                import tiktoken
 
                 _TIKTOKEN_ENC = tiktoken.get_encoding("o200k_base")
             except Exception:
@@ -1544,7 +1602,7 @@ def _evaluate_network_liveness(
             and int(inspect_data.get("pendingExecCards") or 0) == 0
             and int(inspect_data.get("lastReplyLen") or 0) > 0
         ):
-            wd0 = inspect_data.get("watchdog") if isinstance(inspect_data.get("watchdog"), dict) else {}
+            wd0 = _raw_wd0_1600 if isinstance((_raw_wd0_1600 := inspect_data.get("watchdog")), dict) else {}
             idle0 = int(wd0.get("idleMs") or 0) if wd0.get("idleMs") is not None else 0
             if idle0 >= 90000:
                 return False, True
@@ -1563,7 +1621,7 @@ def _evaluate_network_liveness(
     if net_completed_ui_lag and isinstance(inspect_data, dict):
         sentinel = inspect_data.get("sentinel")
         if sentinel not in ("DONE", "BLOCKED"):
-            wd = inspect_data.get("watchdog") if isinstance(inspect_data.get("watchdog"), dict) else {}
+            wd = _raw_wd_1619 if isinstance((_raw_wd_1619 := inspect_data.get("watchdog")), dict) else {}
             stop_vis = bool(inspect_data.get("stopVisible"))
             has_wd_idle = "idleMs" in wd and wd.get("idleMs") is not None
             idle_ms = int(wd.get("idleMs") or 0) if has_wd_idle else 999_999
@@ -1608,7 +1666,7 @@ def _is_effective_active(inspect_data: dict[str, Any], *, now_ts: float | None =
 
 
 _TOOL_LOSS_SUBJECT_RE = re.compile(
-    r"(?:webcodex|web-supervisor|mcp|superassistant|tool\s+declarations?|tools?|工具声明|工具)",
+    r"(?:webcodex|web-supervisor|mcp|superassistant|tool\s+declarations?|\btools?\b|工具声明|工具)",
     re.IGNORECASE,
 )
 _TOOL_LOSS_PREDICATE_RE = re.compile(
@@ -1776,7 +1834,7 @@ def evaluate_gemini_session_weight(snap: dict[str, Any]) -> dict[str, Any]:
     site = str(snap.get("site") or "").lower()
     if ch != "gemini" and site != "gemini":
         return {}
-    wd = snap.get("watchdog") if isinstance(snap.get("watchdog"), dict) else {}
+    wd = _raw_wd_1832 if isinstance((_raw_wd_1832 := snap.get("watchdog")), dict) else {}
     pruned_raw = snap.get("prunedPanels") if isinstance(snap.get("prunedPanels"), int) else wd.get("prunedPanels")
     pruned = int(pruned_raw) if isinstance(pruned_raw, int) and not isinstance(pruned_raw, bool) and pruned_raw > 0 else 0
     dom_chars = int(snap.get("contextTextChars") or 0) if isinstance(snap.get("contextTextChars"), (int, float)) else 0
@@ -1962,7 +2020,7 @@ def maybe_resident_auto_heal_and_relay(
     actions: list[dict[str, Any]] = []
     if str(mstate.get("mode") or "") != "direct":
         return actions
-    bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+    bt = _raw_bt_2018 if isinstance((_raw_bt_2018 := mstate.get("boundTabs")), dict) else {}
     d_tid = mode_state.parse_opt_tab_id(bt.get("directorTabId"))
     w_tid = mode_state.parse_opt_tab_id(bt.get("workerTabId"))
     if not w_tid:
@@ -1999,7 +2057,13 @@ def maybe_resident_auto_heal_and_relay(
                 disp = _rpc(
                     "dispatch",
                     tab_id=int(w_tid),
-                    payload={"prompt": prompt, "injectInstructions": "always", "autoSubmit": True, "forceOverwriteDraft": False},
+                    payload={
+                        "prompt": prompt,
+                        "injectInstructions": "always",
+                        "autoSubmit": True,
+                        "forceOverwriteDraft": False,
+                        **_build_quota_rpc_fields(mstate, int(w_tid)),
+                    },
                     timeout_sec=28.0,
                 )
             except Exception as exc:
@@ -2101,7 +2165,7 @@ def _classify_health(
     now_ts: float | None = None,
 ) -> tuple[str, str]:
     net = parse_network_signal(inspect_data.get("network"))
-    cdp_info = inspect_data.get("cdp") if isinstance(inspect_data.get("cdp"), dict) else {}
+    cdp_info = _raw_cdp_info_2163 if isinstance((_raw_cdp_info_2163 := inspect_data.get("cdp")), dict) else {}
     if net.crashed or cdp_info.get("crashed"):
         return ("offline_or_crashed", "CDP reported Inspector.targetCrashed; reload tab or open a fresh worker.")
     if not inspect_data.get("ok"):
@@ -2122,7 +2186,7 @@ def _classify_health(
         return ("mcp_proxy_disconnected", "Extension lost connection to localhost:3006 MCP proxy; check McpSuperAssistantProxy.")
 
     state = str(inspect_data.get("state") or "idle")
-    wd = inspect_data.get("watchdog") if isinstance(inspect_data.get("watchdog"), dict) else {}
+    wd = _raw_wd_2184 if isinstance((_raw_wd_2184 := inspect_data.get("watchdog")), dict) else {}
     idle_ms = int(wd.get("idleMs") or 0)
     last_event = str(wd.get("lastEvent") or "")
     consec_fmt = int(wd.get("consecutiveFormatNudges") or 0)
@@ -2221,7 +2285,7 @@ def _classify_health(
             f"AI Studio Build daily quota exhausted{suffix}. Fail over remaining work to Gemini Web; if BOTH pools are exhausted, HARD STOP, save ORCHESTRATOR_MISSION.md, and report to human (NEVER code locally).",
         )
     if inspect_data.get("envVarRequired") or state == "env_var_required":
-        env_vars = inspect_data.get("envVarNames") if isinstance(inspect_data.get("envVarNames"), list) else []
+        env_vars = _raw_env_vars_2283 if isinstance((_raw_env_vars_2283 := inspect_data.get("envVarNames")), list) else []
         var_desc = ", ".join(str(v) for v in env_vars) if env_vars else "unspecified variable"
         return (
             "env_var_required",
@@ -2368,6 +2432,24 @@ EXT_MIME_MAP = {
     ".gif": "image/gif",
 }
 
+GEMINI_SUPPORTED_ATTACHMENT_EXTS = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".pdf",
+        ".txt",
+        ".log",
+        ".json",
+        ".jsonl",
+        ".csv",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".gif",
+    }
+)
 
 
 def _materialize_or_verify_download_zip(
@@ -2576,7 +2658,6 @@ def _wait_loop(
             continue
 
         unresponsive_streak = 0
-        state = str(snap.get("state") or "idle")
         cur_turns = int(snap.get("turnCount") or 0)
         cur_results = int(snap.get("toolResultCount") or 0)
         cur_reply_len = int(snap.get("lastReplyLen") or 0)
@@ -2591,7 +2672,7 @@ def _wait_loop(
             saw_activity = True
 
         # Check immediate anomaly exits via unified _classify_health (covers needs_rescue, quota_exhausted, mcp_proxy_disconnected, circuit_breaker, stalled, CDP crash)
-        wd = snap.get("watchdog") if isinstance(snap.get("watchdog"), dict) else {}
+        wd = _raw_wd_2670 if isinstance((_raw_wd_2670 := snap.get("watchdog")), dict) else {}
         telem_live = _read_telemetry_summary(10)
         diag_live, rec_live = _classify_health(snap, telem_live)
         if diag_live == "quota_exhausted":
@@ -2703,7 +2784,7 @@ def _is_director_waiting_for_active_peer(
         return False
     if item.get("busy"):
         return False
-    bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+    bt = _raw_bt_2782 if isinstance((_raw_bt_2782 := mstate.get("boundTabs")), dict) else {}
     dir_tid = bt.get("directorTabId")
     wrk_tid = bt.get("workerTabId")
     is_director = (dir_tid is not None and int(tab_id) == int(dir_tid)) or (
@@ -2795,6 +2876,206 @@ def _sync_build_quota_marker(item: dict[str, Any], diag: str, mstate: dict[str, 
     return mstate
 
 
+def _get_backend_build_quota_state(
+    mstate: dict[str, Any],
+    *,
+    tab_id: int | None = None,
+    now_utc: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Read our backend Build quota records (mode_state marker + active pool cooldowns).
+
+    Used as Condition #2 in the 3-signal Build exhaustion check (HTTP 429 + backend quota record +
+    grey Send button). Never treats a stale previous-cycle marker as active exhaustion.
+    """
+    cur_mark = str(mstate.get("buildQuotaExhaustedAt") or "").strip()
+    raw_cycle_exhausted = bool(
+        cur_mark and quota_policy.is_exhausted_in_current_aistudio_cycle(cur_mark, now_utc=now_utc)
+    )
+    norm_tid = mode_state.parse_opt_tab_id(tab_id)
+
+    active_cooldowns: list[dict[str, Any]] = []
+    eff_pool = mode_state.get_effective_pool(mstate)
+    raw_pool = _raw_raw_pool_2893 if isinstance((_raw_raw_pool_2893 := mstate.get("pool")), dict) else {}
+    slots: dict[str, Any] = {}
+    if isinstance(eff_pool.get("slots"), dict):
+        slots.update(eff_pool["slots"])
+    if isinstance(raw_pool.get("slots"), dict):
+        for r_sid, r_cfg in raw_pool["slots"].items():
+            if isinstance(r_cfg, dict) and str(r_sid) not in slots:
+                slots[str(r_sid)] = r_cfg
+    cooldowns: dict[str, Any] = (
+        _raw_cd_pool
+        if isinstance((_raw_cd_pool := raw_pool.get("cooldowns")), dict)
+        else (_raw_in_2904 if isinstance((_raw_in_2904 := eff_pool.get("cooldowns")), dict) else {})
+    )
+    target_slot_keys: set[str] = set()
+    other_slot_keys: set[str] = set()
+    non_build_slot_keys: set[str] = set()
+    non_build_accounts: set[str] = set()
+    target_accounts: set[str] = set()
+    other_accounts: set[str] = set()
+    tab_bound_non_build = False
+    matched_target_build_slot = False
+    for sid, scfg in slots.items():
+        if not isinstance(scfg, dict):
+            continue
+        sid_low = str(sid or "").strip().lower()
+        ch = str(scfg.get("channelMode") or "").strip().lower()
+        slot_tid = mode_state.parse_opt_tab_id(scfg.get("tabId"))
+        acct_low = str(scfg.get("accountKey") or "").strip().lower()
+        if ch and not ch.startswith("aistudio"):
+            if sid_low:
+                non_build_slot_keys.add(sid_low)
+            if acct_low:
+                non_build_accounts.add(acct_low)
+            if slot_tid is not None:
+                non_build_slot_keys.update(
+                    {
+                        f"tab:{slot_tid}",
+                        f"slot-worker-tab-{slot_tid}",
+                        f"slot-director-tab-{slot_tid}",
+                    }
+                )
+            if norm_tid is not None and slot_tid == norm_tid:
+                tab_bound_non_build = True
+            continue
+        if ch.startswith("aistudio"):
+            if norm_tid is None or slot_tid == norm_tid:
+                if norm_tid is not None and slot_tid == norm_tid:
+                    matched_target_build_slot = True
+                if sid_low:
+                    target_slot_keys.add(sid_low)
+                if slot_tid is not None:
+                    target_slot_keys.update({f"tab:{slot_tid}", f"slot-worker-tab-{slot_tid}"})
+                if acct_low:
+                    target_accounts.add(acct_low)
+                    target_slot_keys.update(
+                        {
+                            f"account:{acct_low}",
+                            f"acct:{acct_low}:aistudio_build",
+                            f"acct:{acct_low}:aistudio",
+                        }
+                    )
+            else:
+                if sid_low:
+                    other_slot_keys.add(sid_low)
+                if slot_tid is not None:
+                    other_slot_keys.update({f"tab:{slot_tid}", f"slot-worker-tab-{slot_tid}"})
+                if acct_low:
+                    other_accounts.add(acct_low)
+    if tab_bound_non_build:
+        return {
+            "exhausted": False,
+            "cycleExhausted": False,
+            "buildQuotaExhaustedAt": cur_mark,
+            "buildDailyResetReady": bool(cur_mark and not raw_cycle_exhausted),
+            "activeCooldowns": [],
+            "reason": "",
+        }
+    if norm_tid is not None:
+        target_slot_keys.update({f"tab:{norm_tid}", f"slot-worker-tab-{norm_tid}"})
+    for nb_acct in non_build_accounts - (target_accounts | other_accounts):
+        non_build_slot_keys.add(f"account:{nb_acct}")
+    excluded_acct_keys = (
+        {
+            key_pat
+            for acct in (other_accounts - target_accounts)
+            for key_pat in (
+                f"account:{acct}",
+                f"acct:{acct}:aistudio_build",
+                f"acct:{acct}:aistudio",
+            )
+        }
+        if target_accounts
+        else set()
+    )
+    other_build_cooldown_active = False
+    cooldown_reasons: list[str] = []
+    for cd_key, raw_cd in cooldowns.items():
+        if not isinstance(raw_cd, dict):
+            continue
+        key_str = str(cd_key or "").strip()
+        low_key = key_str.lower()
+        if not low_key or low_key in non_build_slot_keys:
+            continue
+        cd = quota_policy.CooldownState.from_dict(raw_cd)
+        is_active_cd = bool(
+            cd is not None
+            and cd.active(now_utc=now_utc)
+            and cd.kind in ("daily", "plan", "zero_limit", "minute", "short")
+        )
+        if norm_tid is not None and (low_key in other_slot_keys or low_key in excluded_acct_keys):
+            if is_active_cd:
+                other_build_cooldown_active = True
+            continue
+        is_build_key = (
+            (low_key in target_slot_keys)
+            or ("aistudio" in low_key)
+            or (
+                low_key.startswith("account:")
+                and norm_tid is None
+                and (not target_accounts or low_key.split(":", 1)[1] in target_accounts)
+            )
+            or (
+                low_key.startswith("slot-worker-tab-")
+                and (norm_tid is None or low_key == f"slot-worker-tab-{norm_tid}")
+            )
+            or (low_key.startswith("tab:") and (norm_tid is None or low_key == f"tab:{norm_tid}"))
+        )
+        if not is_build_key:
+            continue
+        if is_active_cd and cd is not None:
+            active_cooldowns.append({"key": str(cd_key), "kind": cd.kind, "until": cd.until, "reason": cd.reason})
+            cooldown_reasons.append(f"cooldown[{cd_key}]={cd.kind}")
+
+    isolated_healthy_multi_account_slot = bool(
+        matched_target_build_slot
+        and target_accounts
+        and not (target_accounts & other_accounts)
+        and not active_cooldowns
+        and other_build_cooldown_active
+    )
+    cycle_exhausted = bool(raw_cycle_exhausted and not isolated_healthy_multi_account_slot)
+    reasons: list[str] = []
+    if cycle_exhausted:
+        reasons.append(f"buildQuotaExhaustedAt={cur_mark}")
+    reasons.extend(cooldown_reasons)
+
+    return {
+        "exhausted": bool(cycle_exhausted or active_cooldowns),
+        "cycleExhausted": cycle_exhausted,
+        "buildQuotaExhaustedAt": cur_mark,
+        "buildDailyResetReady": bool(cur_mark and not cycle_exhausted),
+        "activeCooldowns": active_cooldowns,
+        "reason": "; ".join(reasons),
+    }
+
+
+def _build_quota_rpc_fields(
+    mstate: dict[str, Any],
+    tab_id: int | None = None,
+    *,
+    now_utc: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Return desiredModel + backendBuildQuotaExhausted/Reason fields for Build dispatch/rescue RPC payloads."""
+    norm_tid = mode_state.parse_opt_tab_id(tab_id)
+    dm_map = _raw_dm_map_3057 if isinstance((_raw_dm_map_3057 := mstate.get("desiredModels")), dict) else {}
+    bt = _raw_bt_3058 if isinstance((_raw_bt_3058 := mstate.get("boundTabs")), dict) else {}
+    dir_tid = mode_state.parse_opt_tab_id(bt.get("directorTabId"))
+    role_default = dm_map.get("director") if (norm_tid is not None and norm_tid == dir_tid) else dm_map.get("worker")
+    wanted_model = str(
+        (dm_map.get(str(norm_tid)) if norm_tid is not None else None)
+        or role_default
+        or "carbon"
+    ).strip().lower()
+    bq = _get_backend_build_quota_state(mstate, tab_id=norm_tid, now_utc=now_utc)
+    return {
+        "desiredModel": wanted_model,
+        "backendBuildQuotaExhausted": bool(bq["exhausted"]),
+        "backendBuildQuotaReason": str(bq["reason"] or ""),
+    }
+
+
 def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     caller = mode_state.get_caller_role()
     mstate = mode_state.load_mode_state()
@@ -2818,7 +3099,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not res.get("ok"):
             return res
         telem = _read_telemetry_summary(10)
-        workers = res.get("workers") if isinstance(res.get("workers"), list) else []
+        workers = _raw_workers_3097 if isinstance((_raw_workers_3097 := res.get("workers")), list) else []
         visible_workers = [
             w for w in workers
             if isinstance(w, dict) and (caller != "browser" or w.get("tabId") in bound_ids)
@@ -2868,7 +3149,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 out_list["autoActions"] = auto_acts
         # Detect stale boundTabs (closed/replaced tabs) so hosts get an immediate rebind hint (0 extra RPCs)
         live_ids = {int(w["tabId"]) for w in workers if isinstance(w, dict) and isinstance(w.get("tabId"), int)}
-        bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+        bt = _raw_bt_3147 if isinstance((_raw_bt_3147 := mstate.get("boundTabs")), dict) else {}
         stale_bound: dict[str, int] = {}
         for role_key in ("directorTabId", "workerTabId"):
             bid = mode_state.parse_opt_tab_id(bt.get(role_key))
@@ -2990,7 +3271,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         telem = _read_telemetry_summary(telemetry_minutes)
         peer_active = False
         if mstate.get("mode") == "direct" and inspect_res.get("ok") and not _is_effective_active(inspect_res):
-            bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+            bt = _raw_bt_3269 if isinstance((_raw_bt_3269 := mstate.get("boundTabs")), dict) else {}
             wrk_tid = bt.get("workerTabId")
             if wrk_tid is not None and int(wrk_tid) != tab_id:
                 peer_snap = _rpc("inspect", tab_id=int(wrk_tid), payload={"summaryOnly": True}, timeout_sec=8.0)
@@ -3058,7 +3339,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             else:
                 with _busy_streak_lock:
                     _BROWSER_SUPERVISE_BUSY_STREAK[tab_id] = {"sig": sig_key, "count": streak, "ts": time.monotonic()}
-                net_obj = inspect_res.get("network") if isinstance(inspect_res.get("network"), dict) else {}
+                net_obj = _raw_net_obj_3337 if isinstance((_raw_net_obj_3337 := inspect_res.get("network")), dict) else {}
                 compact_status = "still_busy_stop_polling" if streak >= 2 else "still_busy"
                 return {
                     "ok": True,
@@ -3157,7 +3438,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         # Auto-inject compact Governance Anchor on fresh/rotated web sessions so 200K rotations never lose contract context
         inject_mode = str(args.get("inject_instructions") or "auto").strip().lower()
         active_mid = str(mstate.get("missionId") or "").strip()
-        if not probe and inject_mode == "auto":
+        if not probe and (inject_mode == "auto" or profile == "gemini_iterative"):
             probe_res = _rpc("inspect", tab_id=tab_id, payload={"summaryOnly": True}, timeout_sec=10.0)
             if isinstance(probe_res, dict) and probe_res.get("ok"):
                 probe = probe_res
@@ -3195,27 +3476,57 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 all_paths.extend(str(_x) for _x in _av if str(_x or "").strip())
             else:
                 return {"ok": False, "error": "invalid_attachment_paths", "parameter": _ak}
+        effective_channel = str(
+            probe.get("channelMode") or channel_mode or ("gemini" if profile == "gemini_iterative" else "")
+        ).strip().lower()
+        if all_paths and effective_channel == "gemini":
+            unsupported_gemini_files = [
+                raw_p
+                for raw_p in all_paths
+                if Path(str(raw_p)).expanduser().suffix.lower() not in GEMINI_SUPPORTED_ATTACHMENT_EXTS
+            ]
+            if unsupported_gemini_files:
+                return {
+                    "ok": False,
+                    "error": "unsupported_gemini_attachment_ext",
+                    "tabId": tab_id,
+                    "channelMode": "gemini",
+                    "unsupportedFiles": unsupported_gemini_files,
+                    "supportedExtensions": sorted(GEMINI_SUPPORTED_ATTACHMENT_EXTS),
+                    "hint": (
+                        "Gemini Web native file upload supports ONLY .md/.markdown, .pdf, .txt/.log, .json/.jsonl, .csv, and images. "
+                        "Raw code files (.py/.ts/.js/etc.) stall Gemini Web's upload chip and keep Send disabled; "
+                        "read code directly via :3008 local MCP read_lines/ctx_execute on Gemini Web, or attach code files only on AI Studio Build."
+                    ),
+                }
         encoded_files, file_errors = _load_attachments(all_paths)
         if all_paths and (file_errors or not encoded_files):
             return {"ok": False, "error": "attachment_load_failed", "details": file_errors}
 
         gemini_tool = str(args.get("gemini_tool") or "none").strip().lower()
+        gemini_mode = str(args.get("gemini_mode") or "task").strip().lower()
+        if gemini_mode not in ("task", "chat", "keep"):
+            return {"ok": False, "error": "invalid_gemini_mode", "allowed": ["task", "chat", "keep"]}
         thinking_level = str(args.get("thinking_level") or "auto").strip().lower()
         effective_inject_instructions = (
             "always" if compaction_tool_reinject else str(args.get("inject_instructions") or "auto")
         )
-        dm_map_all = mstate.get("desiredModels") if isinstance(mstate.get("desiredModels"), dict) else {}
+        dm_map_all = _raw_dm_map_all_3509 if isinstance((_raw_dm_map_all_3509 := mstate.get("desiredModels")), dict) else {}
         desired_dispatch_model = str(
             dm_map_all.get(str(int(tab_id)))
             or ("carbon" if profile == "aistudio_build" else (dm_map_all.get("director") or "carbon"))
         ).strip().lower()
+        backend_bq = _get_backend_build_quota_state(mstate, tab_id=tab_id)
         dispatch_payload = {
             "prompt": final_prompt,
             "injectInstructions": effective_inject_instructions,
             "files": encoded_files,
             "geminiTool": gemini_tool,
+            "geminiMode": gemini_mode,
             "thinkingLevel": thinking_level,
             "desiredModel": desired_dispatch_model,
+            "backendBuildQuotaExhausted": bool(backend_bq["exhausted"]),
+            "backendBuildQuotaReason": str(backend_bq["reason"] or ""),
             "autoSubmit": True,
             "forceOverwriteDraft": bool(args.get("force_overwrite_draft", False)),
         }
@@ -3235,17 +3546,15 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 }
         if (
             profile == "gemini_iterative"
-            and args.get("auto_restore_model", True) is not False
             and probe.get("ok")
-            and is_auto_or_weak_gemini_model(probe)
-            and not is_quota_currently_blocking(probe)
+            and (bool(probe.get("modelDowngraded")) or is_auto_or_weak_gemini_model(probe))
         ):
-            dm_map = mstate.get("desiredModels") if isinstance(mstate.get("desiredModels"), dict) else {}
+            dm_map = _raw_dm_map_3547 if isinstance((_raw_dm_map_3547 := mstate.get("desiredModels")), dict) else {}
             wanted_dm = str(dm_map.get(str(int(tab_id))) or dm_map.get("director") or "carbon").strip().lower()
-            model_restore_info = attempt_auto_restore_gemini_model(tab_id, probe, target_model=wanted_dm)
+            if args.get("auto_restore_model", True) is not False and not is_quota_currently_blocking(probe):
+                model_restore_info = attempt_auto_restore_gemini_model(tab_id, probe, target_model=wanted_dm)
             if (
-                model_restore_info.get("attempted")
-                and not model_restore_info.get("restored")
+                (model_restore_info is None or not model_restore_info.get("restored"))
                 and not bool(args.get("allow_weak_model", False))
             ):
                 return {
@@ -3282,6 +3591,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 fail_out["hint"] = disp.get("hint")
             if disp.get("submitDiagnostics") is not None:
                 fail_out["submitDiagnostics"] = disp.get("submitDiagnostics")
+            if disp.get("buildQuotaTripleCheck") is not None:
+                fail_out["buildQuotaTripleCheck"] = disp.get("buildQuotaTripleCheck")
             if disp.get("tabDiagnostics") is not None:
                 fail_out["tabDiagnostics"] = disp.get("tabDiagnostics")
             return fail_out
@@ -3494,6 +3805,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return {
                 "ok": True,
                 "geminiQuota": q_state,
+                "buildQuota": _get_backend_build_quota_state(mstate),
                 "bridgeGeminiQuota": health.get("geminiQuota") if isinstance(health, dict) else None,
                 "geminiSessionStats": health.get("geminiSessionStats") if isinstance(health, dict) else {},
             }
@@ -3509,7 +3821,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             )
         if action == "register_slot":
             sid = str(args.get("slot_id") or "").strip()
-            scfg = args.get("slot_config") if isinstance(args.get("slot_config"), dict) else {}
+            scfg = _raw_scfg_3819 if isinstance((_raw_scfg_3819 := args.get("slot_config")), dict) else {}
             roles = args.get("roles") if isinstance(args.get("roles"), list) else None
             if not sid:
                 return {"ok": False, "error": "missing_slot_id"}
@@ -3596,7 +3908,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 timeout_sec=45.0,
             )
             if isinstance(sres, dict) and sres.get("ok"):
-                bt_cur = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+                bt_cur = _raw_bt_cur_3906 if isinstance((_raw_bt_cur_3906 := mstate.get("boundTabs")), dict) else {}
                 try:
                     if mode_state.parse_opt_tab_id(bt_cur.get("directorTabId")) == tab_id:
                         mode_state.update_mode_state(desired_director_model=model, updated_by=f"mcp:{caller}:select_model")
@@ -3605,6 +3917,16 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 except Exception:
                     pass
             return sres
+        if action == "select_gemini_mode":
+            gmode = str(args.get("gemini_mode") or "task").strip().lower()
+            if gmode not in ("task", "chat"):
+                return {"ok": False, "error": "invalid_gemini_mode", "allowed": ["task", "chat"]}
+            return _rpc(
+                "intervene",
+                tab_id=tab_id,
+                payload={"interveneAction": "select_gemini_mode", "geminiMode": gmode},
+                timeout_sec=20.0,
+            )
         if action == "nudge":
             msg = str(args.get("message") or "").strip()
             if not msg:
@@ -3612,28 +3934,60 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             req_nudge_inj = str(args.get("inject_instructions") or "auto").strip().lower()
             if req_nudge_inj not in ("auto", "always", "never"):
                 req_nudge_inj = "auto"
-            eff_nudge_inj = req_nudge_inj
+            eff_nudge_inj = "never" if req_nudge_inj == "auto" else req_nudge_inj
             auto_upgraded = False
-            if req_nudge_inj == "auto":
-                eff_nudge_inj = "never"
-                nprobe = _rpc("inspect", tab_id=tab_id, payload={"summaryOnly": True}, timeout_sec=10.0)
-                if isinstance(nprobe, dict) and nprobe.get("ok"):
-                    nprobe = _enrich_context_tokens(tab_id, dict(nprobe), fetch_if_missing=False)
-                    if (
-                        int(nprobe.get("turnCount") or 0) == 0
-                        or is_tool_declaration_loss_block(nprobe)
-                        or has_server_compaction_drift(nprobe)
-                    ):
-                        eff_nudge_inj = "always"
-                        auto_upgraded = True
+            nudge_gemini_mode = str(args.get("gemini_mode") or "").strip().lower()
+            if nudge_gemini_mode and nudge_gemini_mode not in ("task", "chat", "keep"):
+                return {"ok": False, "error": "invalid_gemini_mode", "allowed": ["task", "chat", "keep"]}
+            nprobe = _rpc("inspect", tab_id=tab_id, payload={"summaryOnly": True}, timeout_sec=10.0)
+            if isinstance(nprobe, dict) and nprobe.get("ok"):
+                nprobe = _enrich_context_tokens(tab_id, dict(nprobe), fetch_if_missing=False)
+                if (
+                    str(nprobe.get("channelMode") or "").strip().lower() == "gemini"
+                    and (bool(nprobe.get("modelDowngraded")) or is_auto_or_weak_gemini_model(nprobe))
+                    and not bool(args.get("allow_weak_model", False))
+                ):
+                    ndm_map = _raw_ndm_map_3944 if isinstance((_raw_ndm_map_3944 := mstate.get("desiredModels")), dict) else {}
+                    nwanted = str(ndm_map.get(str(int(tab_id))) or ndm_map.get("director") or "carbon").strip().lower()
+                    nrestore = (
+                        attempt_auto_restore_gemini_model(tab_id, nprobe, target_model=nwanted)
+                        if not is_quota_currently_blocking(nprobe)
+                        else None
+                    )
+                    if nrestore is None or not nrestore.get("restored"):
+                        return {
+                            "ok": False,
+                            "error": "gemini_weak_model_restore_failed",
+                            "tabId": tab_id,
+                            "currentModel": nprobe.get("liveDomModelLabel") or nprobe.get("contextModel") or "",
+                            "modelAutoRestore": nrestore,
+                            "hint": (
+                                f"Gemini tab {tab_id} is on weak tier and failed to restore '{nwanted}' before nudge. "
+                                "Verify quota or pass allow_weak_model=true to override."
+                            ),
+                        }
+                if req_nudge_inj == "auto" and (
+                    int(nprobe.get("turnCount") or 0) == 0
+                    or is_tool_declaration_loss_block(nprobe)
+                    or has_server_compaction_drift(nprobe)
+                ):
+                    eff_nudge_inj = "always"
+                    auto_upgraded = True
+                if not nudge_gemini_mode:
+                    nudge_gemini_mode = "task" if int(nprobe.get("turnCount") or 0) == 0 else "keep"
+            elif not nudge_gemini_mode:
+                nudge_gemini_mode = "keep"
             wm = mode_state.advance_tab_turn_seq(tab_id, updated_by=caller)
+            nudge_bq_fields = _build_quota_rpc_fields(mstate, tab_id)
             nres = _rpc(
                 "dispatch",
                 tab_id=tab_id,
                 payload={
                     "prompt": msg,
                     "injectInstructions": eff_nudge_inj,
+                    "geminiMode": nudge_gemini_mode,
                     "autoSubmit": True,
+                    **nudge_bq_fields,
                     "forceOverwriteDraft": bool(args.get("force_overwrite_draft", False)),
                     "missionEpoch": wm["missionEpoch"],
                     "turnSeq": wm["turnSeq"],
@@ -3667,11 +4021,9 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 since_ts=since_t,
             )
         if action in ("rescue", "retry_error", "stop", "dismiss_alert", "start_research"):
-            dm_map_iv = mstate.get("desiredModels") if isinstance(mstate.get("desiredModels"), dict) else {}
-            wanted_iv_model = str(dm_map_iv.get(str(int(tab_id))) or "carbon").strip().lower()
             iv_payload: dict[str, Any] = {"interveneAction": action}
             if action == "rescue":
-                iv_payload["desiredModel"] = wanted_iv_model
+                iv_payload.update(_build_quota_rpc_fields(mstate, tab_id))
             return _rpc(
                 "intervene",
                 tab_id=tab_id,
@@ -3701,7 +4053,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         )
         if not res.get("ok"):
             return res
-        items = res.get("items") if isinstance(res.get("items"), list) else []
+        items = _raw_items_4045 if isinstance((_raw_items_4045 := res.get("items")), list) else []
         saved: list[dict[str, Any]] = []
         warnings = list(res.get("warnings") or [])
         for idx, it in enumerate(items, 1):
@@ -3805,7 +4157,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     target_id=str(args.get("target_id") or "").strip(),
                     change_type=str(args.get("change_type") or "").strip(),
                     reason=str(args.get("reason") or "").strip(),
-                    patch=args.get("patch") if isinstance(args.get("patch"), dict) else {},
+                    patch=(_raw_in_4149 if isinstance((_raw_in_4149 := args.get("patch")), dict) else {}),
                     gate_impact=str(args.get("gate_impact") or "none"),
                     caller_role=declared_role,
                     actor=actor_label,
@@ -3949,7 +4301,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 }
 
             # Resolve target model tier deterministically (explicit > inherit from Director > role default)
-            bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+            bt = _raw_bt_4293 if isinstance((_raw_bt_4293 := mstate.get("boundTabs")), dict) else {}
             dir_tid = mode_state.parse_opt_tab_id(bt.get("directorTabId"))
             target_model: str
             if req_model in mode_state.VALID_MODELS:
@@ -4002,6 +4354,23 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 payload={"interveneAction": "select_model", "model": target_model},
                 timeout_sec=40.0,
             )
+            if (
+                target_model in ("carbon", "neon", "pro")
+                and not bool(model_res.get("ok"))
+                and not bool(args.get("allow_weak_model", False))
+            ):
+                mode_state.unregister_subagent(sub_tid, updated_by=f"subagent_rollback:{caller}")
+                _rpc("close_worker", tab_id=sub_tid, timeout_sec=8.0)
+                return {
+                    "ok": False,
+                    "error": "gemini_weak_model_restore_failed",
+                    "tabId": sub_tid,
+                    "role": role,
+                    "requestedModel": req_model,
+                    "appliedModel": target_model,
+                    "modelSwitch": model_res,
+                    "rolledBack": True,
+                }
 
             # 4. Compose compact role-framed prompt (+ governance anchor if mission is active)
             preamble = SUBAGENT_ROLE_PREAMBLES[role]
@@ -4016,6 +4385,9 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if "[[SUPERVISOR_DONE]]" not in full_prompt:
                 full_prompt += SENTINEL_INSTRUCTION
 
+            sub_gemini_mode = str(args.get("gemini_mode") or "task").strip().lower()
+            if sub_gemini_mode not in ("task", "chat", "keep"):
+                sub_gemini_mode = "task"
             disp = _rpc(
                 "dispatch",
                 tab_id=sub_tid,
@@ -4024,12 +4396,26 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     "injectInstructions": "always",
                     "files": [],
                     "geminiTool": gemini_tool,
+                    "geminiMode": sub_gemini_mode,
                     "thinkingLevel": "auto",
                     "autoSubmit": True,
                     "forceOverwriteDraft": True,
                 },
                 timeout_sec=28.0,
             )
+            if not bool(disp.get("ok")):
+                mode_state.unregister_subagent(sub_tid, updated_by=f"subagent_rollback:{caller}")
+                _rpc("close_worker", tab_id=sub_tid, timeout_sec=8.0)
+                return {
+                    "ok": False,
+                    "error": str(disp.get("error") or "subagent_dispatch_failed"),
+                    "tabId": sub_tid,
+                    "role": role,
+                    "requestedModel": req_model,
+                    "appliedModel": target_model,
+                    "dispatch": disp,
+                    "rolledBack": True,
+                }
             return {
                 "ok": bool(disp.get("ok")),
                 "tabId": sub_tid,
@@ -4143,9 +4529,12 @@ _BROWSER_INTERVENE_HOST_ONLY_PROPS = frozenset(
         "clash_node",
         "prefer_regions",
         "dry_run",
+        "save_path",
     }
 )
-_BROWSER_DISPATCH_HOST_ONLY_PROPS = frozenset({"image_paths", "file_paths"})
+_BROWSER_DISPATCH_HOST_ONLY_PROPS = frozenset(
+    {"image_paths", "file_paths", "force_ignore_quota_brake", "allow_weak_model"}
+)
 
 
 _BROWSER_SLIM_TOOL_DESC: dict[str, str] = {
@@ -4168,6 +4557,7 @@ _BROWSER_SLIM_PROP_DESC: dict[str, str] = {
     "inject_instructions": "'auto' (first turn only), 'always', or 'never'.",
     "append_sentinel": "Append [[SUPERVISOR_DONE]] completion convention.",
     "gemini_tool": "Optional Gemini tool (must match schema enum).",
+    "gemini_mode": "Gemini mode: 'task' (default) or 'chat'.",
     "thinking_level": "Generation/thinking mode (must match schema enum).",
     "force_overwrite_draft": "Overwrite non-empty composer draft.",
     "recent_turns": "Recent turns to inspect (default 3).",
@@ -4239,7 +4629,7 @@ def handle_jsonrpc_request(
 ) -> dict[str, Any] | None:
     msg_id = msg.get("id")
     method = str(msg.get("method") or "")
-    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    params = _raw_params_4591 if isinstance((_raw_params_4591 := msg.get("params")), dict) else {}
 
     if msg_id is None:
         return None
@@ -4265,7 +4655,7 @@ def handle_jsonrpc_request(
 
         if method == "tools/call":
             tool_name = str(params.get("name") or "")
-            tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            tool_args = _raw_tool_args_4617 if isinstance((_raw_tool_args_4617 := params.get("arguments")), dict) else {}
             try:
                 result = _handle_tool_call(tool_name, tool_args)
                 is_err = not bool(result.get("ok", True))

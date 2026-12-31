@@ -29,7 +29,12 @@ Every generated new-chat launch prompt **MUST** include these 5 items (without t
 
 **Do NOT hardcode** low-level MCP tool arguments, 120s polling loops, Plan B rescue mechanics, `watch_worker.py` / `schedule` intervals, or secondary-monitor rules into the prompt — the model already has `web-supervisor` and can adapt autonomously.
 
-## 3. Minimal Launch Prompt Template
+## 3. Dispatch & Draft Anti-Waste Guardrails (Mode B Execution)
+
+- **Local MCP vs Multi-Batch Attachment Boundary**: Multi-round `file_paths` batching (`> 6` files with `"do not read yet, reply OK"`) applies **ONLY** when feeding standalone external documents to a web session without local MCP file access. Whenever the target tab has `:3008` (`@Gemigravity Streamable Mcp Hub`) or `:3006` local MCP mounted to inspect `D:\Agent-Studio` repositories, **NEVER** run `"reply OK"` attachment warmup turns — dispatch the task in **one single turn** (attaching at most `<= 6` `.md`/`.json` docs if needed, reading code via AST/MCP tools).
+- **Never Use `new_session` to Clear an Unsent Draft or Mid-Batch**: `web_intervene(action="new_session")` is strictly reserved for `240K-400K` token / high-OOM milestone rotation after updating `HANDOFF.md`. Never call `new_session` to clear an unsent 0-turn composer draft (fix/submit in-place or pass `force_overwrite_draft=true`) or mid-attachment batch.
+
+## 4. Minimal Launch Prompt Template
 
 ```markdown
 /web-orch

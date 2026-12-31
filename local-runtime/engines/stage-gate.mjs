@@ -168,6 +168,17 @@ function discoverVenvPython(targetDir) {
     if (parent === cur) break;
     cur = parent;
   }
+
+  if (isWin) {
+    const pyLauncher = resolveBin(['py.exe', 'py']);
+    if (pyLauncher) {
+      for (const verFlag of ['-3.14', '-3.13', '-3']) {
+        const r = execBin(pyLauncher, [verFlag, '-c', 'import pytest, sys; print(sys.executable)'], { timeout: 3000 });
+        const exe = r.status === 0 ? r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] : '';
+        if (exe && fs.existsSync(exe)) return path.resolve(exe);
+      }
+    }
+  }
   return null;
 }
 

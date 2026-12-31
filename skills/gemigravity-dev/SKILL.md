@@ -14,7 +14,7 @@ description: >-
 
 Progressive-disclosure engineering and self-evolution workflow for the **gemigravity-mcp-harness** monorepo. Keep context lean by loading only the phase reference matching your active task.
 
-> **Skill Version**: `v1.2.0` (synced `2026-12-24` - tracked in `CHANGELOG.md`)
+> **Skill Version**: `v1.2.1` (synced `2026-12-31` - tracked in `CHANGELOG.md`)
 
 ## When to Use
 

@@ -338,6 +338,36 @@ if ($Action -eq 'stop' -or $Action -eq 'restart') {
 }
 
 if ($Action -eq 'start' -or $Action -eq 'restart') {
+  $fixWinNatScript = Join-Path $HarnessRoot 'fix-winnat-ports.ps1'
+  if (Test-Path $fixWinNatScript) {
+    $excludedLines = & netsh.exe interface ipv4 show excludedportrange protocol=tcp 2>$null
+    $blockedPorts = @()
+    foreach ($s in $targets) {
+      $p = [int]$ServiceDefs[$s].Port
+      if ($p -le 0) { continue }
+      foreach ($line in $excludedLines) {
+        if ($line -match '^\s*(\d+)\s+(\d+)') {
+          if ($p -ge [int]$Matches[1] -and $p -le [int]$Matches[2]) {
+            $blockedPorts += "$s(:$p in $($Matches[1])-$($Matches[2]))"
+            break
+          }
+        }
+      }
+    }
+    if ($blockedPorts.Count -gt 0) {
+      $isAdmin = $false
+      try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $isAdmin = (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+      } catch {}
+      if ($isAdmin) {
+        Write-Warning ("WinNAT port exclusion detected ({0}); running fix-winnat-ports.ps1 automatically..." -f ($blockedPorts -join ', '))
+        & $PwshExe -NoProfile -ExecutionPolicy Bypass -File $fixWinNatScript -Ensure | Out-Host
+      } else {
+        Write-Warning ("WinNAT port exclusion blocks {0}. Run fix-winnat-ports.ps1 -Ensure -Elevate (or the desktop Fix-WinNAT-Ports shortcut) as Administrator to fix permanently." -f ($blockedPorts -join ', '))
+      }
+    }
+  }
   foreach ($s in $targets) { Start-OneService $s $pidMap }
   Save-PidMap $pidMap
   # Wait briefly for HTTP readiness (up to 8s)

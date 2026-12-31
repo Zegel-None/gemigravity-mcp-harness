@@ -346,7 +346,7 @@ def classify_worker_fault(
     if is_login_required_snapshot(inspect_data):
         return "LOGIN_REQUIRED", f"Auth redirect detected ({inspect_data.get('url') or 'accounts.google.com'})"
 
-    net = inspect_data.get("network") if isinstance(inspect_data.get("network"), dict) else {}
+    net = _raw_net_349 if isinstance((_raw_net_349 := inspect_data.get("network")), dict) else {}
     rpc_method = str(net.get("rpcMethod") or "")
     qmsg = " ".join(
         str(x or "")
@@ -381,6 +381,37 @@ def classify_worker_fault(
     if turns >= rotate_turns or ctx_tok >= rotate_tokens or str(inspect_data.get("oomRisk") or "") == "high":
         return "OOM_OR_STALL", f"Context/turn threshold reached (turns={turns}, tokens={ctx_tok})"
     return None, ""
+
+
+def evaluate_build_quota_triple_check(
+    *,
+    has_http_429: bool,
+    backend_quota_exhausted: bool,
+    send_button_grey: bool,
+    http_status: int | None = None,
+    quota_kind: str = "",
+    backend_reason: str = "",
+) -> dict[str, Any]:
+    """Require ALL 3 signals (HTTP 429 + backend quota record + grey Send button) to confirm Build exhaustion.
+
+    When either condition 1 (HTTP 429 / quota signal) or condition 2 (backend quota record) is absent,
+    a grey/aria-disabled Send button is treated as a frontend false lock (ISS-020) and must still be
+    mechanically force-clicked.
+    """
+    c1_http429 = bool(has_http_429)
+    c2_backend = bool(backend_quota_exhausted)
+    c3_grey = bool(send_button_grey)
+    confirmed = bool(c1_http429 and c2_backend and c3_grey)
+    return {
+        "http429": c1_http429,
+        "backendQuotaExhausted": c2_backend,
+        "sendButtonGrey": c3_grey,
+        "confirmedExhausted": confirmed,
+        "shouldForceClick": bool(c3_grey and not confirmed),
+        "httpStatus": http_status,
+        "quotaKind": str(quota_kind or ""),
+        "backendReason": str(backend_reason or ""),
+    }
 
 
 def classify_quota_cooldown(

@@ -25,10 +25,13 @@ from typing import Any
 # Tuple format: (input, cached_input, output, long_input, long_cached, long_output)
 # When long_* is 0.0, the same base rates apply (or model uses flat tiering).
 try:
-    from . import harness_policy as _harness_policy
+    if __package__:
+        from . import harness_policy as _harness_policy  # ty: ignore[import-not-found]
+    else:
+        import harness_policy as _harness_policy
 except ImportError:
     try:
-        import harness_policy as _harness_policy  # type: ignore[no-redef]
+        import harness_policy as _harness_policy
     except ImportError:
         _harness_policy = None  # type: ignore[assignment]
 

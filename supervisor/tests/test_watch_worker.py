@@ -666,7 +666,8 @@ def main() -> int:
 
 
 def test_watch_worker_full_29_suite():
-    import importlib.util, subprocess
+    import importlib.util
+    import subprocess
     py315 = Path(r"C:\Python315\python.exe")
     if importlib.util.find_spec("tiktoken") is None and py315.is_file():
         r = subprocess.run([str(py315), str(Path(__file__).resolve())], capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -960,6 +961,266 @@ def test_v05_false_quota_ram_isolation_idle_pending_insert_and_epoch_fence():
         settle_grace_sec=15.0,
     )
     assert ev_fresh in ("done_sentinel", "done_oom_warning") and code_fresh == 0, (ev_fresh, code_fresh, diag_fresh)
+
+    # 5. ISS-020 coupled watch_worker auto-heal: submit_dropped_no_reply uses dispatch (never dead intervene:nudge)
+    #    and propagates backendBuildQuotaExhausted + desiredModel into both dispatch and rescue!
+    import datetime
+    import os
+    import tempfile
+
+    orig_rpc = ww.sup._rpc
+    orig_telem = ww.sup._read_telemetry_summary
+    orig_mode_env = os.environ.get("WEB_SUPERVISOR_MODE_FILE")
+    orig_time = ww.time.time
+    orig_sleep = ww.time.sleep
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            mf = Path(td) / "mode.json"
+            os.environ["WEB_SUPERVISOR_MODE_FILE"] = str(mf)
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            ww.mode_state.update_mode_state(
+                mode="host",
+                worker_tab_id=202,
+                build_quota_exhausted_at=now_iso,
+                updated_by="test",
+            )
+            rpc_seen: list[tuple[str, dict]] = []
+            healed_via_dispatch = {"ok": False}
+            fake_clock = {"t": 1000.0}
+
+            def _mock_ww_rpc(action, tab_id=None, payload=None, timeout_sec=15.0):
+                pl = dict(payload or {})
+                rpc_seen.append((action, pl))
+                if action == "inspect":
+                    if not healed_via_dispatch["ok"]:
+                        return {
+                            "ok": True,
+                            "tabId": 202,
+                            "channelMode": "aistudio_build_app",
+                            "mcpConnected": True,
+                            "state": "idle",
+                            "busy": False,
+                            "stopVisible": False,
+                            "turnCount": 2,
+                            "lastTurnRole": "user",
+                            "composerDraftLen": 0,
+                            "lastSubmitAgeMs": 60000,
+                        }
+                    return {
+                        "ok": True,
+                        "tabId": 202,
+                        "channelMode": "aistudio_build_app",
+                        "mcpConnected": True,
+                        "state": "idle",
+                        "sentinel": "DONE",
+                        "turnCount": 3,
+                        "lastTurnRole": "assistant",
+                    }
+                if action == "dispatch":
+                    healed_via_dispatch["ok"] = True
+                    return {"ok": True, "inserted": True, "submitted": True}
+                return {"ok": True, "rescueAction": "submitted_stuck_draft"}
+
+            ww.sup._rpc = _mock_ww_rpc
+            ww.sup._read_telemetry_summary = lambda *_a, **_kw: {"totalCalls": 0, "recent": [], "errors": 0}
+            ww.time.time = lambda: fake_clock["t"]
+            ww.time.sleep = lambda s: fake_clock.__setitem__("t", fake_clock["t"] + max(float(s), 22.0))
+            rc = ww.run_watcher(202, poll_sec=0.01, max_minutes=2.0, settle_grace_sec=15.0, auto_rescue=True)
+            assert rc == 0, rc
+            nudge_dispatches = [pl for act, pl in rpc_seen if act == "dispatch"]
+            dead_nudges = [pl for act, pl in rpc_seen if act == "intervene" and pl.get("interveneAction") == "nudge"]
+            assert len(dead_nudges) == 0, f"Must never send dead interveneAction=nudge: {dead_nudges}"
+            assert len(nudge_dispatches) == 1, nudge_dispatches
+            assert nudge_dispatches[0]["backendBuildQuotaExhausted"] is True
+            assert nudge_dispatches[0]["desiredModel"] == "carbon"
+    finally:
+        ww.sup._rpc = orig_rpc
+        ww.sup._read_telemetry_summary = orig_telem
+        ww.time.time = orig_time
+        ww.time.sleep = orig_sleep
+        if orig_mode_env is None:
+            os.environ.pop("WEB_SUPERVISOR_MODE_FILE", None)
+        else:
+            os.environ["WEB_SUPERVISOR_MODE_FILE"] = orig_mode_env
+
+
+def test_iss023_gemini_3008_streamable_telemetry_and_frozen_generating_sec(tmp_path: Path, monkeypatch):
+    import contextlib
+    import datetime
+    import io
+    import json
+
+    monkeypatch.setattr(ww.mode_state, "get_base_dir", lambda: tmp_path)
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_epoch = now_dt.timestamp()
+    iso_recent_3008 = (now_dt - datetime.timedelta(seconds=12)).isoformat().replace("+00:00", "Z")
+    iso_recent_3006 = (now_dt - datetime.timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+
+    telem_rows = [
+        {"ts": iso_recent_3006, "server": "edge3006-ctx", "tool": "ctx_execute", "status": "ok", "durationMs": 420},
+        {"ts": iso_recent_3008, "server": "streamable-lean-fs", "tool": "read_lines", "status": "ok", "durationMs": 35},
+        {"ts": iso_recent_3006, "tabId": 101, "tool": "run_script", "status": "rpc_error", "error": "other tab"},
+    ]
+    (tmp_path / "tool-telemetry.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in telem_rows) + "\n", encoding="utf-8"
+    )
+
+    # 1. Channel-scoped untagged gateway telemetry correlation (:3008 streamable-* vs :3006 edge3006-*)
+    gem_telem = ww.sup._read_telemetry_summary(10, tab_id=303, channel_mode="gemini")
+    assert gem_telem["totalCalls"] == 1, gem_telem
+    assert gem_telem["recentCalls"][0]["server"] == "streamable-lean-fs"
+    assert gem_telem["recentCalls"][0]["duration_ms"] == 35
+    assert isinstance(gem_telem["lastToolCallAgeSec"], float) and gem_telem["lastToolCallAgeSec"] < 60.0
+
+    build_telem = ww.sup._read_telemetry_summary(10, tab_id=202, channel_mode="aistudio_build_app")
+    assert build_telem["totalCalls"] == 1, build_telem
+    assert build_telem["recentCalls"][0]["server"] == "edge3006-ctx"
+
+    # Legacy call without channel_mode preserves strict explicit-tabId-only isolation
+    strict_telem = ww.sup._read_telemetry_summary(10, tab_id=303)
+    assert strict_telem["totalCalls"] == 0
+
+    # Regression: _TOOL_LOSS_SUBJECT_RE matches word-bounded English 'tools' (zero stray 0x08 backspace bytes)
+    assert ww.sup.is_tool_declaration_loss_block(
+        {
+            "mcpConnected": True,
+            "sentinel": "BLOCKED",
+            "sentinelReason": "tools are unavailable after auto-compaction",
+            "lastReplyTail": "[[SUPERVISOR_BLOCKED: tools are unavailable after auto-compaction]]",
+        }
+    ) is True
+
+    # 2. Pure helper honors both last_tool_call_age_sec and custom threshold_sec (--frozen-generating-sec 900)
+    assert ww.is_placeholder_generating_hung(
+        state="generating",
+        stop_visible=True,
+        last_reply_tail="",
+        reply_static_sec=240.0,
+        threshold_sec=180.0,
+        last_tool_call_age_sec=18.0,
+    ) is False
+    assert ww.is_placeholder_generating_hung(
+        state="generating",
+        stop_visible=True,
+        last_reply_tail="正在思考...",
+        reply_static_sec=240.0,
+        threshold_sec=900.0,
+        last_tool_call_age_sec=None,
+    ) is False
+    assert ww.is_placeholder_generating_hung(
+        state="generating",
+        stop_visible=True,
+        last_reply_tail="正在思考...",
+        reply_static_sec=920.0,
+        threshold_sec=900.0,
+        last_tool_call_age_sec=950.0,
+    ) is True
+
+    # 3. End-to-end run_watcher(--frozen-generating-sec 900) on active Gemini :3008 tab must NOT false-abort at 180s
+    fake_clock = {"t": now_epoch}
+    polls = {"n": 0}
+
+    def _fake_rpc(action, tab_id=None, payload=None, timeout_sec=15.0):
+        if action == "inspect":
+            polls["n"] += 1
+            if polls["n"] <= 3:
+                return {
+                    "ok": True,
+                    "tabId": 303,
+                    "channelMode": "gemini",
+                    "mcpConnected": True,
+                    "state": "generating",
+                    "busy": True,
+                    "stopVisible": True,
+                    "turnCount": 2,
+                    "lastTurnRole": "assistant",
+                    "lastReplyLen": 0,
+                    "lastReplyTail": "",
+                    "liveDomModelLabel": "Gemini 4 Carbon",
+                    "contextModel": "carbon",
+                }
+            return {
+                "ok": True,
+                "tabId": 303,
+                "channelMode": "gemini",
+                "mcpConnected": True,
+                "state": "idle",
+                "busy": False,
+                "stopVisible": False,
+                "sentinel": "DONE",
+                "turnCount": 2,
+                "lastTurnRole": "assistant",
+                "lastReplyLen": 120,
+                "lastReplyTail": "VERDICT: CLEAN_NO_CHANGES\n[[SUPERVISOR_DONE]]",
+                "liveDomModelLabel": "Gemini 4 Carbon",
+                "contextModel": "carbon",
+            }
+        return {"ok": True}
+
+    def _advance_clock(sec):
+        fake_clock["t"] += max(float(sec), 110.0)
+        # Simulate fresh :3008 streamable-ctx tool completion at each 110s step (total > 220s > old 180s cutoff!)
+        fresh_iso = datetime.datetime.fromtimestamp(fake_clock["t"] - 8.0, tz=datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        with (tmp_path / "tool-telemetry.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": fresh_iso, "server": "streamable-ctx", "tool": "ctx_execute", "status": "ok", "durationMs": 510}) + "\n")
+
+    monkeypatch.setattr(ww.sup, "_rpc", _fake_rpc)
+    monkeypatch.setattr(ww.sup, "refresh_gemini_quota_if_stale", lambda **_kw: {"available": True, "fresh": True, "fiveHourPct": 35, "weeklyPct": 20, "brakeState": "ok"})
+    monkeypatch.setattr(ww.sup, "load_gemini_quota_state", lambda **_kw: {"available": True, "fresh": True, "fiveHourPct": 35, "weeklyPct": 20, "brakeState": "ok"})
+    monkeypatch.setattr(ww.time, "time", lambda: fake_clock["t"])
+    monkeypatch.setattr(ww.sup.time, "time", lambda: fake_clock["t"])
+    monkeypatch.setattr(ww.time, "sleep", _advance_clock)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = ww.run_watcher(303, poll_sec=15.0, max_minutes=30.0, frozen_generating_sec=900.0, auto_rescue=False)
+    out_json = json.loads(buf.getvalue())
+    assert rc == 0, out_json
+    assert out_json["event"] == "done_sentinel", out_json
+    assert isinstance(out_json["lastToolCallAgeSec"], float) and out_json["lastToolCallAgeSec"] < 30.0, out_json
+
+    # 4. Direct-pair per-channel telemetry isolation: active :3008 Gemini tool calls must NOT mask a frozen :3006 Build worker
+    d_active_snap = {
+        "ok": True,
+        "tabId": 303,
+        "channelMode": "gemini",
+        "mcpConnected": True,
+        "state": "generating",
+        "busy": True,
+        "turnCount": 2,
+        "liveDomModelLabel": "Gemini 4 Carbon",
+        "contextModel": "carbon",
+    }
+    w_frozen_snap = {
+        "ok": True,
+        "tabId": 202,
+        "channelMode": "aistudio_build_app",
+        "mcpConnected": True,
+        "state": "generating",
+        "busy": True,
+        "turnCount": 2,
+        "contextModel": "carbon",
+    }
+    ev_pair, code_pair, _, _, p_diag, _ = ww.evaluate_direct_pair(
+        d_active_snap,
+        w_frozen_snap,
+        {"lastToolCallAgeSec": 5.0},
+        now=1000.0,
+        both_idle_since=None,
+        both_idle_sec=180.0,
+        worker_last_progress_at=400.0,
+        director_last_progress_at=990.0,
+        frozen_generating_sec=480.0,
+        worker_unresponsive_streak=0,
+        director_unresponsive_streak=0,
+        director_telem={"lastToolCallAgeSec": 5.0},
+        worker_telem={"lastToolCallAgeSec": None},
+    )
+    assert ev_pair == "worker_frozen_generating" and code_pair == 2 and p_diag == "worker_frozen_generating", (
+        ev_pair,
+        code_pair,
+        p_diag,
+    )
 
 
 if __name__ == "__main__":

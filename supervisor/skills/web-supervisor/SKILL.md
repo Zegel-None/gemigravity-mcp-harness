@@ -19,6 +19,9 @@ One codebase, one proxy, one Skill, two zero-restart modes. Never delete or rein
   - Repetitive/mechanical work only: `hydrogen`
   - Complex code, deep logic, long-horizon reasoning: `carbon`
   - Never assume a new Build chat defaults to Neon; verify `contextModel` via `web_list_workers` and switch if needed.
+- **Gemini Web Task Mode (Mechanical DOM Default, Zero Computer Use)**:
+  - On fresh 0-turn Gemini Web (`/app`) tabs, `web_dispatch_task` and `web_subagent(action="spawn")` default to `gemini_mode="task"` and mechanically click the native DOM **「任务 / Task」** toggle inside the browser extension before typing (fail-closed if toggle pair exists but fails to flip; automatically skipped inside already-started `/app/<id>` threads).
+  - Pass `gemini_mode="chat"` only when explicitly requesting normal chat mode, or call `web_intervene(tab_id=<id>, action="select_gemini_mode", gemini_mode="task"|"chat")` directly. Never use Computer Use (`cua-driver`) to toggle Gemini Chat/Task mode.
 
 ## 2. Instant Zero-Restart Mode Switch & Handoff Baton
 
@@ -182,6 +185,8 @@ When a long mission has a JSON contract (e.g. `<REPO_ROOT>/config/missions/*.con
 - Never edit project business source code directly as the host.
 - Never touch unbound/protected personal tabs.
 - Never call `new_app` for context rotation on an existing project.
+- **Local MCP vs Multi-Batch Attachment Boundary**: Multi-round `file_paths` batching (`> 6` files with `"do not read yet, reply OK"`) applies **ONLY** when feeding standalone external documents to a web session without local MCP file access. Whenever the target tab has `:3008` (`@Gemigravity Streamable Mcp Hub`) or `:3006` local MCP mounted to inspect `D:\Agent-Studio` repositories, **NEVER** run `"reply OK"` attachment warmup turns — dispatch the task in **one single turn** (attaching at most `<= 6` `.md`/`.json` docs if needed, reading code via AST/MCP tools; never attach raw `.py`/`.ts` code files to Gemini Web).
+- **Never Use `new_session` to Clear an Unsent Draft or Mid-Batch**: `web_intervene(action="new_session")` is strictly reserved for `240K-400K` token / high-OOM milestone rotation after updating `HANDOFF.md`. Never call `new_session` to clear an unsent 0-turn composer draft (fix/submit in-place or pass `force_overwrite_draft=true`) or mid-attachment batch.
 - Never approve a Tier-2 CR that relaxes quality gates or weakens hard red lines (must escalate to User).
 - Never kill underlying stdio MCP child processes (`lean-fs-mcp.mjs`, `repo-intel-mcp.mjs`, `harness-stdio-shim.mjs`, `context-mode`) AND never let Build run `harness-services.ps1 stop|restart edge-3006` from inside `ctx_execute` (hard-blocked by `REFUSED_SELF_KILL`; Build must emit `[[SUPERVISOR_BLOCKED: need local host to restart edge-3006]]` and only the external local host restarts gateways when Build is idle).
 - Never hide or silently skip tool errors, failed reloads, or degraded monitoring.

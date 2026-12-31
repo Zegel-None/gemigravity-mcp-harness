@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Native MCP Auto-Allow (Universal Structural v6.4)
 // @namespace    https://agent-studio.local/gemigravity-harness
-// @version      6.4.3
+// @version      6.4.4
 // @description  Universal structural DOM consent-card locator (lm_task_permissions + Material & generic 2/3-button consent groups, immune to language, >3.3KB payloads & nested wrappers) with Denylist-Only Safe Default (auto-approves all non-blocked MCP/Connected Apps without enumerating names, while hard-blocking Gmail/Drive/Calendar/Workspace/Payments/Delete), optional Harness-only strict mode, CSP-safe scheduler, post-click stuck-consent-draft recovery, Shadow DOM traversal, background visibility/rAF keepalive, and cross-tab sync.
 // @author       Gemigravity MCP Harness v0.5
 // @match        https://gemini.google.com/*
@@ -23,7 +23,7 @@
 })(function (globalRoot) {
   'use strict';
 
-  const SCRIPT_VERSION = '6.4.3';
+  const SCRIPT_VERSION = '6.4.4';
   const STORAGE_KEY_PAUSED = 'harness_mcp_v6_paused';
   const STORAGE_KEY_PREFER_ALWAYS = 'harness_mcp_v6_prefer_always_allow';
   const STORAGE_KEY_BG_SPOOF = 'harness_mcp_v6_bg_visibility_keepalive';
@@ -63,6 +63,9 @@
     'repo_intel',
     'context-mode',
     'webcodex',
+    'omniroute',
+    'tailebbb35',
+    'tailscale',
   ];
 
   // Built-in positive allowlist for local Gemigravity / Agent-Studio MCP tool names
@@ -75,6 +78,9 @@
     'codebase_map',
     'locate_symbol',
     'inspect_symbol_and_callers',
+    'file_skeleton',
+    'ast_search',
+    'peer_send',
     'web_list_workers',
     'web_inspect_worker',
     'web_dispatch_task',

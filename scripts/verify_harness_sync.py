@@ -8,7 +8,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,8 +37,16 @@ EXTRA_SINGLE_SKILL_MIRRORS: tuple[tuple[Path, Path], ...] = (
         HOME / ".gemini" / "config" / "skills" / "gemigravity-harness" / "SKILL.md",
     ),
     (
+        ROOT / "skills" / "unattended-code-hygiene" / "SKILL.md",
+        HOME / ".gemini" / "config" / "skills" / "unattended-code-hygiene" / "SKILL.md",
+    ),
+    (
         ROOT / "supervisor" / "skills" / "web-supervisor" / "SKILL.md",
         HOME / ".gemini" / "config" / "skills" / "web-supervisor" / "SKILL.md",
+    ),
+    (
+        ROOT / "supervisor" / "skills" / "web-orch" / "SKILL.md",
+        HOME / ".gemini" / "config" / "skills" / "web-orch" / "SKILL.md",
     ),
     (
         ROOT / "supervisor" / "skills" / "gemini-web" / "web-supervisor-director" / "SKILL.md",

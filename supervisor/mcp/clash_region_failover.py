@@ -377,7 +377,7 @@ class ClashControllerClient:
                 if not isinstance(c, dict):
                     continue
                 cid = str(c.get("id") or "").strip()
-                meta = c.get("metadata") if isinstance(c.get("metadata"), dict) else {}
+                meta = _raw_meta_380 if isinstance((_raw_meta_380 := c.get("metadata")), dict) else {}
                 host = str(meta.get("host") or meta.get("sniffHost") or "").strip()
                 if cid and host and _GOOGLE_CONN_HOST_RE.search(host):
                     dc, _ = self.request_json("DELETE", f"/connections/{urllib.parse.quote(cid, safe='')}")
@@ -567,7 +567,7 @@ def failover_for_aistudio(
     if not sel_group or sel_group not in proxies:
         return {"ok": False, "error": "no_selector_group_found", "group": sel_group}
 
-    grp_info = proxies.get(sel_group) if isinstance(proxies.get(sel_group), dict) else {}
+    grp_info = _raw_grp_info_570 if isinstance((_raw_grp_info_570 := proxies.get(sel_group)), dict) else {}
     prev_node = str(grp_info.get("now") or "").strip()
     group_all = [str(x) for x in (grp_info.get("all") or []) if isinstance(x, str)]
 

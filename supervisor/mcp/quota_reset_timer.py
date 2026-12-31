@@ -191,7 +191,7 @@ def main() -> int:
     t0 = time.time()
 
     mstate = mode_state.load_mode_state()
-    bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+    bt = _raw_bt_194 if isinstance((_raw_bt_194 := mstate.get("boundTabs")), dict) else {}
     tab_id = args.director_tab or mode_state.parse_opt_tab_id(bt.get("directorTabId"))
     if not tab_id or tab_id <= 0:
         _emit("missing_director_tab", 2, hint="Pass --director-tab <G> or bind direct mode first.")
@@ -263,7 +263,7 @@ def main() -> int:
             detail={k: v for k, v in detail.items() if k != "inspect"},
         )
         if outcome == "available":
-            snap = detail.get("inspect") if isinstance(detail.get("inspect"), dict) else {}
+            snap = _raw_snap_266 if isinstance((_raw_snap_266 := detail.get("inspect")), dict) else {}
             dm_cfg = ((mstate.get("desiredModels") or {}).get("director")) if isinstance(mstate.get("desiredModels"), dict) else None
             wanted_model = str(args.target_model or dm_cfg or "carbon").strip().lower()
             model_restore: dict[str, Any] = {"attempted": False, "restored": False, "targetModel": wanted_model}

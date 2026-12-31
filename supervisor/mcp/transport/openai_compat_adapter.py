@@ -34,7 +34,7 @@ if str(_MCP_DIR) not in sys.path:
 
 import mode_state  # noqa: E402
 import token_ledger  # noqa: E402
-from .base import NetworkSignal, TransportSnapshot  # noqa: E402
+from .base import AdapterKind, NetworkSignal, TransportSnapshot  # noqa: E402
 from .quota_policy import CooldownState, classify_quota_cooldown  # noqa: E402
 
 _WRITE_TOOL_HINTS = ("edit_project_files", "write_file", "create_file", "patch_file", "delete_file")
@@ -157,8 +157,8 @@ def _extract_sentinel(text: str) -> tuple[str | None, str]:
 class OpenAICompatApiAdapter:
     """WorkerTransportAdapter for OpenAI-compatible Chat Completions with native Tool Calling."""
 
-    adapter_id = "openai_compat_api"
-    adapter_kind = "openai_compat_api"
+    adapter_id: str = "openai_compat_api"
+    adapter_kind: AdapterKind = "openai_compat_api"
 
     def __init__(
         self,
@@ -361,6 +361,8 @@ class OpenAICompatApiAdapter:
         url = base_url.rstrip("/")
         if not url.endswith("/chat/completions"):
             url = f"{url}/chat/completions"
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError(f"Only http/https base_url schemes are permitted, got: {base_url!r}")
         body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -527,13 +529,13 @@ class OpenAICompatApiAdapter:
                     "circuitBroken": tripped,
                 }
 
-            usage = parsed.get("usage") if isinstance(parsed.get("usage"), dict) else {}
+            usage = _raw_usage_530 if isinstance((_raw_usage_530 := parsed.get("usage")), dict) else {}
             if isinstance(usage.get("prompt_tokens"), int):
                 prompt_tokens = int(usage["prompt_tokens"])
             if usage and os.environ.get("WEBCODEX_DISABLE_TELEMETRY", "").strip() != "1":
                 try:
-                    p_details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
-                    c_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+                    p_details = _raw_p_details_535 if isinstance((_raw_p_details_535 := usage.get("prompt_tokens_details")), dict) else {}
+                    c_details = _raw_c_details_536 if isinstance((_raw_c_details_536 := usage.get("completion_tokens_details")), dict) else {}
                     ledger_p = self._telemetry_path.parent / "token-ledger.jsonl" if self._telemetry_path else None
                     token_ledger.record_api_turn(
                         model=model,
@@ -555,7 +557,7 @@ class OpenAICompatApiAdapter:
             if isinstance(tool_calls, list) and tool_calls and tool_executor is not None:
                 for tc in tool_calls:
                     tc_id = str(tc.get("id") or f"call_{len(executed_tools) + 1}")
-                    fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    fn_obj = _raw_fn_obj_558 if isinstance((_raw_fn_obj_558 := tc.get("function")), dict) else {}
                     fn_name = str(fn_obj.get("name") or "").strip()
                     raw_args = fn_obj.get("arguments")
                     args_parse_err = ""

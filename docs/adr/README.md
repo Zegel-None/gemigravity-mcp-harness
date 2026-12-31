@@ -18,6 +18,7 @@
 | [ADR-0004](./0004-dom-function-result-isolation-and-dropped-submit-recovery.md) | `accepted` | 2026-12-20 | 剥离 DOM 折叠 `<function_result>` 块与“提交被吞无回复（Issue #6）”自动聚焦自愈 | 提取哨兵前必剥离工具结果；`lastTurnRole=user` 严禁报 `settled_idle` |
 | [ADR-0005](./0005-aistudio-no-preview-applet-reuse-and-dual-watermark-rotation.md) | `accepted` | 2026-12-20 | AI Studio Build 关闭实时预览、固定 Applet UUID 复用与双水位主动轮转 | 强制 `?showAssistant=true&showCode=true`；严禁乱建新应用与触碰 `c076e051` |
 | [ADR-0006](./0006-positive-code-intelligence-and-extension-unboxing.md) | `accepted` | 2026-12-20 | “85% 疏 + 15% 堵”实时代码认知供给、扩展去黑盒化与 v0.4.1 唤醒体验闭环 | 扩展逻辑禁回退字符串黑盒；`repo-intel` 硬控 <4KB 且脏文件必 Lazy Sync；禁私改全局指令 |
+| [ADR-0007](./0007-native-swarm-four-tool-port-and-zero-token-watchdog.md) | `proposed` | 2026-12-25 | 同构移植 Antigravity `native_swarm` 四工具原语与 `:17755` SQLite WAL 留言板 + 零 Token Watchdog 守护内核 | `swarm_wait` 禁长阻塞网关（`<=3s` 停泊）；多写工必切独立 Worktree；复用固定 UUID 禁乱建 App；0-Token 守护替掉 LLM `monitor` |
 
 ## CLI 常用命令
 

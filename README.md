@@ -140,7 +140,7 @@ pwsh -NoProfile -File local-runtime/start-worker-edge.ps1 -WatchMinimize
 - 正常点击右上角最小化（`—`）即可后台无打扰运行且 **不冻结 Chromium**；
 - 随时点击任务栏图标或 `Alt+Tab` 即可恢复窗口原位。
 
-### 5. v0.5.3+ 核心能力：Streamable HTTP 原生远程 MCP（`:3008/mcp`）、跨语言 SSOT 与油猴结构化自动确认（`v6.4.3`）
+### 5. v0.5.3+ 核心能力：Streamable HTTP 原生远程 MCP（`:3008/mcp`）、跨语言 SSOT 与油猴结构化自动确认（`v6.4.4`）
 ```powershell
 # 查看本地 5 个常驻服务状态（切勿在 Worker ctx_execute 内部对 edge-3006 / streamable-3008 执行 stop/restart）
 powershell -ExecutionPolicy Bypass -File local-runtime/harness-services.ps1 -Action status
@@ -151,7 +151,7 @@ powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Pr
 # powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Provider tailscale-funnel
 ```
 - **12KB/10KB/16KB Head+Tail Spill + 防盲读 + 防死循环 + AST 骨架切片**：由 [config/harness-policy.json](config/harness-policy.json) 统一驱动 [local-runtime/harness-stdio-shim.mjs](local-runtime/harness-stdio-shim.mjs)（常规 `12288B`、`ctx_execute` 默认 `10240B`、结构化输出 `16384B`、Python 软超时 `65s` / Shim `75s` / Hub `85s`）、[local-runtime/lean-fs-mcp.mjs](local-runtime/lean-fs-mcp.mjs) 与 [local-runtime/ast-skeleton.mjs](local-runtime/ast-skeleton.mjs) 本地 0-Token 强约束执行。
-- **结构化黑名单优先油猴自动确认（`v6.4.3`）**：安装 [local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js](local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js)（跨语言通用 DOM 授权卡识别，硬拦截 Gmail/Drive/Calendar/Workspace/支付/删除，支持可选 Harness-only 严格白名单模式、确认后卡草稿自愈、Shadow DOM 穿透与后台防冻结保活）。
+- **结构化黑名单优先油猴自动确认（`v6.4.4`）**：安装 [local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js](local-runtime/userscripts/gemini-mcp-auto-allow-v6.user.js)（跨语言通用 DOM 授权卡识别，硬拦截 Gmail/Drive/Calendar/Workspace/支付/删除，支持可选 Harness-only 严格白名单模式、确认后卡草稿自愈、Shadow DOM 穿透与后台防冻结保活）。
 - **内置浏览器调度与扩展补丁**：已完整并入本仓 [supervisor/](supervisor/)（完整说明见 [supervisor/README.md](supervisor/README.md)），支持 `180K/240K/340K/400K`（Carbon `160K`）SSOT 会话水位与 `256K` 服务端自动压缩态精准识别（`DBG-02`），克隆这**一个仓库**即可运行全套系统。
 
 ### 6. 跨宿主 Skill 安装（Antigravity / DSH）
@@ -165,7 +165,7 @@ powershell -ExecutionPolicy Bypass -File local-runtime/manage-mcp-tunnel.ps1 -Pr
 - [MASTER_BUILD_BLUEPRINT.md](docs/MASTER_BUILD_BLUEPRINT.md) — 6 大核心模块完整工程蓝图与 `[M1-T1]`–`[M6-T2]` 验收清单
 - [RESEARCH_COLD_START_BREAK_EVEN.md](docs/RESEARCH_COLD_START_BREAK_EVEN.md) — Gemini Web / AI Studio Build 冷启动实测与 270s TTL 三段式盈亏平衡模型
 - [RESEARCH_VS_CODING_TELEMETRY.md](docs/RESEARCH_VS_CODING_TELEMETRY.md) — 黄金 4 工具「研发 vs 调研」实战遥测对比账本
-- [E2E_ISSUES_AND_FIXES.md](docs/E2E_ISSUES_AND_FIXES.md) — `ISS-001` 至 `ISS-019` 全量踩坑复盘与根治记录
+- [E2E_ISSUES_AND_FIXES.md](docs/E2E_ISSUES_AND_FIXES.md) — `ISS-001` 至 `ISS-024` 全量踩坑复盘与根治记录
 - [STITCH_UI_PLAYBOOK.md](docs/STITCH_UI_PLAYBOOK.md) — 按需懒加载 Google Stitch V2/V1 零 Schema UI 设计闭环手册
 
 ---

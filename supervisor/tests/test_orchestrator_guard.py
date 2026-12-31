@@ -203,7 +203,26 @@ def main() -> None:
         out_cp = json.loads(p_cp.stdout.decode("utf-8"))
         assert "injectSteps" in out_cp, f"Expected injectSteps under PYTHONUTF8=0, got {out_cp}"
 
-    print("ALL ORCHESTRATOR GUARD TESTS PASSED (19/19)!")
+        # 20. Malformed / truncated / empty stdin MUST return {"decision": "allow"} (never {} which Antigravity treats as DENY on PreToolUse/Stop)
+        for bad_stdin in (
+            '{"hookEventName": "PreToolUse", "truncated": ',
+            '{"hookEventName": "Stop", "truncated": ',
+            '{"hookEv',
+            "",
+            "[]",
+        ):
+            p_bad = subprocess.run(
+                [PY, str(GUARD)],
+                input=bad_stdin,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+                timeout=5,
+            )
+            assert json.loads(p_bad.stdout) == {"decision": "allow"}, (bad_stdin, p_bad.stdout)
+
+    print("ALL ORCHESTRATOR GUARD TESTS PASSED (20/20)!")
 
 
 def test_orchestrator_guard_suite():

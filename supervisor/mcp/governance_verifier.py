@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -216,6 +217,20 @@ def _execute_http_check(chk: dict[str, Any]) -> dict[str, Any]:
     url = str(chk.get("url") or "").strip()
     timeout_sec = max(2, min(30, int(chk.get("timeoutSec") or 10)))
     t0 = time.monotonic()
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        return {
+            "passed": False,
+            "exitCode": 1,
+            "attempts": 1,
+            "durationSec": 0.0,
+            "failReason": f"invalid_http_scheme: {url!r}",
+            "envPreconditionFailed": False,
+            "redactOutput": False,
+            "logPath": "",
+            "logSha256": "",
+            "stdoutExcerpt": "",
+            "stderrExcerpt": "",
+        }
     try:
         req = urllib.request.Request(url, method="GET")
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:

@@ -247,7 +247,7 @@ def test_p0_3_read_files_safe_session_dedup_and_p1_2_unknown_project_hint() -> N
         time.sleep(0.02)
         big_file.write_text(big_text + "\n# edited\n", encoding="utf-8")
         client.next_responses = [{"result": {"content": [{"type": "text", "text": big_text + "\n# edited\n"}], "isError": False}}]
-        r4 = bridge_srv.handle_rpc_request(
+        bridge_srv.handle_rpc_request(
             client,
             {
                 "jsonrpc": "2.0",
@@ -778,7 +778,7 @@ def test_v2_6_live_forensic_fixes() -> None:
             {"result": {"content": [{"type": "text", "text": chunk2}], "isError": False}},
             {"result": {"content": [{"type": "text", "text": chunk1}], "isError": False}},
         ]
-        r_d1 = bridge_srv.handle_rpc_request(
+        bridge_srv.handle_rpc_request(
             client,
             {"jsonrpc": "2.0", "id": 202, "method": "tools/call",
              "params": {"name": "read_files", "arguments": {"project": "RAG-Retrieval", "items": [{"path": "big_paged.py", "start_line": 1, "limit": 150}]}}},

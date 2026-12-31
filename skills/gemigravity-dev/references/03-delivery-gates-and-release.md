@@ -20,6 +20,7 @@ npm run adr:verify
 ```powershell
 py -3.14 -m pytest supervisor/tests/test_monorepo_ssot_invariants.py -q
 py -3.14 -m pytest supervisor/tests -q
+node local-runtime/engines/stage-gate.mjs --target . --profile py
 ```
 
 - **Critical Runtime Note**: Always invoke `py -3.14 -m pytest` (bare `python` resolves to Python 3.15 without `pytest`).
@@ -38,6 +39,7 @@ npm run test:stitch
 node test-repo-intel-mcp.mjs
 node test-harness-stdio-shim.mjs
 node test-sync-build-zip.mjs
+pwsh -NoProfile -ExecutionPolicy Bypass -File fix-winnat-ports.ps1 -CheckOnly
 cd ..
 ```
 

@@ -16,6 +16,7 @@ import urllib.request
 from typing import Any, Callable
 
 from .base import (
+    AdapterKind,
     NetworkSignal,
     TransportSnapshot,
     _opt_float,
@@ -28,8 +29,8 @@ from .cdp_observer import CdpObserverManager, get_default_cdp_manager
 class BrowserExtAdapter:
     """WorkerTransportAdapter backed by real-login Edge extension + loopback bridge."""
 
-    adapter_id = "browser_ext"
-    adapter_kind = "browser_ext"
+    adapter_id: str = "browser_ext"
+    adapter_kind: AdapterKind = "browser_ext"
 
     def __init__(
         self,
@@ -69,7 +70,10 @@ class BrowserExtAdapter:
                     headers["X-Supervisor-Token"] = tok
         except Exception:
             pass
-        req = urllib.request.Request(f"{self._bridge_base}{path}", headers=headers, method="GET")
+        full_url = f"{self._bridge_base}{path}"
+        if urllib.parse.urlsplit(full_url).scheme not in ("http", "https"):
+            return {"ok": False, "error": "invalid_bridge_url_scheme"}
+        req = urllib.request.Request(full_url, headers=headers, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")

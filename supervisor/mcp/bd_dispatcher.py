@@ -849,7 +849,7 @@ def session_state_from_worker_snap(worker_snap: dict[str, Any]) -> SessionState:
     tokens = int(snap.get("estimatedTrueContextTokens") or snap.get("contextTokens") or snap.get("context_tokens") or 0)
     turns = int(snap.get("turnCount") or snap.get("turn_count") or 0)
     dom_nodes = int(snap.get("domNodes") or snap.get("dom_nodes") or 0)
-    wd = snap.get("watchdog") if isinstance(snap.get("watchdog"), dict) else {}
+    wd = _raw_wd_852 if isinstance((_raw_wd_852 := snap.get("watchdog")), dict) else {}
     idle_ms = float(wd.get("idleMs") or 0.0)
     has_mcp = bool(snap.get("mcpConnected", True))
     return SessionState(
@@ -934,7 +934,7 @@ def should_reclaim_idle_heavy_worker(worker_snap: dict[str, Any], *, agent_manag
         return False, ""
     if int(worker_snap.get("composerDraftLen") or 0) > 0:
         return False, ""
-    wd = worker_snap.get("watchdog") if isinstance(worker_snap.get("watchdog"), dict) else {}
+    wd = _raw_wd_937 if isinstance((_raw_wd_937 := worker_snap.get("watchdog")), dict) else {}
     idle_sec = float(wd.get("idleMs") or 0.0) / 1000.0
     heap_mb = float(worker_snap.get("jsHeapUsedMB") or 0.0)
     ram_mb = float(worker_snap.get("rendererRamMb") or 0.0)
@@ -1503,7 +1503,7 @@ def _dispatch_to_edge_tab(
             if isinstance(probe_res, str):
                 probe_res = json.loads(probe_res)
             if isinstance(probe_res, dict):
-                w_snap = probe_res.get("worker") if isinstance(probe_res.get("worker"), dict) else probe_res
+                w_snap = _raw_ws if isinstance((_raw_ws := probe_res.get("worker")), dict) else probe_res
                 rot = prepare_managed_tab_for_subtask(
                     tab_id=tab_id,
                     worker_snap=w_snap,
@@ -1696,14 +1696,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     gate_parts = _parse_gate_cmd(args.gate_cmd)
-    dispatch_cb = lambda pool, prompt, sl, sn: _default_web_or_cli_dispatch(
-        pool, prompt, sl, sn, reset_session=args.new_session
-    )
-    judge_cb = (
-        None
-        if args.no_judge
-        else (lambda pool, prompt, sn: _default_judge_dispatch(pool, prompt, sn, judge_tab_override=args.judge_tab))
-    )
+
+    def dispatch_cb(pool: str, prompt: str, sl: Any, sn: Any) -> Any:
+        return _default_web_or_cli_dispatch(pool, prompt, sl, sn, reset_session=args.new_session)
+
+    def _judge_fn(pool: str, prompt: str, sn: Any) -> Any:
+        return _default_judge_dispatch(pool, prompt, sn, judge_tab_override=args.judge_tab)
+
+    judge_cb = None if args.no_judge else _judge_fn
     results = []
     for t in tasks[: max(1, args.max_tasks)]:
         res = execute_single_task(

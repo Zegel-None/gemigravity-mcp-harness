@@ -416,7 +416,7 @@
           return;
         }
         const interveneAct = (action === "intervene" && payload && payload.interveneAction) ? String(payload.interveneAction) : "";
-        if (action === "dispatch" || interveneAct === "rescue" || interveneAct === "select_model" || interveneAct === "new_chat") {
+        if (action === "dispatch" || interveneAct === "rescue" || interveneAct === "select_model" || interveneAct === "select_gemini_mode" || interveneAct === "new_chat") {
           try {
             const liveTab = await chrome.tabs.get(tabId);
             if (liveTab && !liveTab.active) {
@@ -558,7 +558,118 @@
     _netChainByTab.set(tabId, nextTask);
   }
 
+  async function performTrustedDebuggerClick(tabId, x, y, opts) {
+    if (!chrome.debugger || typeof chrome.debugger.attach !== "function") {
+      return { ok: false, error: "debugger_api_unavailable" };
+    }
+    const target = { tabId };
+    let attachedByUs = false;
+    const mouseClickAt = async (px, py) => {
+      const cx = Math.round(Number(px));
+      const cy = Math.round(Number(py));
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: cx,
+        y: cy,
+        button: "none",
+        buttons: 0,
+      });
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: cx,
+        y: cy,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      await new Promise((r) => setTimeout(r, 45));
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: cx,
+        y: cy,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+      return { x: cx, y: cy };
+    };
+    try {
+      try {
+        await chrome.debugger.attach(target, "1.3");
+        attachedByUs = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/already attached/i.test(msg)) {
+          return { ok: false, error: "debugger_attach_failed", detail: msg };
+        }
+      }
+      let composerNudged = false;
+      const ix = opts && Number.isFinite(Number(opts.inputX)) ? Number(opts.inputX) : null;
+      const iy = opts && Number.isFinite(Number(opts.inputY)) ? Number(opts.inputY) : null;
+      if (ix !== null && iy !== null && ix > 0 && iy > 0) {
+        await mouseClickAt(ix, iy);
+        await new Promise((r) => setTimeout(r, 60));
+        await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: " ",
+          code: "Space",
+          text: " ",
+          unmodifiedText: " ",
+          windowsVirtualKeyCode: 32,
+          nativeVirtualKeyCode: 32,
+        });
+        await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: " ",
+          code: "Space",
+          windowsVirtualKeyCode: 32,
+          nativeVirtualKeyCode: 32,
+        });
+        await new Promise((r) => setTimeout(r, 50));
+        await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: "Backspace",
+          code: "Backspace",
+          windowsVirtualKeyCode: 8,
+          nativeVirtualKeyCode: 8,
+        });
+        await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "Backspace",
+          code: "Backspace",
+          windowsVirtualKeyCode: 8,
+          nativeVirtualKeyCode: 8,
+        });
+        await new Promise((r) => setTimeout(r, 180));
+        composerNudged = true;
+      }
+      const clickedPos = await mouseClickAt(x, y);
+      return { ok: true, trustedClick: true, x: clickedPos.x, y: clickedPos.y, composerNudged };
+    } catch (err) {
+      return { ok: false, error: "debugger_click_failed", detail: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (attachedByUs) {
+        try { await chrome.debugger.detach(target); } catch {}
+      }
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg && msg.type === "supervisor:trusted_click") {
+      const tid = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : 0;
+      const tabUrl = sender && sender.tab && typeof sender.tab.url === "string" ? sender.tab.url : "";
+      const x = Number(msg.x);
+      const y = Number(msg.y);
+      if (tid <= 0 || !Number.isFinite(x) || !Number.isFinite(y) || !AI_HOST_RE.test((() => { try { return new URL(tabUrl).hostname; } catch { return ""; } })())) {
+        try { sendResponse({ ok: false, error: "invalid_trusted_click_target" }); } catch {}
+        return false;
+      }
+      performTrustedDebuggerClick(tid, x, y, { inputX: msg.inputX, inputY: msg.inputY }).then(
+        (res) => { try { sendResponse(res); } catch {} },
+        (err) => { try { sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }); } catch {} }
+      );
+      return true;
+    }
     if (msg && msg.type === "atp:turn_done") {
       fetch(ATP_BASE + "/atp/turn_done", {
         method: "POST",

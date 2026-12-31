@@ -6,17 +6,19 @@
  * currently active recipient without ever waking Antigravity for mechanical clicks.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__DIR, "..");
 export const DEFAULT_GROUP_PATH = path.join(REPO_ROOT, ".runtime", "blackboard", "mission-group.json");
+const SUPER_DIR = process.env.MCP_SUPERASSISTANT_DIR || path.join(os.homedir(), "mcp-superassistant");
 
 const BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || "http://127.0.0.1:17755";
 const BRIDGE_TOKEN_PATH =
   process.env.SUPERVISOR_BRIDGE_TOKEN_PATH ||
-  "C:/Users/Zegel/mcp-superassistant/supervisor-bridge.token";
+  path.join(SUPER_DIR, "supervisor-bridge.token");
 const GROUP_PATH = process.argv[2] || DEFAULT_GROUP_PATH;
 
 export function isAutoRescuableStuckComposer(insp) {

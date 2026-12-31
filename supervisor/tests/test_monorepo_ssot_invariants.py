@@ -26,7 +26,6 @@ if str(MCP_DIR) not in sys.path:
 
 import bd_dispatcher as disp  # noqa: E402
 import harness_policy  # noqa: E402
-import mode_state  # noqa: E402
 import supervisor_mcp as sup  # noqa: E402
 import token_ledger  # noqa: E402
 from transport import quota_policy  # noqa: E402

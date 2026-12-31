@@ -21,8 +21,9 @@ import re
 import sys
 import tempfile
 import time
+from collections.abc import Generator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 _MCP_DIR = Path(__file__).resolve().parent
 if str(_MCP_DIR) not in sys.path:
@@ -61,6 +62,7 @@ BROWSER_ALLOWED_INTERVENE_ACTIONS = frozenset(
         "reload",
         "new_session",
         "select_model",
+        "select_gemini_mode",
         "start_research",
         "dismiss_alert",
         "get_mode",
@@ -116,7 +118,7 @@ _CALLER_ROLE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextV
 
 
 @contextlib.contextmanager
-def caller_role_scope(role: str | None) -> Iterator[None]:
+def caller_role_scope(role: str | None) -> Generator[None, None, None]:
     if not role:
         yield
         return
@@ -178,7 +180,7 @@ def _normalize_pool(raw: Any) -> dict[str, Any]:
     strat = str(raw.get("strategy") or "priority_least_busy").strip().lower()
     pool["strategy"] = strat if strat in VALID_POOL_STRATEGIES else "priority_least_busy"
 
-    raw_roles = raw.get("roles") if isinstance(raw.get("roles"), dict) else {}
+    raw_roles = _raw_raw_roles_182 if isinstance((_raw_raw_roles_182 := raw.get("roles")), dict) else {}
     roles: dict[str, list[str]] = {"director": [], "worker": []}
     for rname, rlist in raw_roles.items():
         rk = str(rname or "").strip().lower()
@@ -192,7 +194,7 @@ def _normalize_pool(raw: Any) -> dict[str, Any]:
         roles[rk] = cleaned
     pool["roles"] = roles
 
-    raw_slots = raw.get("slots") if isinstance(raw.get("slots"), dict) else {}
+    raw_slots = _raw_raw_slots_196 if isinstance((_raw_raw_slots_196 := raw.get("slots")), dict) else {}
     slots: dict[str, dict[str, Any]] = {}
     for sid_raw, cfg in raw_slots.items():
         sid = str(sid_raw or "").strip()
@@ -219,7 +221,7 @@ def _normalize_pool(raw: Any) -> dict[str, Any]:
         slots[sid] = entry
     pool["slots"] = slots
 
-    raw_cds = raw.get("cooldowns") if isinstance(raw.get("cooldowns"), dict) else {}
+    raw_cds = _raw_raw_cds_223 if isinstance((_raw_raw_cds_223 := raw.get("cooldowns")), dict) else {}
     cooldowns: dict[str, dict[str, Any]] = {}
     for key_raw, cd in raw_cds.items():
         ck = str(key_raw or "").strip()
@@ -302,12 +304,12 @@ def normalize_state(raw: Any) -> dict[str, Any]:
         return state
     mode = str(raw.get("mode") or DEFAULT_MODE).strip().lower()
     state["mode"] = mode if mode in VALID_MODES else DEFAULT_MODE
-    bt = raw.get("boundTabs") if isinstance(raw.get("boundTabs"), dict) else {}
+    bt = _raw_bt_306 if isinstance((_raw_bt_306 := raw.get("boundTabs")), dict) else {}
     state["boundTabs"] = {
         "directorTabId": parse_opt_tab_id(bt.get("directorTabId")),
         "workerTabId": parse_opt_tab_id(bt.get("workerTabId")),
     }
-    dm_raw = raw.get("desiredModels") if isinstance(raw.get("desiredModels"), dict) else {}
+    dm_raw = _raw_dm_raw_311 if isinstance((_raw_dm_raw_311 := raw.get("desiredModels")), dict) else {}
     dm_dir = str(dm_raw.get("director") or "carbon").strip().lower()
     dm_wrk = str(dm_raw.get("worker") or "carbon").strip().lower()
     dm_clean: dict[str, str] = {
@@ -327,7 +329,7 @@ def normalize_state(raw: Any) -> dict[str, Any]:
     else:
         state["missionId"] = ""
     state["buildQuotaExhaustedAt"] = str(raw.get("buildQuotaExhaustedAt") or "").strip()
-    raw_prot = raw.get("protectedTabIds") if isinstance(raw.get("protectedTabIds"), list) else []
+    raw_prot = _raw_raw_prot_331 if isinstance((_raw_raw_prot_331 := raw.get("protectedTabIds")), list) else []
     prot_clean: list[int] = []
     for item in raw_prot:
         ptid = parse_opt_tab_id(item)
@@ -336,7 +338,7 @@ def normalize_state(raw: Any) -> dict[str, Any]:
     state["protectedTabIds"] = prot_clean
     raw_epoch = _safe_nonneg_int(raw.get("missionEpoch"))
     state["missionEpoch"] = raw_epoch if raw_epoch >= 1 else 1
-    raw_tseq = raw.get("turnSeqByTab") if isinstance(raw.get("turnSeqByTab"), dict) else {}
+    raw_tseq = _raw_raw_tseq_340 if isinstance((_raw_raw_tseq_340 := raw.get("turnSeqByTab")), dict) else {}
     tseq_clean: dict[str, int] = {}
     for tk, tv in raw_tseq.items():
         tid = parse_opt_tab_id(tk)
@@ -357,7 +359,7 @@ def advisory_file_lock(
     stale_sec: float = 15.0,
     *,
     fail_on_timeout: bool = False,
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Cross-process lightweight advisory lockfile for read-modify-write safety on Windows/POSIX."""
     target.parent.mkdir(parents=True, exist_ok=True)
     lock_path = target.with_name(f".{target.name}.lock")
@@ -498,7 +500,8 @@ def update_mode_state(
                 raise ValueError(f"invalid mode: {mode!r} (allowed: {VALID_MODES})")
             state["mode"] = m
         if clear_bound_tabs:
-            state["boundTabs"] = {"directorTabId": None, "workerTabId": None}
+            bound_reset: dict[str, int | None] = {"directorTabId": None, "workerTabId": None}
+            state["boundTabs"] = bound_reset
             state["missionEpoch"] = max(1, _safe_nonneg_int(state.get("missionEpoch"))) + 1
         if director_tab_id is not ...:
             state["boundTabs"]["directorTabId"] = parse_opt_tab_id(director_tab_id)
@@ -700,7 +703,7 @@ def resolve_slot_id_for_tab(state: dict[str, Any], tab_id: int | None) -> str:
 
 
 def get_subagent_tab_ids(state: dict[str, Any]) -> set[int]:
-    subs = state.get("subagents") if isinstance(state.get("subagents"), dict) else {}
+    subs = _raw_subs_704 if isinstance((_raw_subs_704 := state.get("subagents")), dict) else {}
     ids: set[int] = set()
     for k, v in subs.items():
         tid = parse_opt_tab_id(v.get("tabId") if isinstance(v, dict) else k)
@@ -768,15 +771,15 @@ def unregister_subagent(
 
 
 def get_bound_tab_ids(state: dict[str, Any]) -> set[int]:
-    bt = state.get("boundTabs") if isinstance(state.get("boundTabs"), dict) else {}
+    bt = _raw_bt_772 if isinstance((_raw_bt_772 := state.get("boundTabs")), dict) else {}
     ids: set[int] = set()
     for key in ("directorTabId", "workerTabId"):
         tid = parse_opt_tab_id(bt.get(key))
         if tid is not None:
             ids.add(tid)
     ids.update(get_subagent_tab_ids(state))
-    pool = state.get("pool") if isinstance(state.get("pool"), dict) else {}
-    slots = pool.get("slots") if isinstance(pool.get("slots"), dict) else {}
+    pool = _raw_pool_779 if isinstance((_raw_pool_779 := state.get("pool")), dict) else {}
+    slots = _raw_slots_780 if isinstance((_raw_slots_780 := pool.get("slots")), dict) else {}
     for cfg in slots.values():
         if not isinstance(cfg, dict):
             continue
@@ -792,7 +795,7 @@ def get_bound_tab_ids(state: dict[str, Any]) -> set[int]:
 
 
 def is_half_bound(state: dict[str, Any]) -> bool:
-    bt = state.get("boundTabs") if isinstance(state.get("boundTabs"), dict) else {}
+    bt = _raw_bt_796 if isinstance((_raw_bt_796 := state.get("boundTabs")), dict) else {}
     d = parse_opt_tab_id(bt.get("directorTabId"))
     w = parse_opt_tab_id(bt.get("workerTabId"))
     return (d is None) != (w is None)
@@ -958,7 +961,7 @@ def check_caller_permission(
                 "mode": mode,
                 "allowedActions": sorted(BROWSER_ALLOWED_SUBAGENT_ACTIONS),
             }
-        bt = eff_state.get("boundTabs") if isinstance(eff_state.get("boundTabs"), dict) else {}
+        bt = _raw_bt_962 if isinstance((_raw_bt_962 := eff_state.get("boundTabs")), dict) else {}
         if not (parse_opt_tab_id(bt.get("directorTabId")) or parse_opt_tab_id(bt.get("workerTabId"))):
             return {
                 "allowed": False,
@@ -983,8 +986,8 @@ def check_caller_permission(
         return {"allowed": True, "caller": "browser", "mode": mode}
 
     if tool_name == "web_dispatch_task":
-        image_paths = args.get("image_paths") if isinstance(args.get("image_paths"), list) else []
-        file_paths = args.get("file_paths") if isinstance(args.get("file_paths"), list) else []
+        image_paths = _raw_image_paths_987 if isinstance((_raw_image_paths_987 := args.get("image_paths")), list) else []
+        file_paths = _raw_file_paths_988 if isinstance((_raw_file_paths_988 := args.get("file_paths")), list) else []
         if image_paths or file_paths:
             return {
                 "allowed": False,
@@ -1034,7 +1037,7 @@ def is_tab_agent_managed(state: dict[str, Any] | None, tab_id: int, app_id: str 
     raw_mode = str(state.get("mode") or DEFAULT_MODE).strip().lower()
     if raw_mode == "disabled":
         return False
-    raw_prot = state.get("protectedTabIds") if isinstance(state.get("protectedTabIds"), list) else []
+    raw_prot = _raw_raw_prot_1038 if isinstance((_raw_raw_prot_1038 := state.get("protectedTabIds")), list) else []
     for item in raw_prot:
         if parse_opt_tab_id(item) == tid:
             return False
@@ -1043,17 +1046,17 @@ def is_tab_agent_managed(state: dict[str, Any] | None, tab_id: int, app_id: str 
     if tid in norm.get("protectedTabIds", []):
         return False
 
-    bt = norm.get("boundTabs") if isinstance(norm.get("boundTabs"), dict) else {}
+    bt = _raw_bt_1047 if isinstance((_raw_bt_1047 := norm.get("boundTabs")), dict) else {}
     if parse_opt_tab_id(bt.get("workerTabId")) == tid:
         return True
 
-    pool = norm.get("pool") if isinstance(norm.get("pool"), dict) else {}
-    slots = pool.get("slots") if isinstance(pool.get("slots"), dict) else {}
+    pool = _raw_pool_1051 if isinstance((_raw_pool_1051 := norm.get("pool")), dict) else {}
+    slots = _raw_slots_1052 if isinstance((_raw_slots_1052 := pool.get("slots")), dict) else {}
     for cfg in slots.values():
         if isinstance(cfg, dict) and bool(cfg.get("enabled", True)) and parse_opt_tab_id(cfg.get("tabId")) == tid:
             return True
 
-    subs = norm.get("subagents") if isinstance(norm.get("subagents"), dict) else {}
+    subs = _raw_subs_1057 if isinstance((_raw_subs_1057 := norm.get("subagents")), dict) else {}
     if str(tid) in subs:
         return True
     for sub_cfg in subs.values():
@@ -1068,7 +1071,7 @@ def get_tab_watermarks(state: dict[str, Any] | None, tab_id: int) -> dict[str, i
     norm = normalize_state(state) if isinstance(state, dict) else _default_state()
     tid = parse_opt_tab_id(tab_id)
     epoch = max(1, _safe_nonneg_int(norm.get("missionEpoch")) or 1)
-    tseq_map = norm.get("turnSeqByTab") if isinstance(norm.get("turnSeqByTab"), dict) else {}
+    tseq_map = _raw_tseq_map_1072 if isinstance((_raw_tseq_map_1072 := norm.get("turnSeqByTab")), dict) else {}
     seq = _safe_nonneg_int(tseq_map.get(str(tid))) if tid is not None else 0
     return {"missionEpoch": epoch, "turnSeq": seq}
 

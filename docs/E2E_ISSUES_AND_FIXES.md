@@ -147,6 +147,55 @@
 - **根因/后续方向**：`MCP-SuperAssistant-G` 的 Auto-Execute 观察器在 DOM 重绘瞬间重复触发了同一张未标记已执行的卡片；待后续在本地网关层（或扩展 `background.js` 补丁）加 5 秒内相同 `(tool, argsHash)` 请求去重缓存即可根治。
 - **状态**：`已实盘取证记录 / 待纳入下一轮网关幂等去重`
 
+### ISS-020 [P0 · 2026-12-30 已修复] · AI Studio Build 发送键「假锁定」（`sendButtonAriaDisabled="true"`），并非额度耗尽！
+- **复现与纠偏来源**：2026-12-29 夜间至 12-30 凌晨在 `ComplianceRAG` Build App（`0a0cd0f1-b2bc-4aaa-9d65-1d644d6609e9`）连续跑完两轮重任务后，新打开该 App 标签页（含 `?showCode=true`）并执行 `new_session` / 文本派发时，扩展持续返回 `send_button_disabled`（`sendButtonAriaDisabled="true"`），导致调度侧误判为 Build 已限额/锁死并提前切去 Gemini Web。**经用户 2026-12-30 实盘核实：Build 并无限额，发送键仅处于前端 `aria-disabled="true"` 假锁定状态，直接点击灰色发送键即可提交！**
+- **已落地修复（三重门槛判定 + 机械强点灰键）**：
+  1. **三重判定 SSOT（`quota_policy.py:evaluate_build_quota_triple_check` + `supervisor_content.js:evaluateBuildQuotaTripleCheck`）**：仅当 **(1) HTTP 429 / 配额信号**、**(2) 后台 Build 额度记录已耗尽（`buildQuotaExhaustedAt` 当日周期未重置或活跃 Build slot cooldown）**、**(3) 发送键灰显**三者**同时为真**时，才判定为 `build_quota_exhausted_confirmed` 拒绝发送；
+  2. **机械强点破除假锁定（`supervisor_content.js:mechanicalForceClickSendButton` + `supervisor_background.js:performTrustedDebuggerClick`）**：在 `dispatch` 与 `rescue` 路径中，只要前两项条件未同时成立，即使发送键呈现 `aria-disabled="true"` 灰色假锁定，也机械执行 MAIN-world 同步 + DOM 点击，并在合成事件（`isTrusted=false`）被拒时自动经 `chrome.debugger`（`Input.dispatchMouseEvent`）向按钮坐标发送后台原生 `isTrusted=true` 鼠标点击并立刻 `detach`（不抢焦点，最多 2 轮，确认草稿清空或 Stop 出现）；
+  3. **后台额度透传与可观测性（`supervisor_mcp.py:_get_backend_build_quota_state` / `_build_quota_rpc_fields`）**：`web_dispatch_task`、`nudge`、`rescue`、`watch_worker.py`（自动救场、丢包催促改走 `dispatch`、压缩重注）与 `ai_studio_rescue_retry.py` 统一向扩展透传 `desiredModel` 与 `backendBuildQuotaExhausted`（精确匹配 `account:<acct>` / `tab:<id>` / 多账号隔离并排除纯 Gemini 账号冷却），并在 `quota_status` 中同步暴露 `buildQuota`。
+- **状态**：`已修复并纳入 VM + pytest 回归测试`
+
+### ISS-021 [P0/P1 · 2026-12-31 已修复] · Gemini Web 任务模式静默回退裸 Chat + `:3008` Streamable HTTP 原生远程 MCP 握手兼容性加固
+- **复现与根因**：
+  1. **Gemini Web 任务模式与原生 MCP 探测断层**：`supervisor_content.js` 中 `findGeminiWorkModePair` 未剥离 `<mat-icon>`/`<svg>`/`.badge` 字体连字且存在 `!txt && CHAT_RE.test(aria)` 短路，未穿透 Shadow DOM / `mat-button-toggle` / 单下拉切换器，且 `dispatch` 在 `turnCount === 0` 时传了 `waitForMount: false`；当切换器未检出且 `:3008` 原生连接器未挂载时，静默在无任何工具的裸 `chat` 模式下发出提示词；
+  2. **`:3008` Streamable HTTP 协议细节不兼容云端探针**：`streamable-mcp-hub.mjs` 原先采用 `sessionIdGenerator: undefined` 纯无状态模式（`initialize` 不返回 `Mcp-Session-Id`），对仅带 `Accept: application/json` 的 `POST` 请求返回 `HTTP 406 Not Acceptable`，非 `OPTIONS` 响应缺少 CORS 暴露头，且部分下游工具 `annotations` 含空字段 / 缺 `additionalProperties: false`；
+  3. **配套白名单与遥测缺口**：油猴脚本严格模式白名单缺 `file_skeleton`、`ast_search`、`peer_send` 及 `omniroute`/`tailebbb35`/`tailscale`；`harness-stdio-shim.mjs` 拦截 `BLIND_READ_BLOCKED` / `SPIN_LOOP_BLOCKED` 时未写 `errorPreview`；Tailscale Funnel 存在 `/` 与 `/mcp` 双重冗余路由。
+- **已落地修复**：
+  1. **`supervisor_content.js`**：新增 `closestDeep` + `collectDeepNodes` + `cleanNodeLabel` 剥离图标/徽章并全链路穿透 Shadow DOM（含侧栏子树剪枝与 `+` 菜单项深层扫描），修复 `aria-label` 短路，扩展 `TASK_RE` 覆盖 `任务|Tasks?|Agent|Spark`（含 `Beta`）与单下拉模式切换器；`turnCount === 0` 时开启 `waitForMount: true`（`3500ms`），自动检查 `+` 菜单挂载 MCP 连接器，并在 `reqWorkMode === "task"` 且模式未就绪且原生 MCP 未挂载时 Fail-Closed 返回 `gemini_task_mode_and_mcp_unready`；
+  2. **`streamable-mcp-hub.mjs` + `peer-send-tool.mjs` + `lean-fs-mcp.mjs`**：实现有状态 `Mcp-Session-Id` 会话池（30 分钟空闲回收 + `DELETE` 销毁 + 失败批量 `initialize` 零泄漏 + `409/406` `GET` 零误杀活跃 SSE + 无会话头平滑无状态回退）、`POST` `Accept` 自动补齐（彻底消除 `HTTP 406`）、全路由 CORS 与 `Mcp-Session-Id` 暴露头、`GET` SSE 20s `: keepalive` 心跳、11 个工具全量 4 布尔 `annotations` + `additionalProperties: false`、下游 `2025-06-18` 协议握手、RFC 9728 `X-Forwarded-Proto` OAuth 元数据修正、多层 URL 编码宽容脱敏请求日志（`redactSecrets`）及重复启动 `/healthz` 自检退避；
+  3. **油猴 `v6.4.4` + `harness-stdio-shim.mjs` + Funnel 路由**：补齐白名单、补写 `errorPreview`、重置 Tailscale Funnel 为单一 `/` -> `http://127.0.0.1:3008` 路由。
+- **状态**：`已修复并通过本地 :3008 + Tailscale Funnel 实盘 HTTP 探针及全量单测验收`
+
+### ISS-022 [P0 · 2026-12-31 已修复] · 实盘 `<side-navigation-v2>` 包裹 `<chat-window>` 误剪枝 `<chat-spark-toggle>` / `+` 菜单 + `#harness-mcp-v6-badge` 伪造 `nativeStreamableMcpMounted: true`
+- **复现与根因**：
+  1. **`<side-navigation-v2>` 顶层包裹树误剪枝**：Google Gemini Web 实盘 Angular DOM 将 `<bard-sidenav-container><bard-sidenav-content><chat-window>`（含输入框、`<chat-spark-toggle>` 对话/任务切换器与 `+` 工具按钮）全部包裹在顶层 `<side-navigation-v2>` 元素内；原先 `TURN_OR_NAV_SEL` / `isIgnoredScope` / `isIgnoredPlusScope` 将 `side-navigation-v2` 列入侧边栏跳过选择器，导致 `collectDeepNodes` 在根节点一层直接把整棵主聊天区剪枝，完全扫不到 `<chat-spark-toggle>` 与 `+` 按钮；
+  2. **油猴悬浮徽章伪造原生 MCP 已挂载 + 绕过 Fail-Closed**：挂载在 `document.body` 上的油猴自动确认徽章 `#harness-mcp-v6-badge`（文本 `"MCP Allow v6.4.x"` 命中 `harness[-_ ]?mcp`）未被 `EXT_SCOPE_SEL` 排除，导致 `detectNativeStreamableMcp("gemini")` 恒返回假阳性 `true`；叠加原逻辑在 `nativeMcpMounted === true` 时未对 `reqWorkMode === "task"` 强制拦截，致使 `<chat-spark-toggle>` 被剪枝漏检后仍静默落入裸 `对话 (Chat)` 模式提交；
+  3. **`<gem-segmented-button>` 选中态类名与 `Helium` 降级正则对齐**：实盘 `<chat-spark-toggle>` 使用 `<gem-segmented-button class="gem-segmented-button gem-segmented-button-selected">` 标记当前选中模式（子 `<button>` 无 `aria-pressed`）；此外 `supervisor_content.js:readUiSelectedModel` 弱模型正则漏同步 `ISS-015` 的 `helium` / `基础`。
+- **已落地修复**：
+  1. **精确侧栏剪枝（`supervisor_content.js`）**：从 `TURN_OR_NAV_SEL`、`isIgnoredScope`、`isIgnoredPlusScope` 及诊断 `ignored` 选择器中移除外层容器 `side-navigation-v2`，仅精确剪枝真正的侧边栏抽屉 `side-navigation-content, bard-sidenav`；
+  2. **排除油猴徽章 + 严格 Fail-Closed `geminiMode: "task"`**：将 `#harness-mcp-v6-badge, [id^="harness-mcp"]` 加入全部 `EXT_SCOPE_SEL` / `isExt` / `isExtNode`；当 `reqWorkMode === "task"` 且切换器未就绪时，无论 `nativeMcpMounted` 是否为真一律 Fail-Closed 拒发（已挂载返回 `gemini_work_mode_toggle_not_found`，未挂载返回 `gemini_task_mode_and_mcp_unready`），并将首轮水合等待上限提升至 `waitMs: 10000` 并附带 `workModeDiagnostics`；
+  3. **`gem-segmented-button-selected` 识别 + `Helium`/`基础` 降级对齐 + VM Test C9h**：`isWorkModeBtnSelected` 支持向上穿透 `gem-segmented-button` 并匹配 `gem-segmented-button-selected`；`readUiSelectedModel` 补齐 `helium` 与 `基础`（与 `supervisor_mcp.py:_AUTO_OR_WEAK_GEMINI_MODEL_RE` 1:1 对齐）；`test_supervisor_bridge.mjs` 新增实盘 DOM 同构回归用例 `Test C9h`（`45/45` 全绿）。
+- **状态**：`已修复并在 Gemini Web 任务模式 + :3008 Streamable HTTP MCP 实盘独立盲审与全量门禁验收通过`
+
+### ISS-023 [P0 · 2026-12-31 已修复] · `watch_worker.py` 在 Gemini Web `:3008` 活跃执行工具期间忽略 `--frozen-generating-sec` 且漏关联 `streamable-*` 遥测（`180s` 误报 `generating_hung_placeholder`）
+- **复现与根因**：
+  1. **硬编码 `threshold_sec=180.0` 覆盖 `--frozen-generating-sec`**：`watch_worker.py:run_watcher` 仅将 `frozen_generating_sec` 传入 `evaluate_snapshot`，却在 `is_placeholder_generating_hung(...)` 调用处硬编码 `threshold_sec=180.0`，导致传入 `--frozen-generating-sec 900` 仍在 `180s` 提前触发 `generating_hung_placeholder`；
+  2. **无 `tabId` 网关遥测被 `_read_telemetry_summary(tab_id=...)` 全量丢弃**：`:3008`（`streamable-*`）与 `:3006`（`edge3006-*`）经 `harness-stdio-shim.mjs` 写入 `tool-telemetry.jsonl` 时仅携带 `server` 前缀而不含浏览器 `tabId`，原 `_read_telemetry_summary` 在 `row_tab is None` 时直接 `continue`，导致 `watch_worker.py` 输出 `lastToolCallAgeSec: null`，且 `is_placeholder_generating_hung` 未检查近期活跃工具调用。
+- **已落地修复**：
+  1. **按通道关联网关遥测（`supervisor_mcp.py:_read_telemetry_summary` / `_telemetry_server_matches_channel`）**：新增可选 `channel_mode` 参数——在保留显式 `tabId` 跨标签严格隔离的前提下，当 `row_tab is None` 时自动为 `gemini` 关联 `streamable-*` / `peer-send` 遥测、为 `aistudio*` 关联 `edge3006-*` 遥测，并兼容 `durationMs` 与 `errorPreview` 字段；
+  2. **遵守 `--frozen-generating-sec` + 活跃工具抑制误报（`watch_worker.py:is_placeholder_generating_hung` / `run_watcher` / `run_direct_pair_watcher`）**：`run_watcher` 将 `threshold_sec=frozen_generating_sec` 与 `last_tool_call_age_sec=telem.get("lastToolCallAgeSec")` 传入 `is_placeholder_generating_hung`；只要近期 `:3008` 工具调用年龄 `< threshold_sec` 即抑制空回复/占位文案假死误报，并补齐 `test_iss023_gemini_3008_streamable_telemetry_and_frozen_generating_sec` 回归单测。
+- **状态**：`已修复并通过全量 pytest (110/110) 验收`
+
+### ISS-024 [P0 · 2027-01-01 已修复] · Google Gemini 云端跨轮复用 `Mcp-Session-Id` 超 30 分钟（实盘 96 分钟）及 `streamable-3008` 重启丢失内存会话导致 `POST /mcp/<secret> rpc=tools/list` 返回 `HTTP 404`（当轮 0 本地 MCP 工具）
+- **复现与实盘日志锚点（`.runtime/logs/streamable-3008.log` @ `2026-12-31T15:56:40.386Z` & `16:41:33.796Z`）**：
+  - Google Gemini 后端跨轮次长连接池化复用 `Mcp-Session-Id` 远超 30 分钟（实测 `sid=9217c0ca-10fd-440f-8fc1-e6bec2007c6f` 空闲 96 分钟后直接发起 `POST /mcp/<secret> rpc=tools/list proto=2025-11-25`）。
+  - 因 `local-runtime/streamable-mcp-hub.mjs` 原默认 `SESSION_IDLE_TTL_MS = 30 * 60 * 1000`（30 分钟）且仅在进程内存中保存会话，过期或 `streamable-3008` 重启后 `tools/list` 返回 `HTTP 404`；Google 虽随即重发 `initialize` + `notifications/initialized` 建立新会话（`sid=ccd591c6-...`）并 `DELETE` 旧会话，**但在当前轮次不会重试 `tools/list`**，直接导致该轮 Gemini 在 `0` 本地 MCP 工具状态下裸跑！
+- **已落地修复（兼顾 MCP `2025-11-25` 规范与 `404` 安全边界）**：
+  1. **默认空闲 TTL 提升至 24 小时（`local-runtime/streamable-mcp-hub.mjs`）**：`DEFAULT_SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000`（支持 `HARNESS_MCP_SESSION_TTL_MS` 环境变量覆盖并带 `NaN`/非法值防自旋校验）；
+  2. **零密钥会话元数据原子落盘与透明重水合（`.runtime/streamable-3008-sessions.json`）**：仅持久化活跃未过期会话的纯元数据（`sid`、`createdAt`、`lastActivityAt`、`protocolVersion`——**零密钥、零 URL、零鉴权头**），采用临时文件原子重命名写盘，在显式 `DELETE`、TTL 过期与容量淘汰时立即清理磁盘记录（优雅 `close()` 先刷盘保留活跃会话再关内存传输层；隔离单测支持 `sessionsFile` / `--sessions-file` / `HARNESS_MCP_SESSIONS_FILE`）；Hub 启动及首包请求时通过内存合成 Web Standard `initialize` + `notifications/initialized` 透明重水合有效会话，重启后池化 `tools/list` / `tools/call` / `GET` SSE 直接 `200 OK`，而未知/伪造或已 `DELETE`/过期会话仍严格返回 `HTTP 404`；
+  3. **同轮独立红队盲审顺带加固**：修复 `watch_worker.py:evaluate_direct_pair` 双标签 `w_telem`/`d_telem` 跨通道活跃工具年龄串扰、`supervisor_mcp.py` 中 `nudge(inject_instructions="never"|"always")` 绕过 Gemini 弱模型 Fail-Closed 拦截与 `web_subagent(spawn)` 切模/派发失败槽位泄漏、`supervisor_content.js:select_model` 图标连字（`flash_on`）清洗与 `model_option_disabled` 快败，以及 `governance_verifier.py` / `openai_compat_adapter.py` / `supervisor_mcp.py` 的 `urllib` `http`/`https` 协议白名单校验。
+- **状态**：`已修复并通过 test-streamable-mcp-hub.mjs (5/5)、VM bridge (47/47) 与全量 pytest 回归验收（注：外部宿主可在空闲时重启一次 streamable-3008 加载新会话持久化代码）`
+
 ---
 
 ## 三、`agy-powertools`（v2.20.12）裁决归档（Carbon 源码级核验结论）

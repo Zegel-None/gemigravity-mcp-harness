@@ -119,14 +119,28 @@ def parse_network_signal(raw: Any) -> NetworkSignal:
         return NetworkSignal()
 
     src_raw = str(raw.get("source") or "none").strip().lower()
-    source: Literal["main_tap", "cdp", "api", "none"]
-    if src_raw in ("main_tap", "cdp", "api", "none"):
-        source = src_raw  # type: ignore[assignment]
-    else:
-        source = "none"
+    source: Literal["main_tap", "cdp", "api", "none"] = "none"
+    if src_raw == "main_tap":
+        source = "main_tap"
+    elif src_raw == "cdp":
+        source = "cdp"
+    elif src_raw == "api":
+        source = "api"
 
     phase_raw = str(raw.get("phase") or "unknown").strip().lower()
-    phase: StreamPhase = phase_raw if phase_raw in VALID_STREAM_PHASES else "unknown"  # type: ignore[assignment]
+    phase: StreamPhase = "unknown"
+    if phase_raw == "idle":
+        phase = "idle"
+    elif phase_raw == "request_sent":
+        phase = "request_sent"
+    elif phase_raw == "streaming":
+        phase = "streaming"
+    elif phase_raw == "completed":
+        phase = "completed"
+    elif phase_raw == "http_error":
+        phase = "http_error"
+    elif phase_raw == "network_failed":
+        phase = "network_failed"
 
     def _pick(*keys: str) -> Any:
         for k in keys:

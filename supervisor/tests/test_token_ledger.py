@@ -217,8 +217,6 @@ def test_bridge_write_telemetry_and_mcp_token_stats() -> None:
 
 def test_round2_audit_regressions() -> None:
     """Regressions for R2-H1, R2-H2, R2-H8 (OverflowError / byTab unknown / TZ / turn_uid / bridge NaN), R2-H13."""
-    import time
-
     tl.reset_in_memory_state()
     with tempfile.TemporaryDirectory() as tmp:
         lp = Path(tmp) / "r2_ledger.jsonl"
@@ -448,7 +446,7 @@ def test_v1411_gemini_snapshot_metering_and_quota_cache() -> None:
             # Peak DOM chars never shrink under virtualization
             assert st1["peakDomContextChars"] == 420000
             assert st1["observedModelTurns"] == 1
-            rows = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
+            rows = [json.loads(ln) for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             assert len(rows) == 1
             assert rows[0]["site"] == "Gemini" and rows[0]["rpc_method"] == "gemini_heartbeat_x1"
             assert rows[0]["usage_source"] == "gemini_snapshot_delta"
@@ -469,7 +467,7 @@ def test_v1411_gemini_snapshot_metering_and_quota_cache() -> None:
                 },
                 now_ts=1060.0,
             )
-            rows2 = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
+            rows2 = [json.loads(ln) for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             assert len(rows2) == 2
             assert rows2[1]["rpc_method"] == "gemini_heartbeat_x2" and rows2[1]["model"] == "gemini-4-hydrogen"
 
@@ -488,7 +486,7 @@ def test_v1411_gemini_snapshot_metering_and_quota_cache() -> None:
                 },
                 now_ts=1090.0,
             )
-            rows3 = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
+            rows3 = [json.loads(ln) for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             assert len(rows3) == 2
 
             # 5. Gemini usage-page quota snapshot persists to gemini-quota-state.json
@@ -527,7 +525,7 @@ def test_v1411_gemini_snapshot_metering_and_quota_cache() -> None:
                 },
                 now_ts=1250.0,
             )
-            rows4 = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
+            rows4 = [json.loads(ln) for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             assert len(rows4) == 2, f"Switching URL must not bill historical turns, got {len(rows4)}"
 
             # Advance 4 turns (turnCount 36 -> 44, contextTextChars 350000 -> 490000 -> midpoint 420000 chars ~= 120K tok/turn * 4 = 480K, NOT 560K)
@@ -545,7 +543,7 @@ def test_v1411_gemini_snapshot_metering_and_quota_cache() -> None:
                 },
                 now_ts=1300.0,
             )
-            rows5 = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
+            rows5 = [json.loads(ln) for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             assert len(rows5) == 3
             assert rows5[2]["rpc_method"] == "gemini_heartbeat_x4"
             assert 450000 <= rows5[2]["prompt_tokens"] <= 510000, f"Expected trapezoidal midpoint ~480K, got {rows5[2]['prompt_tokens']}"

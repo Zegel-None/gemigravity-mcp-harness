@@ -425,7 +425,7 @@ class CdpTabObserver:
                 return
 
             if method == "Page.frameNavigated":
-                frame = params.get("frame") if isinstance(params.get("frame"), dict) else {}
+                frame = _raw_frame_428 if isinstance((_raw_frame_428 := params.get("frame")), dict) else {}
                 # Only rotate buffers on main-frame new-document navigation (ignore SPA same-doc routes)
                 if not frame.get("parentId"):
                     self.url = str(frame.get("url") or self.url)
@@ -442,15 +442,15 @@ class CdpTabObserver:
                 return
 
             if method == "Runtime.exceptionThrown":
-                details = params.get("exceptionDetails") if isinstance(params.get("exceptionDetails"), dict) else {}
-                exc_obj = details.get("exception") if isinstance(details.get("exception"), dict) else {}
+                details = _raw_details_445 if isinstance((_raw_details_445 := params.get("exceptionDetails")), dict) else {}
+                exc_obj = _raw_exc_obj_446 if isinstance((_raw_exc_obj_446 := details.get("exception")), dict) else {}
                 text = str(exc_obj.get("description") or details.get("text") or "Runtime.exceptionThrown")[:260]
                 self._console_errors.append({"ts": now, "text": text})
                 return
 
             if method == "Network.requestWillBeSent":
                 req_id = str(params.get("requestId") or "")
-                req = params.get("request") if isinstance(params.get("request"), dict) else {}
+                req = _raw_req_453 if isinstance((_raw_req_453 := params.get("request")), dict) else {}
                 url = str(req.get("url") or "")
                 if not req_id or not _AI_RPC_URL_RE.search(url):
                     return
@@ -488,9 +488,9 @@ class CdpTabObserver:
                 rec = self._inflight.get(req_id)
                 if rec is None:
                     return
-                resp = params.get("response") if isinstance(params.get("response"), dict) else {}
+                resp = _raw_resp_491 if isinstance((_raw_resp_491 := params.get("response")), dict) else {}
                 status = int(resp.get("status") or 0) or None
-                headers = resp.get("headers") if isinstance(resp.get("headers"), dict) else {}
+                headers = _raw_headers_493 if isinstance((_raw_headers_493 := resp.get("headers")), dict) else {}
                 retry_after = None
                 for hk, hv in headers.items():
                     if str(hk).lower() == "retry-after":

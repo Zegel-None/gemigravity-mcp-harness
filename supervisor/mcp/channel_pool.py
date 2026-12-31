@@ -23,6 +23,7 @@ import mode_state
 from transport.base import (
     NetworkSignal,
     WorkerTransportAdapter,
+    _opt_int,
     classify_error_retryable,
 )
 from transport.quota_policy import CooldownState, classify_quota_cooldown
@@ -138,7 +139,8 @@ class ChannelPool:
         slots = eff_pool.get("slots") or {}
         strategy = str(eff_pool.get("strategy") or "priority_least_busy").strip().lower()
 
-        role_ids = roles.get(role) if isinstance(roles.get(role), list) else []
+        raw_role_ids = roles.get(role)
+        role_ids = raw_role_ids if isinstance(raw_role_ids, list) else []
         candidates: list[dict[str, Any]] = []
         for sid in role_ids:
             cfg = slots.get(sid)
@@ -276,10 +278,11 @@ class ChannelPool:
             if adapter is None:
                 attempts.append({"slotId": sid, "error": "adapter_not_registered"})
                 continue
-            if adapter.adapter_kind == "openai_compat_api" and hasattr(adapter, "configure_slot"):
+            conf_fn = getattr(adapter, "configure_slot", None)
+            if adapter.adapter_kind == "openai_compat_api" and callable(conf_fn):
                 cur_cfg = getattr(adapter, "_get_slot_cfg", lambda _s: None)(sid)
                 if cur_cfg != slot:
-                    adapter.configure_slot(sid, slot)  # type: ignore[attr-defined]
+                    conf_fn(sid, slot)
 
             with self._lock:
                 self._busy_counts[sid] = self._busy_counts.get(sid, 0) + 1
@@ -300,7 +303,7 @@ class ChannelPool:
 
             last_res = res if isinstance(res, dict) else {"ok": False, "error": str(res)}
             err_text = str(last_res.get("error") or last_res.get("detail") or "unknown_error")
-            http_status = last_res.get("httpStatus")
+            http_status = _opt_int(last_res.get("httpStatus"))
             explicit_retryable = last_res.get("retryable")
             if isinstance(explicit_retryable, bool):
                 retryable = explicit_retryable

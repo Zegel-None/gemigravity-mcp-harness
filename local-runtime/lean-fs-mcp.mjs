@@ -203,6 +203,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           contextLines: { type: 'integer', minimum: 0, maximum: 10 },
         },
         required: ['path'],
+        additionalProperties: false,
       },
     },
     {
@@ -213,10 +214,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: 'object',
         properties: {
           path: { type: 'string' },
-          edits: { type: 'array', items: { type: 'object', properties: { oldText: { type: 'string' }, newText: { type: 'string' } }, required: ['oldText', 'newText'] } },
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { oldText: { type: 'string' }, newText: { type: 'string' } },
+              required: ['oldText', 'newText'],
+              additionalProperties: false,
+            },
+          },
           dryRun: { type: 'boolean' },
         },
         required: ['path'],
+        additionalProperties: false,
       },
     },
     {
@@ -231,6 +241,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           append: { type: 'boolean' },
         },
         required: ['path', 'content'],
+        additionalProperties: false,
       },
     },
   ],

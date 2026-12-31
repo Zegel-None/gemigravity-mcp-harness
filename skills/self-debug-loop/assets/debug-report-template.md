@@ -43,4 +43,4 @@ X because Y, Y because Z, my fix changes Z.
 ## Meta-check
 
 Reasoning errors nearly made, and the evidence that corrected each:
-- <error> → <correcting evidence>
+- `<error>` → `<correcting evidence>`

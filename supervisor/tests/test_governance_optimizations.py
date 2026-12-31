@@ -728,7 +728,9 @@ def main() -> int:
 
 
 def test_governance_optimizations_suite():
-    import importlib.util, pathlib, subprocess
+    import importlib.util
+    import pathlib
+    import subprocess
     py315 = pathlib.Path(r"C:\Python315\python.exe")
     if importlib.util.find_spec("tiktoken") is None and py315.is_file():
         r = subprocess.run([str(py315), str(pathlib.Path(__file__).resolve())], capture_output=True, text=True, encoding="utf-8", errors="replace")

@@ -54,6 +54,7 @@
     name: "GeminiSilentDomAdapter",
     silentBridgeOnly: true,
     _lastAttachDiagnostics: null,
+    _pendingAttachState: null,
 
     resolveComposerContext() {
       const input = resolveEditor();
@@ -273,6 +274,16 @@
 
     async submitForm() {
       if (this.findVisibleStopControl(document)) return false;
+      const pendingAttach = this._pendingAttachState;
+      this._pendingAttachState = null;
+      if (pendingAttach && Date.now() - Number(pendingAttach.injectedAt || 0) < 30000) {
+        const waitDeadline = Date.now() + 15000;
+        for (let poll = 0; poll < 75 && Date.now() < waitDeadline; poll++) {
+          if (this.findVisibleStopControl(document)) return true;
+          if (this._findActionableSendButton()) break;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
       let btn = this._findActionableSendButton();
       if (btn) {
         btn.click();
@@ -294,11 +305,11 @@
         }
       }
 
-      // Final Enter-key fallback on .ql-editor when Angular keeps send button locked in background tab
+      // Final Enter-key fallback on .ql-editor when Angular keeps send button locked in background tab:
+      // NEVER treat preventDefault() alone as proof of send; require draft clearance or visible Stop button.
       try {
         if (typeof el.focus === "function") el.focus();
         if (typeof KeyboardEvent < "u" && typeof el.dispatchEvent === "function") {
-          let handled = false;
           for (const evType of ["keydown", "keypress", "keyup"]) {
             const kev = new KeyboardEvent(evType, {
               key: "Enter",
@@ -311,10 +322,11 @@
               cancelable: true,
               composed: true,
             });
-            const notCancelled = el.dispatchEvent(kev);
-            if (evType === "keydown" && notCancelled === false) handled = true;
+            el.dispatchEvent(kev);
           }
-          if (handled || readEditorRawDraft(el).trim().length === 0 || !!this.findVisibleStopControl(document)) {
+          await new Promise((r) => setTimeout(r, 150));
+          const curEl = resolveEditor() || el;
+          if (readEditorRawDraft(curEl).trim().length === 0 || !!this.findVisibleStopControl(document)) {
             return true;
           }
         }
@@ -334,11 +346,13 @@
           if (fileInput) {
             fileInput.files = dt.files;
             if (typeof fileInput.dispatchEvent === "function") fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+            this._pendingAttachState = { count: list.length, injectedAt: Date.now() };
             this._lastAttachDiagnostics = { strategy: "file_input", count: list.length };
             return true;
           }
           if (el && typeof el.dispatchEvent === "function" && typeof ClipboardEvent < "u") {
             el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+            this._pendingAttachState = { count: list.length, injectedAt: Date.now() };
             this._lastAttachDiagnostics = { strategy: "clipboard_paste", count: list.length };
             return true;
           }

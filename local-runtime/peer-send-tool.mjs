@@ -1,14 +1,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORTS, TIMEOUTS } from './harness-policy.mjs';
 
 const __DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.dirname(__DIR);
+const SUPER_DIR = process.env.MCP_SUPERASSISTANT_DIR || path.join(os.homedir(), 'mcp-superassistant');
 const DEFAULT_BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || `http://127.0.0.1:${PORTS.supervisorBridge}`;
 const DEFAULT_BRIDGE_TOKEN_PATH =
-  process.env.SUPERVISOR_BRIDGE_TOKEN_PATH || 'C:/Users/Zegel/mcp-superassistant/supervisor-bridge.token';
+  process.env.SUPERVISOR_BRIDGE_TOKEN_PATH || path.join(SUPER_DIR, 'supervisor-bridge.token');
 const DEFAULT_GROUP_PATH = path.join(REPO_ROOT, '.runtime', 'blackboard', 'mission-group.json');
 const DEFAULT_LOG_PATH = path.join(REPO_ROOT, '.runtime', 'blackboard', 'peer-chat-log.jsonl');
 const MAX_SUMMARY_CHARS = 600;
@@ -25,6 +27,12 @@ export const PEER_SEND_TOOL_DEF = {
   name: 'peer_send',
   description:
     'Send a zero-relay pointer envelope directly to a peer worker tab (e.g. build or gemini) via local :17755 Supervisor Bridge.',
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
   inputSchema: {
     type: 'object',
     properties: {

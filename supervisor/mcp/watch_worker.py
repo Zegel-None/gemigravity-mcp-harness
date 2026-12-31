@@ -255,7 +255,8 @@ def evaluate_role_tabs(
             continue
         actives[role] = sup._is_effective_active(snap, now_ts=now)
 
-    any_other_active = lambda r: any(v for k, v in actives.items() if k != r)
+    def any_other_active(r: str) -> bool:
+        return any(v for k, v in actives.items() if k != r)
 
     for role, snap in tabs_by_role.items():
         if role in diags:
@@ -470,6 +471,7 @@ def _attempt_compaction_tool_reinject(
         )
 
     try:
+        mstate_cur = mode_state.load_mode_state()
         disp = sup._rpc(
             "dispatch",
             tab_id=tab_id,
@@ -478,6 +480,7 @@ def _attempt_compaction_tool_reinject(
                 "injectInstructions": "always",
                 "autoSubmit": True,
                 "forceOverwriteDraft": False,
+                **sup._build_quota_rpc_fields(mstate_cur, tab_id),
             },
             timeout_sec=28.0,
         )
@@ -560,7 +563,7 @@ def _attempt_worker_to_director_relay(
     # refuse to silently relay on a weak model if restore fails!
     if sup.is_auto_or_weak_gemini_model(d_snap):
         mstate_cur = mode_state.load_mode_state()
-        dm_map = mstate_cur.get("desiredModels") if isinstance(mstate_cur.get("desiredModels"), dict) else {}
+        dm_map = _raw_dm_map_565 if isinstance((_raw_dm_map_565 := mstate_cur.get("desiredModels")), dict) else {}
         dm = str(dm_map.get(str(int(director_tab_id))) or dm_map.get("director") or "carbon")
         restore_res = sup.attempt_auto_restore_gemini_model(
             director_tab_id, d_snap, target_model=dm, tracker=relay_state, now_ts=now, persist=persist
@@ -902,10 +905,12 @@ def evaluate_direct_pair(
                 f"[Gemini Director] {d_rec} Rotate Gemini director after updating HANDOFF.md.",
             )
 
-    # 5. Frozen 'generating' detection on active side
-    last_tool_age = telem.get("lastToolCallAgeSec")
-    tool_stale = (last_tool_age is None) or (float(last_tool_age) >= frozen_generating_sec)
-    if w_active and w_state == "generating" and (now - worker_last_progress_at) >= frozen_generating_sec and tool_stale:
+    # 5. Frozen 'generating' detection on active side (use per-channel w_telem / d_telem to prevent cross-tab bleed)
+    w_last_tool_age = w_telem.get("lastToolCallAgeSec")
+    d_last_tool_age = d_telem.get("lastToolCallAgeSec")
+    w_tool_stale = (w_last_tool_age is None) or (float(w_last_tool_age) >= frozen_generating_sec)
+    d_tool_stale = (d_last_tool_age is None) or (float(d_last_tool_age) >= frozen_generating_sec)
+    if w_active and w_state == "generating" and (now - worker_last_progress_at) >= frozen_generating_sec and w_tool_stale:
         return (
             "worker_frozen_generating",
             2,
@@ -914,7 +919,7 @@ def evaluate_direct_pair(
             "worker_frozen_generating",
             f"Build worker stayed in 'generating' with zero progress for {int(now - worker_last_progress_at)}s; inspect or stop/nudge.",
         )
-    if d_active and d_state == "generating" and (now - director_last_progress_at) >= frozen_generating_sec and tool_stale:
+    if d_active and d_state == "generating" and (now - director_last_progress_at) >= frozen_generating_sec and d_tool_stale:
         return (
             "director_frozen_generating",
             2,
@@ -940,7 +945,7 @@ def evaluate_direct_pair(
 
 
 def _compact_network_summary(snap: dict[str, Any]) -> dict[str, Any] | None:
-    net = snap.get("network") if isinstance(snap.get("network"), dict) else {}
+    net = _raw_net_945 if isinstance((_raw_net_945 := snap.get("network")), dict) else {}
     if not net or str(net.get("source") or "none") == "none":
         return None
     return {
@@ -954,7 +959,7 @@ def _compact_network_summary(snap: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _compact_tab_summary(tab_id: int, diag: str, snap: dict[str, Any]) -> dict[str, Any]:
-    wd = snap.get("watchdog") if isinstance(snap.get("watchdog"), dict) else {}
+    wd = _raw_wd_959 if isinstance((_raw_wd_959 := snap.get("watchdog")), dict) else {}
     out: dict[str, Any] = {
         "tabId": tab_id,
         "diagnosis": diag,
@@ -1003,7 +1008,7 @@ def _extract_full_director_reply(director_tab_id: int, d_snap: dict[str, Any]) -
 
 
 def _progress_sig(snap: dict[str, Any], *, include_pending: bool = False) -> tuple[Any, ...]:
-    net = snap.get("network") if isinstance(snap.get("network"), dict) else {}
+    net = _raw_net_1008 if isinstance((_raw_net_1008 := snap.get("network")), dict) else {}
     base = [
         snap.get("turnCount"),
         snap.get("toolResultCount"),
@@ -1289,7 +1294,7 @@ def _compact_payload(
     telem: dict[str, Any],
     new_errors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    wd = snap.get("watchdog") if isinstance(snap.get("watchdog"), dict) else {}
+    wd = _raw_wd_1294 if isinstance((_raw_wd_1294 := snap.get("watchdog")), dict) else {}
     out: dict[str, Any] = {
         "watcher": "watch_worker_v1",
         "event": event,
@@ -1364,13 +1369,20 @@ def is_placeholder_generating_hung(
     running_cards: int = 0,
     pending_cards: int = 0,
     threshold_sec: float = 180.0,
+    last_tool_call_age_sec: float | None = None,
 ) -> bool:
-    """ISS-017: Detect pseudo-generating hang stuck on short thinking placeholder text despite heartbeat noise."""
+    """ISS-017 / ISS-023: Detect pseudo-generating hang stuck on short thinking placeholder text.
+
+    Suppresses false alarms while native :3008 / :3006 MCP tools are actively executing
+    (`last_tool_call_age_sec < threshold_sec`) and honors caller `--frozen-generating-sec`.
+    """
     if not (bool(stop_visible) or str(state or "").lower() == "generating"):
         return False
     if int(running_cards) > 0 or int(pending_cards) > 0:
         return False
     if float(reply_static_sec) < float(threshold_sec):
+        return False
+    if last_tool_call_age_sec is not None and float(last_tool_call_age_sec) < float(threshold_sec):
         return False
     tail = str(last_reply_tail or "").strip()
     return (not tail) or bool(_PLACEHOLDER_GENERATING_RE.match(tail)) or len(tail) <= 45
@@ -1475,6 +1487,8 @@ def run_watcher(
     init_wm = mode_state.get_tab_watermarks(init_mstate, tab_id)
     watch_min_turn_seq = int(init_wm.get("turnSeq") or 0)
     watch_min_epoch = int(init_wm.get("missionEpoch") or 0) if watch_min_turn_seq > 0 else 0
+    observed_active_or_progress_in_watch = False
+    initial_turn_count: int | None = None
 
     while True:
         polls += 1
@@ -1486,7 +1500,11 @@ def run_watcher(
         snap = sup._enrich_network_signals(tab_id, snap)
         snap = sup._enrich_context_tokens(tab_id, snap, fetch_if_missing=True)
         snap = attach_isolated_managed_ram(tab_id, snap, cur_mstate)
-        telem = sup._read_telemetry_summary(10, tab_id=tab_id)
+        telem = sup._read_telemetry_summary(
+            10,
+            tab_id=tab_id,
+            channel_mode=str(snap.get("channelMode") or ""),
+        )
         seen_error_keys, new_error_calls = _collect_new_wake_errors(telem, seen_error_keys, t0)
 
         if not snap.get("ok"):
@@ -1505,7 +1523,7 @@ def run_watcher(
             cur_url = str(snap.get("url") or "")
             if "aistudio.google.com" in cur_url and "/apps/" in cur_url and not any(m in cur_url.lower() for m in ("c076e051", "96f9ea4b")):
                 last_known_applet_url = sup.quota_policy.normalize_aistudio_build_url(cur_url)
-            net_sig = snap.get("network") if isinstance(snap.get("network"), dict) else {}
+            net_sig = _raw_net_sig_1523 if isinstance((_raw_net_sig_1523 := snap.get("network")), dict) else {}
             is_404 = int(net_sig.get("lastHttpStatus") or 0) == 404 or ("404" in str(snap.get("title") or "") and "not found" in str(snap.get("title") or "").lower())
             if auto_rescue and is_404 and last_known_applet_url and http_404_recoveries < 2:
                 http_404_recoveries += 1
@@ -1532,8 +1550,22 @@ def run_watcher(
 
             if sup._is_effective_active(snap, now_ts=now):
                 idle_since = None
+                observed_active_or_progress_in_watch = True
             elif idle_since is None:
                 idle_since = now
+            cur_tc = int(snap.get("turnCount") or 0) if isinstance(snap.get("turnCount"), (int, float)) else 0
+            if initial_turn_count is None:
+                initial_turn_count = cur_tc
+            elif cur_tc > initial_turn_count:
+                observed_active_or_progress_in_watch = True
+
+        # If the watched tab was reloaded (page-memory tabEpoch/tabTurnSeq reset to 0) or human-submitted,
+        # and we observed real active work or turn progress during THIS watch, relax watermark gating so
+        # genuine [[SUPERVISOR_DONE]] completion is never dropped as a stale pre-dispatch watermark.
+        snap_tab_epoch = int(snap.get("tabEpoch") or 0) if isinstance(snap.get("tabEpoch"), (int, float)) else 0
+        snap_tab_seq = int(snap.get("tabTurnSeq") or 0) if isinstance(snap.get("tabTurnSeq"), (int, float)) else 0
+        eff_min_epoch = 0 if (observed_active_or_progress_in_watch and snap_tab_epoch == 0 and snap_tab_seq == 0) else watch_min_epoch
+        eff_min_turn_seq = 0 if (observed_active_or_progress_in_watch and snap_tab_epoch == 0 and snap_tab_seq == 0) else watch_min_turn_seq
 
         event, code, diag, rec = evaluate_snapshot(
             snap,
@@ -1545,8 +1577,8 @@ def run_watcher(
             last_progress_at=last_progress_at,
             frozen_generating_sec=frozen_generating_sec,
             unresponsive_streak=unresponsive_streak,
-            min_epoch=watch_min_epoch,
-            min_turn_seq=watch_min_turn_seq,
+            min_epoch=eff_min_epoch,
+            min_turn_seq=eff_min_turn_seq,
         )
 
         if event is None and snap.get("ok") and str(snap.get("channelMode") or "").lower() == "gemini":
@@ -1616,7 +1648,8 @@ def run_watcher(
                     reply_static_sec=unchanged_sec,
                     running_cards=int(snap.get("runningExecCards") or 0),
                     pending_cards=int(snap.get("pendingExecCards") or 0),
-                    threshold_sec=180.0,
+                    threshold_sec=frozen_generating_sec,
+                    last_tool_call_age_sec=telem.get("lastToolCallAgeSec"),
                 )
             ):
                 event, code, diag = "generating_hung_placeholder", 2, "generating_hung_placeholder"
@@ -1675,21 +1708,37 @@ def run_watcher(
             try:
                 sup._rpc("focus_worker", tab_id=tab_id, timeout_sec=8.0)
                 time.sleep(1.2)
+                bq_fields = sup._build_quota_rpc_fields(mode_state.load_mode_state(), tab_id)
                 if event == "dispatch_stuck_in_composer" or int(snap.get("composerDraftLen") or 0) > 0:
-                    sup._rpc("intervene", tab_id=tab_id, payload={"interveneAction": "rescue"}, timeout_sec=20.0)
-                else:
-                    sup._rpc(
+                    heal_res = sup._rpc(
                         "intervene",
                         tab_id=tab_id,
-                        payload={
-                            "interveneAction": "nudge",
-                            "message": "上一个工具结果已提交，请基于上述结果继续推进，完成后以 [[SUPERVISOR_DONE]] 收尾。",
-                        },
-                        timeout_sec=20.0,
+                        payload={"interveneAction": "rescue", **bq_fields},
+                        timeout_sec=42.0,
                     )
-                event, code = None, None
-                idle_since = None
-                last_progress_at = time.time()
+                    heal_ok = bool(
+                        isinstance(heal_res, dict)
+                        and heal_res.get("ok")
+                        and str(heal_res.get("rescueAction") or "").strip().lower() not in ("", "noop")
+                    )
+                else:
+                    heal_res = sup._rpc(
+                        "dispatch",
+                        tab_id=tab_id,
+                        payload={
+                            "prompt": "上一个工具结果已提交，请基于上述结果继续推进，完成后以 [[SUPERVISOR_DONE]] 收尾。",
+                            "injectInstructions": "never",
+                            "autoSubmit": True,
+                            "forceOverwriteDraft": False,
+                            **bq_fields,
+                        },
+                        timeout_sec=28.0,
+                    )
+                    heal_ok = bool(isinstance(heal_res, dict) and heal_res.get("ok") and heal_res.get("submitted"))
+                if heal_ok:
+                    event, code = None, None
+                    idle_since = None
+                    last_progress_at = time.time()
             except Exception:
                 pass
 
@@ -1707,8 +1756,8 @@ def run_watcher(
                     rr = sup._rpc(
                         "intervene",
                         tab_id=tab_id,
-                        payload={"interveneAction": "rescue"},
-                        timeout_sec=26.0,
+                        payload={"interveneAction": "rescue", **sup._build_quota_rpc_fields(mode_state.load_mode_state(), tab_id)},
+                        timeout_sec=42.0,
                     )
                 except Exception as exc:  # noqa: BLE001
                     rr = {"ok": False, "error": str(exc)}
@@ -1864,9 +1913,22 @@ def run_direct_pair_watcher(
         w_snap = sup._enrich_context_tokens(worker_tab_id, w_snap, fetch_if_missing=True)
         d_snap = attach_isolated_managed_ram(director_tab_id, d_snap, mstate)
         w_snap = attach_isolated_managed_ram(worker_tab_id, w_snap, mstate)
-        d_telem = sup._read_telemetry_summary(10, tab_id=director_tab_id)
-        w_telem = sup._read_telemetry_summary(10, tab_id=worker_tab_id)
-        telem = w_telem
+        d_telem = sup._read_telemetry_summary(
+            10,
+            tab_id=director_tab_id,
+            channel_mode=str(d_snap.get("channelMode") or "gemini"),
+        )
+        w_telem = sup._read_telemetry_summary(
+            10,
+            tab_id=worker_tab_id,
+            channel_mode=str(w_snap.get("channelMode") or "aistudio_build_app"),
+        )
+        d_age = d_telem.get("lastToolCallAgeSec")
+        w_age = w_telem.get("lastToolCallAgeSec")
+        merged_ages = [float(a) for a in (d_age, w_age) if isinstance(a, (int, float)) and not isinstance(a, bool)]
+        telem = dict(w_telem)
+        if merged_ages:
+            telem["lastToolCallAgeSec"] = min(merged_ages)
         seen_error_keys, w_err_calls = _collect_new_wake_errors(w_telem, seen_error_keys, t0)
         seen_error_keys, d_err_calls = _collect_new_wake_errors(d_telem, seen_error_keys, t0)
         new_error_calls = w_err_calls + d_err_calls
@@ -2033,24 +2095,39 @@ def run_direct_pair_watcher(
         # Keep Build quota exhaustion timestamp synchronized automatically and refresh local mstate
         mstate = sup._sync_build_quota_marker(w_snap, w_diag, mstate)
 
-        def _build_pair_out(ev: str, ec: int, diag_label: str, action_text: str) -> dict[str, Any]:
+        def _build_pair_out(
+            ev: str,
+            ec: int,
+            diag_label: str,
+            action_text: str,
+            *,
+            _mstate: dict[str, Any] = mstate,
+            _elapsed: float = elapsed,
+            _polls: int = polls,
+            _d_diag: str = d_diag,
+            _d_snap: dict[str, Any] = d_snap,
+            _w_diag: str = w_diag,
+            _w_snap: dict[str, Any] = w_snap,
+            _telem: dict[str, Any] = telem,
+            _new_error_calls: list[dict[str, Any]] = new_error_calls,
+        ) -> dict[str, Any]:
             payload: dict[str, Any] = {
                 "watcher": "watch_worker_v2_direct",
-                "mode": mstate.get("mode", "direct"),
+                "mode": _mstate.get("mode", "direct"),
                 "event": ev,
                 "exitCode": ec,
-                "elapsedSec": round(elapsed, 1),
-                "polls": polls,
+                "elapsedSec": round(_elapsed, 1),
+                "polls": _polls,
                 "diagnosis": diag_label,
                 "recommendedAction": action_text,
-                "handoffPath": mstate.get("handoffPath") or "",
-                "missionId": mstate.get("missionId") or gov_mon._active_mission_id(),
-                "buildQuotaExhaustedAt": mstate.get("buildQuotaExhaustedAt") or "",
-                "director": _compact_tab_summary(director_tab_id, d_diag, d_snap),
-                "worker": _compact_tab_summary(worker_tab_id, w_diag, w_snap),
-                "lastToolCallAgeSec": telem.get("lastToolCallAgeSec"),
-                "consecutiveTailErrors": telem.get("consecutiveTailErrors"),
-                "newErrorCalls": new_error_calls,
+                "handoffPath": _mstate.get("handoffPath") or "",
+                "missionId": _mstate.get("missionId") or gov_mon._active_mission_id(),
+                "buildQuotaExhaustedAt": _mstate.get("buildQuotaExhaustedAt") or "",
+                "director": _compact_tab_summary(director_tab_id, _d_diag, _d_snap),
+                "worker": _compact_tab_summary(worker_tab_id, _w_diag, _w_snap),
+                "lastToolCallAgeSec": _telem.get("lastToolCallAgeSec"),
+                "consecutiveTailErrors": _telem.get("consecutiveTailErrors"),
+                "newErrorCalls": _new_error_calls,
             }
             gsym = gov_mon.current_summary()
             if gsym is not None:
@@ -2108,7 +2185,7 @@ def main() -> int:
 
     if args.mode == "direct":
         mstate = mode_state.load_mode_state()
-        bt = mstate.get("boundTabs") if isinstance(mstate.get("boundTabs"), dict) else {}
+        bt = _raw_bt_2185 if isinstance((_raw_bt_2185 := mstate.get("boundTabs")), dict) else {}
         dir_id = mode_state.parse_opt_tab_id(args.director_tab) or mode_state.parse_opt_tab_id(bt.get("directorTabId"))
         wrk_id = mode_state.parse_opt_tab_id(args.worker_tab) or mode_state.parse_opt_tab_id(bt.get("workerTabId"))
         if not dir_id or not wrk_id:

@@ -60,14 +60,109 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     }catch{}
     return "other";
   };
+  const closestDeep=(el,sel)=>{
+    let cur=el;
+    for(let d=0;cur&&d<32;d++){
+      if(cur.nodeType===1&&typeof cur.closest==="function"){
+        try{const m=cur.closest(sel);if(m)return m;}catch{}
+      }
+      let nextHost=null;
+      try{
+        const rn=typeof cur.getRootNode==="function"?cur.getRootNode():null;
+        if(rn&&(rn.host||rn.__mcpShadowHost))nextHost=rn.host||rn.__mcpShadowHost;
+      }catch{}
+      if(!nextHost){
+        let p=cur;
+        for(let k=0;p&&k<64;k++){
+          if(p!==cur&&(p.host||p.__mcpShadowHost)){nextHost=p.host||p.__mcpShadowHost;break;}
+          const up=p.parentNode||p.parent||null;
+          if(!up){if(p.host||p.__mcpShadowHost)nextHost=p.host||p.__mcpShadowHost;break;}
+          p=up;
+        }
+      }
+      if(!nextHost||nextHost===cur)break;
+      cur=nextHost;
+    }
+    return null;
+  };
+  const collectDeepNodes=(rootNode,pred,maxNodes=25000,skipSubtree=null)=>{
+    const out=[];
+    if(!rootNode)return out;
+    const stack=[rootNode];
+    const visited=new Set();
+    if(!(rootNode.children||rootNode.childNodes)&&typeof rootNode.querySelectorAll==="function"){
+      try{
+        const seeds=rootNode.querySelectorAll('button, mat-button-toggle, mat-chip, mat-chip-row, [role="button"], [role="tab"], [role="radio"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-test-id], [aria-label], div, span');
+        for(let i=seeds.length-1;i>=0;i--)stack.push(seeds[i]);
+      }catch{}
+    }
+    let seen=0;
+    while(stack.length>0&&seen<maxNodes){
+      const cur=stack.pop();
+      if(!cur||visited.has(cur))continue;
+      visited.add(cur);
+      if(cur!==rootNode&&cur.nodeType===1&&typeof skipSubtree==="function"){
+        let pruned=!1;
+        try{pruned=!!skipSubtree(cur);}catch{}
+        if(pruned)continue;
+      }
+      seen++;
+      if(cur!==rootNode&&cur.nodeType===1){
+        try{if(pred(cur))out.push(cur);}catch{}
+      }
+      try{
+        if(cur.shadowRoot){
+          try{if(!cur.shadowRoot.host)cur.shadowRoot.__mcpShadowHost=cur;}catch{}
+          stack.push(cur.shadowRoot);
+        }
+        const ch=cur.children||cur.childNodes;
+        if(ch&&ch.length){for(let i=ch.length-1;i>=0;i--)stack.push(ch[i]);}
+      }catch{}
+    }
+    return out;
+  };
+  const ICON_BADGE_SEL="mat-icon, svg, .material-symbols-outlined, .material-icons, .google-symbols, .badge, .beta-badge";
+  const cleanNodeLabel=(el)=>{
+    if(!el)return "";
+    try{
+      if(typeof el.querySelectorAll==="function"&&el.querySelectorAll(ICON_BADGE_SEL).length>0&&typeof el.cloneNode==="function"){
+        const c=el.cloneNode(!0);
+        if(c&&typeof c.querySelectorAll==="function"){
+          c.querySelectorAll(ICON_BADGE_SEL).forEach(n=>{try{n.remove();}catch{}});
+          return String(c.textContent||"").replace(/\s+/g," ").trim();
+        }
+      }
+    }catch{}
+    return String(el.textContent||"").replace(/\s+/g," ").trim();
+  };
   const detectNativeStreamableMcp=(mode)=>{
     if(typeof window<"u"&&window.__mcpNativeStreamableMounted===!0)return !0;
     if(mode!=="gemini")return !1;
     try{
       const ds=document.documentElement&&document.documentElement.dataset;
       if(ds&&ds.mcpNativeStreamable==="1")return !0;
+      const EXT_SCOPE_SEL='#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]';
+      const TURN_OR_NAV_SEL='user-query, model-response, nav, [role="navigation"], side-navigation-content, bard-sidenav, .gem-menu, .submenu-gem-menu, [role="menu"], [role="listbox"], .mat-mdc-menu-panel, .cdk-overlay-pane, .cdk-overlay-container';
+      const isExt=(el)=>!!closestDeep(el,EXT_SCOPE_SEL);
+      const isTurnOrNav=(el)=>!!closestDeep(el,TURN_OR_NAV_SEL);
       const chips=document.querySelectorAll('[data-test-id*="mcp-server"], [data-test-id*="streamable-mcp"], [aria-label*="streamable-mcp" i], [aria-label*="127.0.0.1:3008" i]');
-      for(const c of chips){if(c&&c.isConnected)return !0;}
+      for(const c of chips){if(c&&c.isConnected&&!isExt(c)&&!isTurnOrNav(c))return !0;}
+      const MCP_ID_RE=/mcp-server|streamable[-_ ]?(?:mcp|3008)|connected-app|mcp-chip|connector-chip/i;
+      const MCP_NAME_RE=/\b(?:gemigravity|streamable[-_ ]?(?:mcp|3008)|omniroute(?:-[a-z0-9]+)?|tailebbb35|127\.0\.0\.1:3008|harness[-_ ]?mcp)\b/i;
+      const hits=collectDeepNodes(document.body||document,(el)=>{
+        if(!el.isConnected||isExt(el)||isTurnOrNav(el))return !1;
+        const dtid=String((el.getAttribute&&el.getAttribute("data-test-id"))||"");
+        const aria=String((el.getAttribute&&el.getAttribute("aria-label"))||"");
+        const cls=String(el.className||"");
+        if(/mcp-server|streamable-mcp/i.test(dtid)||/streamable-mcp|127\.0\.0\.1:3008/i.test(aria))return !0;
+        const tag=String(el.tagName||"").toUpperCase();
+        const isChipLike=MCP_ID_RE.test(dtid+" "+cls)||tag==="BUTTON"||tag==="MAT-CHIP"||tag==="MAT-CHIP-ROW"||(el.getAttribute&&/^(?:button|option|listitem)$/i.test(String(el.getAttribute("role")||"")));
+        if(!isChipLike||!isVis(el))return !1;
+        const lbl=cleanNodeLabel(el);
+        if(lbl.length>96)return !1;
+        return MCP_NAME_RE.test(dtid+" "+aria+" "+lbl);
+      },25000,(el)=>isExt(el)||isTurnOrNav(el));
+      if(hits.length>0)return !0;
     }catch{}
     return !1;
   };
@@ -437,17 +532,28 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       let modelDowngraded=!1;
       if(mode==="gemini"){
         try{
-          const isExt=(el)=>!!(el&&el.closest&&el.closest("#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar"));
-          const btn=Array.from(document.querySelectorAll("button, [role=button]")).filter(b=>isVis(b)&&!isExt(b)).find(b=>{
+          const isExt=(el)=>!!closestDeep(el,'#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]');
+          const isModePickerBtn=(b)=>{
+            if(!isVis(b)||isExt(b))return !1;
             const s=(((b.getAttribute&&b.getAttribute("aria-label"))||"")+" "+(b.textContent||"")).replace(/\s+/g," ").trim().toLowerCase();
             return s.includes("打开模式选择器")||s.includes("模式选择器")||s.includes("model selector")||s.includes("mode picker")||s.includes("select model");
-          })||null;
+          };
+          let btn=Array.from(document.querySelectorAll("button, [role=button]")).find(isModePickerBtn)||null;
+          if(!btn){
+            const deepHits=collectDeepNodes(document.body||document,(el)=>{
+              const tag=String(el.tagName||"").toUpperCase();
+              const role=String((el.getAttribute&&el.getAttribute("role"))||"");
+              return (tag==="BUTTON"||/^button$/i.test(role))&&isModePickerBtn(el);
+            },25000,isExt);
+            btn=deepHits[0]||null;
+          }
           if(btn){
-            liveDomModelLabel=String(btn.textContent||"").replace(/\s+/g," ").trim().slice(0,80);
+            const cleanedLbl=cleanNodeLabel(btn);
+            liveDomModelLabel=String(cleanedLbl||btn.textContent||"").replace(/\s+/g," ").trim().slice(0,80);
             const low=liveDomModelLabel.toLowerCase();
             const isStrongDom=/(?:carbon|neon|pro|thinking|代码和复杂工作|更深入的分析)/i.test(low);
             if(isStrongDom)ds.mcpObservedStrongDomModel=liveDomModelLabel;
-            const isAutoOrWeak=/(?:^|[^a-z])(?:auto|fast|flash|hydrogen|lite)(?:[^a-z]|$)|自动|日常帮助|快速|轻量/.test(low)&&!isStrongDom;
+            const isAutoOrWeak=/(?:^|[^a-z])(?:auto|fast|flash|hydrogen|helium|lite)(?:[^a-z]|$)|自动|日常帮助|快速|轻量|基础/.test(low)&&!isStrongDom;
             const prevStrong=/(?:carbon|neon|pro|thinking|代码和复杂工作|更深入的分析)/i.test(sel||stm||String(ds.mcpObservedStrongDomModel||""));
             if(isAutoOrWeak&&prevStrong){
               modelDowngraded=!0;
@@ -462,6 +568,286 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       if(selValid)return {uiSelectedModel:sel,uiSelectedModelTs:selTs,liveDomModelLabel,modelDowngraded:!1};
       return {uiSelectedModel:"",uiSelectedModelTs:0,liveDomModelLabel,modelDowngraded:!1};
     }catch{return {uiSelectedModel:"",uiSelectedModelTs:0,liveDomModelLabel:"",modelDowngraded:!1};}
+  };
+  const GEMINI_CHAT_MODE_RE=/^(?:对话|Chat)(?:\s*(?:模式|mode))?$/i;
+  const GEMINI_TASK_MODE_RE=/^(?:任务|Tasks?|Agent|Spark)(?:\s*(?:Beta|实验|Labs|模式|mode))?$/i;
+  const collectGeminiWorkModeCandidates=()=>{
+    const isExt=(el)=>!!closestDeep(el,'#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]');
+    const isIgnoredScope=(el)=>!!closestDeep(el,'user-query, model-response, nav, [role="navigation"], side-navigation-content, bard-sidenav');
+    const ROLE_RE=/^(?:button|tab|radio)$/i;
+    return collectDeepNodes(document.body||document,(el)=>{
+      if(!isVis(el)||isExt(el)||isIgnoredScope(el))return !1;
+      const tag=String(el.tagName||"").toUpperCase();
+      if(tag==="BUTTON"||tag==="MAT-BUTTON-TOGGLE")return !0;
+      const role=String((el.getAttribute&&el.getAttribute("role"))||"");
+      return ROLE_RE.test(role);
+    },25000,(el)=>isExt(el)||isIgnoredScope(el));
+  };
+  const findGeminiWorkModePair=()=>{
+    try{
+      if(getChannelMode()!=="gemini")return null;
+      const norm=(s)=>String(s||"").replace(/\s+/g," ").trim();
+      const cands=collectGeminiWorkModeCandidates();
+      const chatBtns=[];
+      const taskBtns=[];
+      for(const el of cands){
+        const cleanTxt=cleanNodeLabel(el);
+        const aria=norm((el.getAttribute&&el.getAttribute("aria-label"))||"");
+        if((!cleanTxt||cleanTxt.length>32)&&(!aria||aria.length>40))continue;
+        if((cleanTxt.length<=32&&GEMINI_CHAT_MODE_RE.test(cleanTxt))||(aria.length<=40&&GEMINI_CHAT_MODE_RE.test(aria)))chatBtns.push(el);
+        else if((cleanTxt.length<=32&&GEMINI_TASK_MODE_RE.test(cleanTxt))||(aria.length<=40&&GEMINI_TASK_MODE_RE.test(aria)))taskBtns.push(el);
+      }
+      if(!chatBtns.length||!taskBtns.length)return null;
+      const ancestors=(el)=>{
+        const arr=[];
+        let cur=el;
+        for(let i=0;cur&&i<8;i++){arr.push(cur);cur=cur.parentElement||cur.parent||cur.host||cur.__mcpShadowHost||(cur.getRootNode&&cur.getRootNode().host)||null;}
+        return arr;
+      };
+      const inComposer=(el)=>!!closestDeep(el,"input-area-v2, input-container, .input-area-container, .input-area, fieldset, form, .bottom-container");
+      let best=null;
+      for(const cb of chatBtns){
+        const ca=ancestors(cb);
+        for(const tb of taskBtns){
+          if(cb===tb||(cb.contains&&cb.contains(tb))||(tb.contains&&tb.contains(cb)))continue;
+          const ta=ancestors(tb);
+          let dist=99;
+          for(let i=0;i<ca.length;i++){
+            const j=ta.indexOf(ca[i]);
+            if(j!==-1){dist=i+j;break;}
+          }
+          if(dist>12)continue;
+          const score=dist-((inComposer(cb)||inComposer(tb))?3:0);
+          if(!best||score<best.score)best={chatBtn:cb,taskBtn:tb,score};
+        }
+      }
+      return best?{chatBtn:best.chatBtn,taskBtn:best.taskBtn}:null;
+    }catch{return null;}
+  };
+  const findGeminiWorkModeDropdown=()=>{
+    try{
+      if(getChannelMode()!=="gemini")return null;
+      const norm=(s)=>String(s||"").replace(/\s+/g," ").trim();
+      const MODEL_RE=/Gemini\s*\d|\b(?:Carbon|Neon|Hydrogen|Flash|Pro|Ultra|Thinking|Fast)\b|model\s*selector/i;
+      const cands=collectGeminiWorkModeCandidates();
+      for(const el of cands){
+        const cleanTxt=cleanNodeLabel(el);
+        const aria=norm((el.getAttribute&&el.getAttribute("aria-label"))||"");
+        const dtid=norm((el.getAttribute&&el.getAttribute("data-test-id"))||"");
+        if(MODEL_RE.test(cleanTxt+" "+aria))continue;
+        const hasPopup=!!((el.getAttribute&&(el.getAttribute("aria-haspopup")||el.getAttribute("aria-expanded")!==null))||/work-mode|mode-switch|task-mode/i.test(dtid+" "+String(el.className||"")));
+        if(!hasPopup)continue;
+        if(GEMINI_TASK_MODE_RE.test(cleanTxt)||/(?:当前|current).*?(?:任务|Tasks?|Agent|Spark)/i.test(aria))return {trigger:el,currentMode:"task"};
+        if(GEMINI_CHAT_MODE_RE.test(cleanTxt)||/(?:当前|current).*?(?:对话|Chat)/i.test(aria))return {trigger:el,currentMode:"chat"};
+      }
+    }catch{}
+    return null;
+  };
+  const isWorkModeBtnSelected=(btn)=>{
+    if(!btn)return null;
+    const hosts=[btn];
+    try{
+      const wrap=closestDeep(btn,'mat-button-toggle, gem-segmented-button, [role="tab"], [role="radio"]');
+      if(wrap&&wrap!==btn)hosts.push(wrap);
+    }catch{}
+    for(const h of hosts){
+      for(const attr of ["aria-pressed","aria-selected","aria-checked","data-selected","data-active"]){
+        const v=h.getAttribute&&h.getAttribute(attr);
+        if(v==="true")return !0;
+        if(v==="false")return !1;
+      }
+    }
+    try{
+      const inp=btn.querySelector&&btn.querySelector('input[type="radio"], input[type="checkbox"]');
+      if(inp&&typeof inp.checked==="boolean")return inp.checked;
+    }catch{}
+    const cls=String(btn.className||"")+" "+String((hosts[1]&&hosts[1].className)||"");
+    if(/(?:^|[\s_-])(?:selected|is-selected|active|checked|mat-button-toggle-checked|mdc-tab--active|gem-segmented-button-selected)(?:$|[\s_-])/i.test(cls))return !0;
+    return null;
+  };
+  const readGeminiWorkMode=(mode)=>{
+    if(mode!=="gemini")return "";
+    try{
+      const pair=findGeminiWorkModePair();
+      if(pair){
+        const tSel=isWorkModeBtnSelected(pair.taskBtn);
+        const cSel=isWorkModeBtnSelected(pair.chatBtn);
+        if(tSel===!0&&cSel!==!0)return "task";
+        if(cSel===!0&&tSel!==!0)return "chat";
+        if(tSel===!1&&cSel===!0)return "chat";
+        if(cSel===!1&&tSel===!0)return "task";
+      }
+      const dd=findGeminiWorkModeDropdown();
+      if(dd&&dd.currentMode)return dd.currentMode;
+      const ed=document.querySelector('rich-textarea .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea');
+      const rt=(ed&&ed.closest&&ed.closest("rich-textarea"))||document.querySelector("rich-textarea");
+      const ph=[
+        ed&&ed.getAttribute&&ed.getAttribute("data-placeholder"),
+        ed&&ed.getAttribute&&ed.getAttribute("aria-placeholder"),
+        ed&&ed.getAttribute&&ed.getAttribute("placeholder"),
+        ed&&ed.getAttribute&&ed.getAttribute("aria-label"),
+        rt&&rt.getAttribute&&rt.getAttribute("data-placeholder"),
+        rt&&rt.getAttribute&&rt.getAttribute("placeholder")
+      ].filter(Boolean).join(" ");
+      if(/描述任务|Describe\s+(?:a\s+)?task/i.test(ph))return "task";
+      if(/问问\s*Gemini|Ask\s+Gemini/i.test(ph))return "chat";
+    }catch{}
+    return "";
+  };
+  const selectGeminiWorkMode=async(wantedRaw,opts)=>{
+    const wanted=String(wantedRaw||"").trim().toLowerCase();
+    if(wanted==="keep"||wanted==="none"||!wanted){
+      return {ok:!0,skipped:!0,found:!1,mode:readGeminiWorkMode(getChannelMode()),changed:!1,reason:"kept_current",warning:""};
+    }
+    if(wanted!=="task"&&wanted!=="chat"){
+      return {ok:!1,skipped:!1,found:!1,mode:readGeminiWorkMode(getChannelMode()),changed:!1,error:"invalid_gemini_mode",warning:"invalid_gemini_mode:"+wanted};
+    }
+    if(getChannelMode()!=="gemini"){
+      return {ok:!0,skipped:!0,found:!1,mode:"",changed:!1,reason:"not_gemini_channel",warning:""};
+    }
+    const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+    const isExistingConv=(opts&&Number(opts.turnCount||0)>0)||/\/app\/[a-z0-9_-]{6,}/i.test(String(location.pathname||""));
+    let pair=findGeminiWorkModePair();
+    let dd=pair?null:findGeminiWorkModeDropdown();
+    if(!pair&&!dd&&!isExistingConv&&opts&&opts.waitForMount){
+      const waitMs=Math.max(200,Number(opts.waitMs||3500));
+      const end=Date.now()+waitMs;
+      const maxPolls=Math.ceil(waitMs/100);
+      let polls=0;
+      while(!pair&&!dd&&Date.now()<end&&polls++<maxPolls){
+        await sleep(100);
+        pair=findGeminiWorkModePair();
+        dd=pair?null:findGeminiWorkModeDropdown();
+      }
+    }
+    if(!pair&&dd){
+      const beforeDd=readGeminiWorkMode("gemini")||dd.currentMode||"";
+      if(beforeDd===wanted){
+        return {ok:!0,skipped:!1,found:!0,mode:wanted,before:beforeDd,after:beforeDd,changed:!1,warning:""};
+      }
+      const isExtOverlay=(el)=>!!closestDeep(el,'#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]');
+      const MODE_MENU_SEL='.gem-menu, .submenu-gem-menu, [role="menu"], [role="listbox"], .mat-mdc-menu-panel, .cdk-overlay-pane';
+      const getOpenModeMenus=()=>collectDeepNodes(document.body||document,(el)=>isVis(el)&&!isExtOverlay(el)&&(typeof el.matches==="function"?el.matches(MODE_MENU_SEL):!!(el.closest&&el.closest(MODE_MENU_SEL)===el)),25000,isExtOverlay);
+      const dismissModeMenus=async()=>{
+        for(let i=0;i<2;i++){
+          const openMenus=getOpenModeMenus();
+          if(!openMenus.length)break;
+          for(const m of openMenus){try{m.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:!0,cancelable:!0}));}catch{}}
+          try{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:!0,cancelable:!0}));}catch{}
+          const bd=document.querySelector&&document.querySelector('.cdk-overlay-container .cdk-overlay-backdrop, .cdk-overlay-backdrop');
+          if(bd&&isVis(bd)){try{bd.click();}catch{}}
+          else if(i===1&&dd.trigger.getAttribute&&dd.trigger.getAttribute("aria-expanded")==="true"){try{dd.trigger.click();}catch{}}
+          await sleep(60);
+        }
+      };
+      const extractPrimaryModeLabel=(el)=>{
+        try{
+          const c=typeof el.cloneNode==="function"?el.cloneNode(!0):null;
+          if(c&&typeof c.querySelectorAll==="function"){
+            c.querySelectorAll('mat-icon, svg, .material-symbols-outlined, .material-icons, .google-symbols, .badge, .beta-badge, .description, .subtitle, .sublabel, .subtext, .mdc-list-item__secondary-text, [class*="description"], [class*="subtitle"], small').forEach(n=>{try{n.remove();}catch{}});
+            return String(c.textContent||"").replace(/\s+/g," ").trim();
+          }
+        }catch{}
+        return cleanNodeLabel(el);
+      };
+      try{dd.trigger.click();}catch{}
+      const optRe=wanted==="task"?GEMINI_TASK_MODE_RE:GEMINI_CHAT_MODE_RE;
+      const scanDropdownItems=()=>collectDeepNodes(document.body||document,(el)=>{
+        if(el===dd.trigger||!isVis(el)||isExtOverlay(el)||el.disabled||(el.getAttribute&&el.getAttribute("aria-disabled")==="true"))return !1;
+        const role=String((el.getAttribute&&el.getAttribute("role"))||"");
+        const tag=String(el.tagName||"").toUpperCase();
+        if(!/^(?:menuitem|menuitemradio|menuitemcheckbox|option|radio)$/i.test(role)&&tag!=="MAT-OPTION"&&!(tag==="BUTTON"&&closestDeep(el,'.gem-menu, [role="menu"], [role="listbox"], .mat-mdc-menu-panel, .cdk-overlay-pane')))return !1;
+        if(el.querySelector&&el.querySelector('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], mat-option'))return !1;
+        const lbl=cleanNodeLabel(el);
+        const primaryLbl=extractPrimaryModeLabel(el);
+        const firstLine=String(el.innerText||el.textContent||"").split(/\r?\n/).map(s=>s.trim()).find(Boolean)||"";
+        const aria=String((el.getAttribute&&el.getAttribute("aria-label"))||"").replace(/\s+/g," ").trim();
+        return (lbl&&optRe.test(lbl))||(primaryLbl&&optRe.test(primaryLbl))||(firstLine&&firstLine.length<=32&&optRe.test(firstLine))||(aria&&optRe.test(aria));
+      },25000,isExtOverlay);
+      await sleep(140);
+      let menuItems=scanDropdownItems();
+      for(let p=0;!menuItems.length&&p<4;p++){await sleep(80);menuItems=scanDropdownItems();}
+      if(menuItems.length>0){
+        try{menuItems[0].click();}catch{}
+        await sleep(160);
+        let afterDd=readGeminiWorkMode("gemini");
+        for(let p=0;afterDd!==wanted&&p<6;p++){await sleep(80);afterDd=readGeminiWorkMode("gemini");}
+        if(afterDd===wanted){
+          await dismissModeMenus();
+          return {ok:!0,skipped:!1,found:!0,mode:wanted,before:beforeDd,after:afterDd,changed:!0,warning:""};
+        }
+      }
+      await dismissModeMenus();
+      const afterFail=readGeminiWorkMode("gemini");
+      return {ok:!1,skipped:!1,found:!0,mode:afterFail,before:beforeDd,after:afterFail,changed:!1,error:"gemini_work_mode_switch_failed",warning:"gemini_work_mode_switch_failed"};
+    }
+    if(!pair){
+      const cur=readGeminiWorkMode("gemini");
+      if(isExistingConv){
+        return {ok:!0,skipped:!0,found:!1,mode:cur,before:cur,after:cur,changed:!1,reason:"conversation_already_started",warning:""};
+      }
+      if(cur===wanted){
+        return {ok:!0,skipped:!1,found:!0,mode:wanted,before:cur,after:cur,changed:!1,warning:""};
+      }
+      const diagHits=[];
+      try{
+        const allNodes=collectDeepNodes(document.body||document,(el)=>{
+          const raw=String((el.textContent||"")+" "+((el.getAttribute&&el.getAttribute("aria-label"))||"")).replace(/\s+/g," ").trim();
+          return raw.length>0&&raw.length<=60&&/(?:对话|任务|\bChat\b|\bTasks?\b)/i.test(raw);
+        },25000,null);
+        for(const el of allNodes.slice(0,25)){
+          const chain=[];
+          let p=el;
+          for(let k=0;p&&k<6;k++){
+            chain.push(String(p.tagName||p.nodeName||"")+(p.getAttribute&&p.getAttribute("role")?("[role="+p.getAttribute("role")+"]"):"")+(p.className&&typeof p.className==="string"?("."+p.className.trim().split(/\s+/).slice(0,2).join(".")):""));
+            p=p.parentElement||p.parent||p.host||(p.getRootNode&&p.getRootNode().host)||null;
+          }
+          diagHits.push({
+            tag:String(el.tagName||""),
+            role:String((el.getAttribute&&el.getAttribute("role"))||""),
+            aria:String((el.getAttribute&&el.getAttribute("aria-label"))||""),
+            raw:String(el.textContent||"").replace(/\s+/g," ").trim().slice(0,50),
+            clean:cleanNodeLabel(el).slice(0,50),
+            vis:isVis(el),
+            ignored:!!closestDeep(el,'user-query, model-response, nav, [role="navigation"], side-navigation-content, bard-sidenav'),
+            chain:chain.join(" < ")
+          });
+        }
+      }catch{}
+      return {ok:!1,skipped:!1,found:!1,mode:cur,before:cur,after:cur,changed:!1,error:"gemini_work_mode_toggle_not_found",warning:"gemini_work_mode_toggle_not_found",workModeDiagnostics:{totalNodes:document.getElementsByTagName("*").length,hits:diagHits}};
+    }
+    const before=readGeminiWorkMode("gemini");
+    if(before===wanted){
+      return {ok:!0,skipped:!1,found:!0,mode:wanted,before,after:before,changed:!1,warning:""};
+    }
+    const targetBtn=wanted==="task"?pair.taskBtn:pair.chatBtn;
+    if(targetBtn.disabled||(targetBtn.getAttribute&&targetBtn.getAttribute("aria-disabled")==="true")){
+      return {ok:!1,skipped:!1,found:!0,mode:before,before,after:before,changed:!1,error:"gemini_work_mode_button_disabled",warning:"gemini_work_mode_button_disabled"};
+    }
+    const fireClick=(el)=>{
+      try{if(typeof el.focus==="function")el.focus();}catch{}
+      try{if(typeof PointerEvent==="function")el.dispatchEvent(new PointerEvent("pointerdown",{bubbles:!0,cancelable:!0,composed:!0,button:0}));}catch{}
+      try{if(typeof MouseEvent==="function"){el.dispatchEvent(new MouseEvent("mousedown",{bubbles:!0,cancelable:!0,composed:!0,button:0}));el.dispatchEvent(new MouseEvent("mouseup",{bubbles:!0,cancelable:!0,composed:!0,button:0}));}}catch{}
+      try{el.click();}catch{}
+    };
+    try{targetBtn.click();}catch{}
+    await sleep(180);
+    let after=readGeminiWorkMode("gemini");
+    if(after!==wanted){
+      fireClick(targetBtn);
+      const end=Date.now()+2000;
+      let verifyPolls=0;
+      while(Date.now()<end&&verifyPolls++<20){
+        after=readGeminiWorkMode("gemini");
+        if(after===wanted)break;
+        await sleep(100);
+      }
+    }
+    if(after===wanted){
+      await sleep(120);
+      return {ok:!0,skipped:!1,found:!0,mode:wanted,before,after,changed:!0,warning:""};
+    }
+    return {ok:!1,skipped:!1,found:!0,mode:after,before,after,changed:!1,error:"gemini_work_mode_switch_failed",warning:"gemini_work_mode_switch_failed"};
   };
   const collectContextStats=(nodes,includeText)=>{
     let totalChars=0;
@@ -826,6 +1212,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       uiSelectedModel:uiModelInfo.uiSelectedModel,
       uiSelectedModelTs:uiModelInfo.uiSelectedModelTs,
       liveDomModelLabel:uiModelInfo.liveDomModelLabel||"",
+      geminiWorkMode:readGeminiWorkMode(mode),
       modelDowngraded:!!uiModelInfo.modelDowngraded,
       regionBlocked,
       regionMessage,
@@ -941,6 +1328,160 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const copy={...d};
     delete copy._sendBtnRef;
     return copy;
+  };
+  const readLiveNetSignalSafe=()=>{
+    try{
+      const r=document.documentElement&&document.documentElement.dataset&&document.documentElement.dataset.mcpNetSignal;
+      if(!r)return null;
+      const o=JSON.parse(r);
+      return o&&typeof o==="object"?o:null;
+    }catch{return null;}
+  };
+  const evaluateBuildQuotaTripleCheck=(diag,payload)=>{
+    const net=readLiveNetSignalSafe();
+    const rpcMethod=String((net&&net.rpcMethod)||"");
+    const isNewAppLimit=/createapplet/i.test(rpcMethod);
+    const httpStatus=(net&&typeof net.httpStatus==="number")?net.httpStatus:null;
+    const quotaKind=String((net&&net.quotaKind)||"").trim().toLowerCase();
+    const quotaKindHit=!isNewAppLimit&&["daily","minute","plan","short","zero_limit"].includes(quotaKind);
+    const http429=Boolean((!isNewAppLimit&&httpStatus===429)||quotaKindHit||(payload&&payload.backendHas429));
+    const backendQuotaExhausted=Boolean(payload&&payload.backendBuildQuotaExhausted);
+    const sendButtonGrey=Boolean(diag&&diag.sendButtonFound&&!diag.sendButtonEnabled);
+    const confirmedExhausted=Boolean(http429&&backendQuotaExhausted&&sendButtonGrey);
+    return {
+      http429,
+      backendQuotaExhausted,
+      sendButtonGrey,
+      confirmedExhausted,
+      shouldForceClick:Boolean(sendButtonGrey&&!confirmedExhausted),
+      httpStatus,
+      quotaKind,
+      backendReason:String((payload&&payload.backendBuildQuotaReason)||"")
+    };
+  };
+  const mechanicalForceClickSendButton=async(btn,adapter,modeHint,maxClicks)=>{
+    const tries=Math.max(1,Math.min(3,Number(maxClicks||2)));
+    const isSubmittedNow=()=>readDraft(adapter).trim().length===0||Boolean(findStopBtn(adapter));
+    let clicks=0;
+    let curBtn=btn;
+    const fireDirectClick=(target)=>{
+      if(!target)return !1;
+      try{if(typeof target.focus==="function")target.focus();}catch{}
+      try{
+        if(typeof PointerEvent==="function"&&typeof target.dispatchEvent==="function"){
+          target.dispatchEvent(new PointerEvent("pointerdown",{bubbles:!0,cancelable:!0,composed:!0,button:0,buttons:1}));
+        }
+      }catch{}
+      try{
+        if(typeof MouseEvent==="function"&&typeof target.dispatchEvent==="function"){
+          target.dispatchEvent(new MouseEvent("mousedown",{bubbles:!0,cancelable:!0,composed:!0,button:0,buttons:1}));
+        }
+      }catch{}
+      try{
+        if(typeof PointerEvent==="function"&&typeof target.dispatchEvent==="function"){
+          target.dispatchEvent(new PointerEvent("pointerup",{bubbles:!0,cancelable:!0,composed:!0,button:0,buttons:0}));
+        }
+      }catch{}
+      try{
+        if(typeof MouseEvent==="function"&&typeof target.dispatchEvent==="function"){
+          target.dispatchEvent(new MouseEvent("mouseup",{bubbles:!0,cancelable:!0,composed:!0,button:0,buttons:0}));
+        }
+      }catch{}
+      try{
+        if(typeof target.click==="function"){
+          target.click();
+          return !0;
+        }
+      }catch{}
+      return !1;
+    };
+    const sendTrustedClickToBtn=async(target)=>{
+      if(!target||typeof chrome>"u"||!chrome||!chrome.runtime||typeof chrome.runtime.sendMessage!=="function")return null;
+      try{
+        if(typeof target.scrollIntoView==="function")target.scrollIntoView({block:"nearest",inline:"nearest"});
+      }catch{}
+      let r=null;
+      try{r=typeof target.getBoundingClientRect==="function"?target.getBoundingClientRect():null;}catch{}
+      if(!r||!(r.width>0&&r.height>0))return null;
+      const cx=Math.round(r.left+r.width/2);
+      const cy=Math.round(r.top+r.height/2);
+      let inputX=null,inputY=null;
+      try{
+        const inp=document.querySelector('ms-code-assistant-chat [role="textbox"][contenteditable], ms-code-assistant-chat textarea, ms-applet-generator-form [role="textbox"][contenteditable], ms-autocomplete-textarea [role="textbox"][contenteditable]');
+        const ir=inp&&typeof inp.getBoundingClientRect==="function"?inp.getBoundingClientRect():null;
+        if(ir&&ir.width>0&&ir.height>0){
+          inputX=Math.round(ir.left+Math.min(ir.width*0.5,120));
+          inputY=Math.round(ir.top+Math.min(ir.height*0.5,40));
+        }
+      }catch{}
+      try{
+        return await new Promise((resolve)=>{
+          let done=!1;
+          const finish=(val)=>{
+            if(done)return;
+            done=!0;
+            try{if(typeof clearTimeout==="function")clearTimeout(timer);}catch{}
+            resolve(val);
+          };
+          const timer=setTimeout(()=>finish({ok:!1,error:"trusted_click_timeout"}),5000);
+          try{
+            const msgPayload={type:"supervisor:trusted_click",x:cx,y:cy,...(inputX&&inputY?{inputX,inputY}:{})};
+            const ret=chrome.runtime.sendMessage(msgPayload,(resp)=>{
+              finish(resp||{ok:!1,error:"empty_resp"});
+            });
+            if(ret&&typeof ret.then==="function"){
+              ret.then((resp)=>finish(resp||{ok:!1,error:"empty_resp"})).catch((err)=>finish({ok:!1,error:String(err)}));
+            }
+          }catch(err){
+            finish({ok:!1,error:String(err)});
+          }
+        });
+      }catch(err){
+        return {ok:!1,error:String(err)};
+      }
+    };
+    let lastTrustedRes=null;
+    for(let i=0;i<tries;i++){
+      if(i>0){
+        fireMainComposerSync();
+        await new Promise(r=>setTimeout(r,100));
+        const fresh=collectSubmitDiagnostics(adapter,modeHint);
+        if(fresh&&fresh._sendBtnRef)curBtn=fresh._sendBtnRef;
+      }
+      if(!curBtn)break;
+      try{
+        if(typeof window<"u"&&typeof window.dispatchEvent==="function"&&typeof CustomEvent==="function"){
+          window.dispatchEvent(new CustomEvent("mcp-main-force-click-send"));
+        }
+      }catch{}
+      await new Promise(r=>setTimeout(r,80));
+      if(isSubmittedNow()){
+        return {attempted:!0,clicks:clicks+1,succeeded:!0,via:"main_world"};
+      }
+      fireDirectClick(curBtn);
+      clicks++;
+      await new Promise(r=>setTimeout(r,180));
+      if(isSubmittedNow()){
+        return {attempted:!0,clicks,succeeded:!0,via:"isolated_world"};
+      }
+      const tcRes=await sendTrustedClickToBtn(curBtn);
+      if(tcRes){
+        lastTrustedRes=tcRes;
+        if(tcRes.ok){
+          clicks++;
+          await new Promise(r=>setTimeout(r,420));
+          if(isSubmittedNow()){
+            return {attempted:!0,clicks,succeeded:!0,via:"chrome_debugger_trusted_click",trustedClick:tcRes};
+          }
+        }
+      }
+    }
+    let mainDiag=null;
+    try{
+      const raw=document.documentElement&&document.documentElement.dataset&&document.documentElement.dataset.mcpForceClickDiag;
+      if(raw)mainDiag=JSON.parse(raw);
+    }catch{}
+    return {attempted:clicks>0,clicks,succeeded:isSubmittedNow(),...(lastTrustedRes?{trustedClick:lastTrustedRes}:{}),...(mainDiag?{mainDiag}:{})};
   };
   const healBuildModelIfDisabled=async(wantedRaw,adapter,savedDraft)=>{
     const site=getChannelMode();
@@ -1080,12 +1621,15 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       if((openedByUs||panel())&&!closed){closeSettings(sel);await sleep(120);}
     }
   };
-  const classifySubmitFailure=(diag,healInfo)=>{
+  const classifySubmitFailure=(diag,healInfo,tripleCheck)=>{
     if(diag&&diag.insertDiagnostics&&diag.insertDiagnostics.prematureSubmit){
       return {error:"multiline_premature_submit_detected",hint:"Composer triggered premature Enter-submit during multiline insertion before full prompt was written."};
     }
     if(diag&&(diag.documentHidden||diag.visibilityState==="hidden")){
       return {error:"window_hidden_or_occluded",hint:"Target browser tab/window is hidden or occluded (Chromium freezes rendering on minimized or occluded secondary-monitor windows). Uncover or focus the window and retry."};
+    }
+    if(tripleCheck&&tripleCheck.confirmedExhausted){
+      return {error:"build_quota_exhausted_confirmed",hint:"AI Studio Build quota confirmed exhausted by all 3 signals (HTTP 429 + backend quota record + grey Send button)."};
     }
     if(diag&&diag.sendButtonFound&&!diag.sendButtonEnabled){
       if(healInfo&&healInfo.wasUnset&&!healInfo.healed){
@@ -1112,7 +1656,169 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     if(typeof pl.missionEpoch==="number"&&pl.missionEpoch>0)window.__mcpTabEpoch=Math.max(Number(window.__mcpTabEpoch||0),Math.floor(pl.missionEpoch));
     if(typeof pl.turnSeq==="number"&&pl.turnSeq>=0)window.__mcpTabTurnSeq=Math.max(Number(window.__mcpTabTurnSeq||0),Math.floor(pl.turnSeq));
     if(pl.nativeMcpMounted===!0)window.__mcpNativeStreamableMounted=!0;
-    const nativeMcpMounted=detectNativeStreamableMcp(pre.channelMode)||pl.nativeMcpMounted===!0;
+    let nativeMcpMounted=detectNativeStreamableMcp(pre.channelMode)||pl.nativeMcpMounted===!0;
+    const reqFirstPartyGeminiTool=String(pl.geminiTool||"none").trim().toLowerCase();
+    const hasFirstPartyGeminiTool=!!(reqFirstPartyGeminiTool&&reqFirstPartyGeminiTool!=="none");
+    const ensureGeminiMcpFromPlusMenu=async()=>{
+      if(pre.channelMode!=="gemini"||!isSilentBridgeOnly()||hasFirstPartyGeminiTool||nativeMcpMounted||pre.turnCount>0||pl.autoEnableMcp===!1)return !1;
+      const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+      let plusBtn=null;
+      let plusClicked=!1;
+      const isExtNode=(el)=>!!closestDeep(el,'#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]');
+      const PLUS_MENU_SEL='.gem-menu, .submenu-gem-menu, [role="menu"], .mat-mdc-menu-panel, .cdk-overlay-pane';
+      const getVisibleMenus=()=>collectDeepNodes(document.body||document,(el)=>isVis(el)&&!isExtNode(el)&&(typeof el.matches==="function"?el.matches(PLUS_MENU_SEL):!!(el.closest&&el.closest(PLUS_MENU_SEL)===el)),25000,isExtNode);
+      const dismissPlusMenus=async()=>{
+        for(let attempt=0;attempt<3;attempt++){
+          const openMenus=getVisibleMenus();
+          if(!openMenus.length)break;
+          for(const m of openMenus){
+            try{m.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:!0,cancelable:!0}));}catch{}
+          }
+          try{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:!0,cancelable:!0}));}catch{}
+          try{if(document.body&&typeof document.body.dispatchEvent==="function")document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:!0,cancelable:!0}));}catch{}
+          const bd=document.querySelector&&document.querySelector('.cdk-overlay-container .cdk-overlay-backdrop, .cdk-overlay-backdrop');
+          if(bd&&isVis(bd)){try{bd.click();}catch{}}
+          else if(attempt===1&&plusBtn&&(plusBtn.getAttribute&&plusBtn.getAttribute("aria-expanded")==="true")){try{plusBtn.click();}catch{}}
+          await sleep(60);
+        }
+      };
+      try{
+        const isIgnoredPlusScope=(n)=>isExtNode(n)||!!closestDeep(n,'nav, [role="navigation"], side-navigation-content, bard-sidenav, user-query, model-response');
+        const isPlusBtn=(b)=>{
+          if(!b||!isVis(b)||isIgnoredPlusScope(b)||b.disabled||(b.getAttribute&&b.getAttribute("aria-disabled")==="true"))return !1;
+          const aria=String((b.getAttribute&&b.getAttribute("aria-label"))||"").trim();
+          const tip=String((b.getAttribute&&b.getAttribute("mattooltip"))||"").trim();
+          const rawTxt=String(b.textContent||"").replace(/\s+/g," ").trim();
+          const combined=aria+" "+tip+" "+rawTxt;
+          if(/主菜单|Main\s*menu|关闭菜单|收起|侧边栏|navigation|发起新对话|新对话|新建对话|New\s*chat|New\s*conversation/i.test(combined))return !1;
+          const iconEl=b.querySelector&&b.querySelector("mat-icon, .material-symbols-outlined, .material-icons, .google-symbols");
+          const icon=String((iconEl&&((iconEl.getAttribute&&iconEl.getAttribute("fonticon"))||iconEl.textContent))||"").trim().toLowerCase();
+          return icon==="add"||icon==="add_circle"||icon==="add_2"||rawTxt==="+"||/上传和工具|Upload\s*and\s*tools|打开上传文件菜单|Plus\s*menu|工具菜单|Tools\s*menu|连接的应用|Connected\s*apps/i.test(combined);
+        };
+        const plusCandidates=collectDeepNodes(document.body||document,(el)=>String(el.tagName||"").toUpperCase()==="BUTTON"&&isPlusBtn(el),25000,isIgnoredPlusScope);
+        if(!plusCandidates.length)return !1;
+        plusBtn=plusCandidates.find(b=>!!closestDeep(b,".leading-actions-wrapper"))||plusCandidates.find(b=>!!closestDeep(b,"input-area-v2, input-container, .input-area-container, .input-area, rich-textarea, form, fieldset, .bottom-container"))||null;
+        if(!plusBtn)return !1;
+        try{plusBtn.click();plusClicked=!0;}catch{return !1;}
+        let menus=getVisibleMenus();
+        for(let i=0;!menus.length&&i<6;i++){await sleep(80);menus=getVisibleMenus();}
+        if(!menus.length){plusClicked=!1;return !1;}
+        const DENY_MENU_ITEM_RE=/管理|设置|添加|新建|创建|删除|移除|断开|卸载|编辑|配置|授权|注销|上传|文件|图片|照片|云端硬盘|导入|代码库|Manage|Settings?|Configure|Edit|Add\b|Create|New\b|Delete|Remove|Disconnect|Uninstall|Revoke|Unlink|Upload|Files?|Images?|Photos?|Drive|Import|GitHub/i;
+        const MCP_ITEM_RE=/\b(?:gemigravity|streamable[-_ ]?(?:mcp|3008)|omniroute(?:-[a-z0-9]+)?|tailebbb35|harness[-_ ]?mcp)\b/i;
+        const SUBMENU_RE=/^(?:连接的应用|已连接的应用|Connected\s*apps|MCP(?:\s*(?:servers?|tools?|connectors?|应用|服务|工具))?|扩展程序|Extensions|更多工具|More\s*tools)(?:\s*(?:\(\d+\)|>|›|»))?$/i;
+        const itemTextOf=(it)=>{
+          const aria=String((it.getAttribute&&it.getAttribute("aria-label"))||"").replace(/\s+/g," ").trim();
+          const lbl=cleanNodeLabel(it);
+          return [aria,lbl].filter(Boolean).join(" ").replace(/\s+/g," ").trim();
+        };
+        const MENU_ITEM_SEL='button, [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], .gem-menu-item, li';
+        const ACTIONABLE_ITEM_SEL='button, [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"]';
+        const matchesSel=(el,sel)=>!!(el&&(typeof el.matches==="function"?el.matches(sel):(el.closest&&el.closest(sel)===el)));
+        const scanMenuFor=(re,forSubmenu=!1)=>{
+          for(const m of getVisibleMenus()){
+            const items=collectDeepNodes(m,(el)=>el!==m&&matchesSel(el,MENU_ITEM_SEL)&&isVis(el)&&!isExtNode(el)&&!el.disabled&&(el.getAttribute&&el.getAttribute("aria-disabled")!=="true"),2500,isExtNode);
+            for(const it of items){
+              if(String(it.tagName||"").toUpperCase()==="A"&&it.getAttribute&&it.getAttribute("href"))continue;
+              const childActionables=collectDeepNodes(it,(el)=>el!==it&&matchesSel(el,ACTIONABLE_ITEM_SEL),16,isExtNode);
+              if(childActionables.length>1)continue;
+              const aria=String((it.getAttribute&&it.getAttribute("aria-label"))||"").replace(/\s+/g," ").trim();
+              const lbl=cleanNodeLabel(it);
+              const txt=itemTextOf(it);
+              if(!txt||txt.length>120||DENY_MENU_ITEM_RE.test(txt))continue;
+              if(forSubmenu?(re.test(lbl)||re.test(aria)):re.test(txt)){
+                const inner=childActionables[0]||null;
+                if(inner&&!inner.disabled&&(inner.getAttribute&&inner.getAttribute("aria-disabled")!=="true")&&!DENY_MENU_ITEM_RE.test(itemTextOf(inner)))return inner;
+                return it;
+              }
+            }
+          }
+          return null;
+        };
+        const isMcpItemChecked=(el)=>!!(el&&((el.getAttribute&&(el.getAttribute("aria-checked")==="true"||el.getAttribute("aria-selected")==="true"||el.getAttribute("aria-pressed")==="true"||el.getAttribute("data-checked")==="true"))||/(?:^|\s)(?:selected|checked|active|is-selected)(?:\s|$)/i.test(String(el.className||""))||!!(el.querySelector&&el.querySelector('input[type="checkbox"]:checked, [aria-checked="true"], .mat-pseudo-checkbox-checked'))));
+        let mcpItem=scanMenuFor(MCP_ITEM_RE,!1);
+        if(!mcpItem){
+          const sub=scanMenuFor(SUBMENU_RE,!0);
+          if(sub){
+            try{if(typeof PointerEvent==="function"){sub.dispatchEvent(new PointerEvent("pointerenter",{bubbles:!0}));sub.dispatchEvent(new PointerEvent("pointerover",{bubbles:!0}));}}catch{}
+            try{if(typeof MouseEvent==="function"){sub.dispatchEvent(new MouseEvent("mouseenter",{bubbles:!0}));sub.dispatchEvent(new MouseEvent("mouseover",{bubbles:!0}));}}catch{}
+            for(let i=0;!mcpItem&&i<4;i++){await sleep(80);mcpItem=scanMenuFor(MCP_ITEM_RE,!1);}
+            if(!mcpItem){
+              try{sub.click();}catch{}
+              for(let i=0;!mcpItem&&i<6;i++){await sleep(80);mcpItem=scanMenuFor(MCP_ITEM_RE,!1);}
+            }
+          }
+        }
+        let mountedNow=!1;
+        if(mcpItem){
+          const alreadyOn=isMcpItemChecked(mcpItem);
+          if(!alreadyOn){try{mcpItem.click();}catch{}await sleep(140);}
+          let postOn=alreadyOn||isMcpItemChecked(mcpItem)||detectNativeStreamableMcp("gemini");
+          for(let i=0;!postOn&&i<3;i++){await sleep(80);postOn=isMcpItemChecked(mcpItem)||detectNativeStreamableMcp("gemini");}
+          if(postOn){
+            window.__mcpNativeStreamableMounted=!0;
+            mountedNow=!0;
+          }
+        }
+        if(plusClicked){plusClicked=!1;try{await dismissPlusMenus();}catch{}}
+        return mountedNow||detectNativeStreamableMcp("gemini");
+      }catch{return !1;}finally{
+        if(plusClicked){try{await dismissPlusMenus();}catch{}}
+      }
+    };
+    if(pre.channelMode==="gemini"&&!nativeMcpMounted&&pre.turnCount===0){
+      if(await ensureGeminiMcpFromPlusMenu())nativeMcpMounted=!0;
+    }
+    let geminiWorkMode=pre.channelMode==="gemini"?readGeminiWorkMode("gemini"):"";
+    let geminiWorkModeChanged=!1;
+    let geminiWorkModeWarning="";
+    if(pre.channelMode==="gemini"){
+      const rawReqWorkMode=String(pl.geminiMode||pl.geminiWorkMode||"task").trim().toLowerCase();
+      const reqWorkMode=rawReqWorkMode==="auto"?"task":rawReqWorkMode;
+      if(reqWorkMode==="task"||reqWorkMode==="chat"){
+        const wmRes=await selectGeminiWorkMode(reqWorkMode,{turnCount:pre.turnCount,waitForMount:pre.turnCount===0,waitMs:10000});
+        geminiWorkMode=wmRes.after||wmRes.mode||readGeminiWorkMode("gemini");
+        geminiWorkModeChanged=!!wmRes.changed;
+        geminiWorkModeWarning=wmRes.warning||"";
+        if(!nativeMcpMounted)nativeMcpMounted=detectNativeStreamableMcp("gemini");
+        if(wmRes.found&&!wmRes.ok){
+          return {
+            ok:!1,
+            error:wmRes.error||"gemini_work_mode_switch_failed",
+            hint:"Found Gemini Chat/Task toggle buttons but mechanical DOM click failed to switch mode; refusing to submit in the wrong mode.",
+            inserted:!1,
+            submitted:!1,
+            nativeStreamableMcpMounted:nativeMcpMounted,
+            geminiWorkMode,
+            geminiWorkModeChanged:!1,
+            geminiWorkModeWarning,
+            channelMode:pre.channelMode,
+            beforeTurnCount:pre.turnCount,
+            beforeResultCount:pre.toolResultCount,
+            beforeReplyLen:pre.lastReplyLen
+          };
+        }
+        if(!wmRes.ok&&reqWorkMode==="task"&&isSilentBridgeOnly()&&!hasFirstPartyGeminiTool){
+          return {
+            ok:!1,
+            error:nativeMcpMounted?"gemini_work_mode_toggle_not_found":"gemini_task_mode_and_mcp_unready",
+            hint:nativeMcpMounted
+              ?"Gemini Task-mode toggle ('任务 / Task') not found on fresh tab; refusing to silently submit into Chat ('对话') mode. Pass gemini_mode='chat' explicitly if Chat mode is intended."
+              :"Gemini Task-mode toggle not found on fresh tab and native :3008 Streamable MCP connector is not mounted; refusing to submit into tool-less Chat mode.",
+            inserted:!1,
+            submitted:!1,
+            nativeStreamableMcpMounted:nativeMcpMounted,
+            geminiWorkMode,
+            geminiWorkModeChanged:!1,
+            geminiWorkModeWarning,
+            ...(wmRes.workModeDiagnostics?{workModeDiagnostics:wmRes.workModeDiagnostics}:{}),
+            channelMode:pre.channelMode,
+            beforeTurnCount:pre.turnCount,
+            beforeResultCount:pre.toolResultCount,
+            beforeReplyLen:pre.lastReplyLen
+          };
+        }
+      }
+    }
     const injMode=String(pl.injectInstructions||"auto").toLowerCase();
     const toolLossBlocked=!pre.hasInstructionsChip&&pre.sentinel==="BLOCKED"&&/(?:webcodex|web-supervisor|mcp|superassistant|tool|工具)[\s\S]{0,140}(?:compaction|stripped|not\s+available|unavailable|missing|lost|re-?inject|未挂载|未提供|没有注入|缺失|丢失|剥离|不可用)/i.test(String(pre.sentinelReason||"")+" "+String(pre.lastReplyTail||""));
     const shouldInject=!isSilentBridgeOnly()&&!nativeMcpMounted&&(injMode==="always"||(injMode==="auto"&&((pre.turnCount===0&&!pre.hasInstructionsChip)||toolLossBlocked)));
@@ -1139,7 +1845,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     let thinkingLevelWarning="";
     let thinkingLevelCurrent="";
     if(reqThink&&reqThink!=="auto"&&reqThink!=="none"){
-      const isExtN=(el)=>!!(el&&el.closest("#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block"));
+      const isExtN=(el)=>!!closestDeep(el,'#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]');
       const waitPick=async(fn,ms=1000)=>{
         const end=Date.now()+ms;
         while(Date.now()<end){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,80));}
@@ -1466,6 +2172,8 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     let submitted=!1;
     let landingSubmitFailed=!1;
     let modelAutoHeal=null;
+    let buildTripleCheck=null;
+    let forceClickInfo=null;
     if(!inserted){
       const insDiag=stripDiagInternal(collectSubmitDiagnostics(adapter,pre.channelMode));
       const insErr=(insDiag&&insDiag.insertDiagnostics&&insDiag.insertDiagnostics.prematureSubmit)?"multiline_premature_submit_detected":"insert_text_failed";
@@ -1484,34 +2192,65 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     }
     if(pl.autoSubmit!==!1&&typeof adapter.submitForm==="function"){
       await new Promise(r=>setTimeout(r,200));
+      let confirmedBuildExhausted=!1;
       if(pre.channelMode.startsWith("aistudio_build")){
         const preDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
         if(preDiag.sendButtonFound&&!preDiag.sendButtonEnabled&&readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){
-          fireMainComposerSync();
-          await new Promise(r=>setTimeout(r,100));
-          const afterSyncDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
-          if(afterSyncDiag.sendButtonFound&&!afterSyncDiag.sendButtonEnabled){
-            modelAutoHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,readDraft(adapter));
+          buildTripleCheck=evaluateBuildQuotaTripleCheck(preDiag,pl);
+          if(buildTripleCheck.confirmedExhausted){
+            confirmedBuildExhausted=!0;
+          }else{
+            fireMainComposerSync();
+            await new Promise(r=>setTimeout(r,100));
+            const afterSyncDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
+            if(afterSyncDiag._sendBtnRef&&!afterSyncDiag.sendButtonEnabled){
+              try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
+              forceClickInfo=await mechanicalForceClickSendButton(afterSyncDiag._sendBtnRef,adapter,pre.channelMode,2);
+              if(forceClickInfo.succeeded){
+                submitted=!0;
+              }else{
+                modelAutoHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,readDraft(adapter));
+              }
+            }
           }
         }
       }
-      try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
-      try{submitted=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;}catch{}
-      if(pre.channelMode.startsWith("aistudio_build")&&pre.channelMode!=="aistudio_build_landing"){
-        await new Promise(r=>setTimeout(r,700));
+      if(!submitted&&!confirmedBuildExhausted){
+        try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
+        try{submitted=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;}catch{}
+      }
+      if(!confirmedBuildExhausted&&pre.channelMode.startsWith("aistudio_build")&&pre.channelMode!=="aistudio_build_landing"){
+        await new Promise(r=>setTimeout(r,submitted?450:700));
         const remDraft=readDraft(adapter).trim();
         if(remDraft.length>0&&!findStopBtn(adapter)){
           const midDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
-          if(midDiag.sendButtonFound&&!midDiag.sendButtonEnabled&&!modelAutoHeal){
-            modelAutoHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,remDraft);
-          }
-          try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
-          const postHealDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
-          if(postHealDiag._sendBtnRef&&postHealDiag.sendButtonEnabled){
-            try{postHealDiag._sendBtnRef.click();submitted=!0;}catch{}
+          buildTripleCheck=evaluateBuildQuotaTripleCheck(midDiag,pl);
+          if(buildTripleCheck.confirmedExhausted){
+            submitted=!1;
           }else{
-            try{const retryOk=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(retryOk)submitted=!0;}catch{}
+            if(midDiag.sendButtonFound&&!midDiag.sendButtonEnabled&&!modelAutoHeal){
+              modelAutoHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,remDraft);
+            }
+            try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
+            const postHealDiag=collectSubmitDiagnostics(adapter,pre.channelMode);
+            buildTripleCheck=evaluateBuildQuotaTripleCheck(postHealDiag,pl);
+            if(postHealDiag._sendBtnRef&&postHealDiag.sendButtonEnabled){
+              try{postHealDiag._sendBtnRef.click();submitted=!0;}catch{}
+            }else if(postHealDiag._sendBtnRef&&buildTripleCheck.shouldForceClick){
+              forceClickInfo=await mechanicalForceClickSendButton(postHealDiag._sendBtnRef,adapter,pre.channelMode,2);
+              if(forceClickInfo.succeeded)submitted=!0;
+            }else{
+              try{const retryOk=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(retryOk)submitted=!0;}catch{}
+            }
+            await new Promise(r=>setTimeout(r,350));
+            if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){submitted=!1;}
           }
+        }
+      }
+      if(pre.channelMode==="gemini"){
+        await new Promise(r=>setTimeout(r,500));
+        if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){
+          try{const retryOk=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(retryOk)submitted=!0;}catch{}
           await new Promise(r=>setTimeout(r,350));
           if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){submitted=!1;}
         }
@@ -1564,11 +2303,15 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     const finalOk=pl.autoSubmit===!1?inserted:submitted;
     const finalSubmitDiag=finalOk?null:stripDiagInternal(collectSubmitDiagnostics(adapter,pre.channelMode));
     if(finalSubmitDiag&&modelAutoHeal)finalSubmitDiag.modelAutoHeal=modelAutoHeal;
-    const failInfo=finalOk?null:classifySubmitFailure(finalSubmitDiag,modelAutoHeal);
+    if(finalSubmitDiag&&buildTripleCheck)finalSubmitDiag.buildQuotaTripleCheck=buildTripleCheck;
+    if(finalSubmitDiag&&forceClickInfo)finalSubmitDiag.forceClick=forceClickInfo;
+    const failInfo=finalOk?null:classifySubmitFailure(finalSubmitDiag,modelAutoHeal,buildTripleCheck);
     return {
       ok:finalOk,
       ...(failInfo?{error:failInfo.error,hint:failInfo.hint,submitDiagnostics:finalSubmitDiag}:{}),
       ...(modelAutoHeal?{modelAutoHeal}:{}),
+      ...(buildTripleCheck?{buildQuotaTripleCheck:buildTripleCheck}:{}),
+      ...(forceClickInfo?{forceClick:forceClickInfo}:{}),
       inserted,
       submitted,
       instructionsInjected,
@@ -1577,6 +2320,9 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       tabTurnSeq:Number(window.__mcpTabTurnSeq||0),
       attachedCount,
       attachmentDiagnostics:attachDiagnostics,
+      geminiWorkMode,
+      geminiWorkModeChanged,
+      geminiWorkModeWarning,
       geminiToolSelected,
       geminiToolWarning,
       thinkingLevelChanged,
@@ -1595,6 +2341,16 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
     if(typeof pl.turnSeq==="number"&&pl.turnSeq>=0)window.__mcpTabTurnSeq=Math.max(Number(window.__mcpTabTurnSeq||0),Math.floor(pl.turnSeq));
     const sub=String(pl.interveneAction||pl.action||"").toLowerCase();
     const adapter=await getAdapter();
+    if(sub==="select_gemini_mode"){
+      const wanted=String(pl.geminiMode||pl.mode||"task").trim().toLowerCase();
+      const site=getChannelMode();
+      if(site!=="gemini"){
+        return {ok:!1,error:"select_gemini_mode_unsupported_page",channelMode:site};
+      }
+      const curTurns=collectTurns(document,"gemini",1).totalTurnNodes;
+      const wmRes=await selectGeminiWorkMode(wanted,{turnCount:curTurns,waitForMount:curTurns===0});
+      return {...wmRes,channelMode:site};
+    }
     if(sub==="select_model"){
       const wanted=String(pl.model||"").toLowerCase();
       if(wanted!=="neon"&&wanted!=="carbon"&&wanted!=="hydrogen"){
@@ -1614,7 +2370,7 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         try{v=fn();}catch{}
         return v||null;
       };
-      const isExtUi=(el)=>!!(el&&el.closest&&el.closest("#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar"));
+      const isExtUi=(el)=>!!closestDeep(el,'#mcp-button-wrapper, #mcp-popover-container, #mcp-input-chips-host, #mcp-input-chips-overlay, .mcp-sidebar, .function-block, #harness-mcp-v6-badge, [id^="harness-mcp"]');
       const isActionable=(el)=>!!(el&&isVis(el)&&!el.disabled&&!isExtUi(el));
       const labelOf=(el)=>{
         if(!el)return "";
@@ -1625,15 +2381,15 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
             t+=" "+ids.split(/\s+/).map(id=>{const n=document.getElementById(id);return n&&n.textContent?n.textContent:"";}).join(" ");
           }
         }catch{}
-        t+=" "+String(el.textContent||"");
+        t+=" "+cleanNodeLabel(el);
         return norm(t);
       };
       const isModelText=(text)=>{
         const s=String(text||"").toLowerCase();
         if(site==="gemini"){
-          if(wanted==="carbon")return /(?:^|[^a-z])carbon(?:[^a-z]|$)|4s*carbon|geminicarbon|(?:^|[^a-z])pro(?:[^a-z]|$)|代码和复杂工作/i.test(s);
-          if(wanted==="neon")return /(?:^|[^a-z])neon(?:[^a-z]|$)|4s*neon|geminineon|(?:^|[^a-z])thinking(?:[^a-z]|$)|更深入的分析/i.test(s);
-          if(wanted==="hydrogen")return /(?:^|[^a-z])hydrogen(?:[^a-z]|$)|4s*hydrogen|geminihydrogen|(?:^|[^a-z])(?:flash|fast)(?:[^a-z]|$)|日常帮助/i.test(s);
+          if(wanted==="carbon")return /(?:^|[^a-z])carbon(?:[^a-z]|$)|4\s*carbon|geminicarbon|(?:^|[^a-z])pro(?:[^a-z]|$)|代码和复杂工作/i.test(s);
+          if(wanted==="neon")return /(?:^|[^a-z])neon(?:[^a-z]|$)|4\s*neon|geminineon|(?:^|[^a-z])thinking(?:[^a-z]|$)|更深入的分析/i.test(s);
+          if(wanted==="hydrogen")return /(?:^|[^a-z])hydrogen(?:[^a-z]|$)|4\s*hydrogen|geminihydrogen|(?:^|[^a-z])(?:flash|fast)(?:[^a-z]|$)|日常帮助/i.test(s);
         }
         if(!s.includes(wanted))return false;
         return s.includes("gemini")||s.includes(" 4 ")||s.includes("4 "+wanted)||s.includes("4"+wanted);
@@ -1647,11 +2403,17 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
         return clickEl(el);
       };
       if(site==="gemini"){
-        const MODE_HINT_RE=/(?:carbon|neon|hydrogen|自动|auto|pro|thinking|flash|fast|代码和复杂工作|更深入的分析|日常帮助)/i;
-        const modeBtn=()=>Array.from(document.querySelectorAll("button, [role=button], .input-area-switch")).filter(isActionable).find(b=>{
+        const MODE_HINT_RE=/(?:carbon|neon|hydrogen|helium|lite|自动|auto|pro|thinking|flash|fast|代码和复杂工作|更深入的分析|日常帮助|轻量|基础)/i;
+        const isGeminiModeBtn=(b)=>{
+          if(!isActionable(b))return false;
           const s=labelOf(b).toLowerCase();
           return s.includes("打开模式选择器")||s.includes("模式选择器")||s.includes("model selector")||s.includes("mode picker")||s.includes("select model");
-        })||null;
+        };
+        const modeBtn=()=>Array.from(document.querySelectorAll("button, [role=button], .input-area-switch")).find(isGeminiModeBtn)||collectDeepNodes(document.body||document,(el)=>{
+          const tag=String(el.tagName||"").toUpperCase();
+          const role=String((el.getAttribute&&el.getAttribute("role"))||"");
+          return (tag==="BUTTON"||/^button$/i.test(role)||(el.classList&&el.classList.contains("input-area-switch")))&&isGeminiModeBtn(el);
+        },25000,isExtUi)[0]||null;
         const menuRoot=()=>{
           const byNgId=Array.from(document.querySelectorAll('div, ng-menu, [role="menu"]')).filter(isVis).find(m=>{
             if(isExtUi(m))return false;
@@ -1707,6 +2469,9 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
             const seenOpts=root?Array.from(root.children||[]).map(c=>labelOf(c)).filter(Boolean).slice(0,8):[];
             return {ok:!1,error:"model_option_not_found",model:wanted,before,menuOpened:!!root,availableOptions:seenOpts,channelMode:"gemini"};
           }
+          if(opt.disabled||(opt.getAttribute&&opt.getAttribute("aria-disabled")==="true")){
+            return {ok:!1,error:"model_option_disabled",model:wanted,before,menuOpened:!!root,channelMode:"gemini"};
+          }
           clickEl(opt);
           await sleep(180);
           const quickBtn=modeBtn();
@@ -1714,10 +2479,11 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
           await sleep(350);
           const afterBtn=await waitFor(()=>{const b=modeBtn();return b&&isModelText(labelOf(b))?b:null;},2500,150)||modeBtn();
           const after=labelOf(afterBtn);
-          if(isModelText(after)){
+          const switchedOk=isModelText(after);
+          if(switchedOk){
             try{if(document.documentElement&&document.documentElement.dataset){document.documentElement.dataset.mcpSelectedModel="models/gemini-4-"+wanted;document.documentElement.dataset.mcpSelectedModelTs=String(Date.now());document.documentElement.dataset.mcpSelectedModelApp="";}}catch{}
           }
-          return {ok:isModelText(after),model:wanted,before,after,channelMode:"gemini"};
+          return {ok:switchedOk,...(switchedOk?{}:{error:"model_switch_not_reflected"}),model:wanted,before,after,channelMode:"gemini"};
         }finally{
           if(menuRoot()){
             try{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));}catch{}
@@ -1975,46 +2741,78 @@ const __mcpSupervisorHandleCmd=async(action,payload)=>{
       const hasPlainStuckDraft=draft.trim().length>0&&!findStopBtn(adapter);
       if((hasRes||hasPlainStuckDraft)&&adapter&&typeof adapter.submitForm==="function"){
         let rescueModelHeal=null;
+        let rescueTripleCheck=null;
+        let rescueForceClick=null;
+        let rescueConfirmedExhausted=!1;
+        let subOk=!1;
         const rescueMode=getChannelMode();
         if(rescueMode.startsWith("aistudio_build")){
           const rPreDiag=collectSubmitDiagnostics(adapter,rescueMode);
           if(rPreDiag.sendButtonFound&&!rPreDiag.sendButtonEnabled){
-            fireMainComposerSync();
-            await new Promise(r=>setTimeout(r,100));
-            const rSyncDiag=collectSubmitDiagnostics(adapter,rescueMode);
-            if(rSyncDiag.sendButtonFound&&!rSyncDiag.sendButtonEnabled){
-              rescueModelHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,draft);
+            rescueTripleCheck=evaluateBuildQuotaTripleCheck(rPreDiag,pl);
+            if(rescueTripleCheck.confirmedExhausted){
+              rescueConfirmedExhausted=!0;
+            }else{
+              fireMainComposerSync();
+              await new Promise(r=>setTimeout(r,100));
+              const rSyncDiag=collectSubmitDiagnostics(adapter,rescueMode);
+              if(rSyncDiag._sendBtnRef&&!rSyncDiag.sendButtonEnabled){
+                try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
+                rescueForceClick=await mechanicalForceClickSendButton(rSyncDiag._sendBtnRef,adapter,rescueMode,2);
+                if(rescueForceClick.succeeded){
+                  subOk=!0;
+                }else{
+                  rescueModelHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,draft);
+                }
+              }
             }
           }
         }
-        try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
-        let subOk=await adapter.submitForm({submissionKind:"auto",canProceed:()=>!0})!==!1;
-        await new Promise(r=>setTimeout(r,700));
-        if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){
-          if(rescueMode.startsWith("aistudio_build")&&!rescueModelHeal){
-            const rMidDiag=collectSubmitDiagnostics(adapter,rescueMode);
-            if(rMidDiag.sendButtonFound&&!rMidDiag.sendButtonEnabled){
-              rescueModelHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,readDraft(adapter));
+        if(!subOk&&!rescueConfirmedExhausted){
+          try{if(typeof Qn==="function"&&Qn()&&typeof od==="function")od();}catch{}
+          subOk=await adapter.submitForm({submissionKind:"auto",canProceed:()=>!0})!==!1;
+          await new Promise(r=>setTimeout(r,700));
+        }
+        if(!rescueConfirmedExhausted&&readDraft(adapter).trim().length>0&&!findStopBtn(adapter)){
+          const rMidDiag=collectSubmitDiagnostics(adapter,rescueMode);
+          if(rescueMode.startsWith("aistudio_build")){
+            rescueTripleCheck=evaluateBuildQuotaTripleCheck(rMidDiag,pl);
+            if(rescueTripleCheck.confirmedExhausted){
+              rescueConfirmedExhausted=!0;
+              subOk=!1;
             }
           }
-          const rPostDiag=collectSubmitDiagnostics(adapter,rescueMode);
-          if(rPostDiag._sendBtnRef&&rPostDiag.sendButtonEnabled){
-            try{rPostDiag._sendBtnRef.click();subOk=!0;}catch{}
-          }else{
-            try{const r2=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(r2)subOk=!0;}catch{}
+          if(!rescueConfirmedExhausted){
+            if(rescueMode.startsWith("aistudio_build")&&!rescueModelHeal&&rMidDiag.sendButtonFound&&!rMidDiag.sendButtonEnabled){
+              rescueModelHeal=await healBuildModelIfDisabled(pl.desiredModel||"carbon",adapter,readDraft(adapter));
+            }
+            const rPostDiag=collectSubmitDiagnostics(adapter,rescueMode);
+            if(rescueMode.startsWith("aistudio_build"))rescueTripleCheck=evaluateBuildQuotaTripleCheck(rPostDiag,pl);
+            if(rPostDiag._sendBtnRef&&rPostDiag.sendButtonEnabled){
+              try{rPostDiag._sendBtnRef.click();subOk=!0;}catch{}
+            }else if(rescueMode.startsWith("aistudio_build")&&rPostDiag._sendBtnRef&&rescueTripleCheck&&rescueTripleCheck.shouldForceClick){
+              rescueForceClick=await mechanicalForceClickSendButton(rPostDiag._sendBtnRef,adapter,rescueMode,2);
+              if(rescueForceClick.succeeded)subOk=!0;
+            }else{
+              try{const r2=await adapter.submitForm({submissionKind:"user",canProceed:()=>!0})!==!1;if(r2)subOk=!0;}catch{}
+            }
+            await new Promise(r=>setTimeout(r,350));
+            if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter))subOk=!1;
           }
-          await new Promise(r=>setTimeout(r,350));
-          if(readDraft(adapter).trim().length>0&&!findStopBtn(adapter))subOk=!1;
         }
         if(subOk)window.__mcpLastSubmitAt=Date.now();
         const rFinalDiag=subOk?null:stripDiagInternal(collectSubmitDiagnostics(adapter,rescueMode));
         if(rFinalDiag&&rescueModelHeal)rFinalDiag.modelAutoHeal=rescueModelHeal;
-        const rFail=subOk?null:classifySubmitFailure(rFinalDiag,rescueModelHeal);
+        if(rFinalDiag&&rescueTripleCheck)rFinalDiag.buildQuotaTripleCheck=rescueTripleCheck;
+        if(rFinalDiag&&rescueForceClick)rFinalDiag.forceClick=rescueForceClick;
+        const rFail=subOk?null:classifySubmitFailure(rFinalDiag,rescueModelHeal,rescueTripleCheck);
         return {
           ok:subOk,
           rescueAction:hasRes?"submitted_stuck_composer":"submitted_stuck_draft",
           submitted:subOk,
           ...(rescueModelHeal?{modelAutoHeal:rescueModelHeal}:{}),
+          ...(rescueTripleCheck?{buildQuotaTripleCheck:rescueTripleCheck}:{}),
+          ...(rescueForceClick?{forceClick:rescueForceClick}:{}),
           ...(rFail?{error:rFail.error,hint:rFail.hint,submitDiagnostics:rFinalDiag}:{})
         };
       }

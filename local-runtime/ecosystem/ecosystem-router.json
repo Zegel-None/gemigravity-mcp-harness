@@ -207,8 +207,8 @@
       "fallback": "Gemini Skills (SKILL.md 挂载压缩规范附件 <=100MB) 或本地 context-mode ctx_index/ctx_search",
       "triggerThreshold": "参考资料累计 >30K tokens（框架全套文档、标准法规集、多仓 API 说明书、论文 PDF 簇），严禁直接 read_file 塞入主上下文",
       "localEntrypoints": [
-        "CLI: C:\\Users\\Zegel\\.local\\bin\\nlm.exe",
-        "MCP: gemini-notebook-mcp (C:\\Users\\Zegel\\.local\\bin\\notebooklm-mcp.exe，按需唤醒)"
+        "CLI: %USERPROFILE%\\.local\\bin\\nlm.exe",
+        "MCP: gemini-notebook-mcp (%USERPROFILE%\\.local\\bin\\notebooklm-mcp.exe，按需唤醒)"
       ],
       "automationMode": "cli-sync-and-mcp-probe"
     },
@@ -219,7 +219,7 @@
       "fallback": "agy-colab-panel 交互挂载或本地分段 CPU 降级处理（$40 GCP Credits 锁死不自动动用）",
       "triggerThreshold": "本地 CPU/内存耗时 >3 分钟的批处理，或任何需 CUDA/TPU 显存的任务（大批量 PDF 视觉解析、Whisper 转写、微调、大规模 Benchmark）",
       "localEntrypoints": [
-        "CLI: C:\\Users\\Zegel\\.local\\bin\\colab.exe (google-colab-cli)",
+        "CLI: %USERPROFILE%\\.local\\bin\\colab.exe (google-colab-cli)",
         "MCP: colab-mcp (uvx)",
         "Drive Staging: rclone / Google Drive 20TB-30TB 直挂"
       ],
@@ -271,7 +271,7 @@
       "fallback": "仓库内 Markdown HANDOFF.md 台账（严禁使用消费级 Tabletop，严禁拿 Sheets 或 NotebookLM 当实时双向主库）",
       "triggerThreshold": "跨会话多任务编排、固定槽位派活状态追踪、手机端随时查看各池配额与门禁通过率",
       "localEntrypoints": [
-        "SSOT: .harness/tasks.json + C:\\Users\\Zegel\\go\\bin\\bd.exe (--no-daemon)",
+        "SSOT: .harness/tasks.json + %USERPROFILE%\\go\\bin\\bd.exe (--no-daemon)",
         "Sync: 0-Token Node/Python 60s 防抖 spreadsheets.values.batchUpdate 单向覆写脚本",
         "Dispatcher: bd_dispatcher.py --dry-run"
       ],

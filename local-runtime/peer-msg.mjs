@@ -7,12 +7,14 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
+const SUPER_DIR = process.env.MCP_SUPERASSISTANT_DIR || path.join(os.homedir(), "mcp-superassistant");
 const BRIDGE_BASE = process.env.SUPERVISOR_BRIDGE_BASE || "http://127.0.0.1:17755";
 const BRIDGE_TOKEN_PATH =
   process.env.SUPERVISOR_BRIDGE_TOKEN_PATH ||
-  "C:/Users/Zegel/mcp-superassistant/supervisor-bridge.token";
+  path.join(SUPER_DIR, "supervisor-bridge.token");
 const DEFAULT_GROUP = "D:/Agent-Studio/gemigravity-mcp-harness/.runtime/blackboard/mission-group.json";
 const LOG_PATH = "D:/Agent-Studio/gemigravity-mcp-harness/.runtime/blackboard/peer-chat-log.jsonl";
 const MAX_SUMMARY_CHARS = 600;

@@ -6,6 +6,11 @@ All structural, path, command, invariant, and gate updates to `gemigravity-dev` 
 - **MINOR**: New workspace package, MCP tool, CLI script, SSOT policy section, or mandatory verification gate.
 - **PATCH**: Command flag fix, newly discovered gotcha/implicit invariant clarification, or removal of retired paths.
 
+## [1.2.1] - 2026-12-31
+
+- **Added**: Root `pyproject.toml` (`ruff` + `ty` static analysis config), `node local-runtime/engines/stage-gate.mjs --target . --profile py` in Gate 2, and `local-runtime/fix-winnat-ports.ps1 -CheckOnly` WinNAT port verification in Gate 3.
+- **Changed**: Hardened `local-runtime/engines/stage-gate.mjs` Windows Python 3.14 test-interpreter auto-discovery and fail-closed Gemini weak-model dispatch/nudge guards in `supervisor/mcp/supervisor_mcp.py`.
+
 ## [1.2.0] - 2026-12-24
 
 - **Added**: In-repo mirrors & `scripts/verify_harness_sync.py` host sync for `skills/{self-debug-loop,legacy-tech-debt,session-handoff}` + `supervisor/skills/gemini-web/web-supervisor-director/SKILL.md`, Turn-1 Three-Axis Skill Composition hooks, `timeouts.gatewaySlot1TimeoutSec`, and `resolveGatewayExecCeilingMs` upstream `:3006`/`:17881` `ctx_execute` timeout clamping in `local-runtime/harness-stdio-shim.mjs`.

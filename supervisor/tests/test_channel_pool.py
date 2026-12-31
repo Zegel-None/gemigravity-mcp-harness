@@ -9,9 +9,7 @@ import json
 import os
 import sys
 import tempfile
-import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -301,6 +299,7 @@ def test_classify_health_protocol_signals() -> None:
 def test_bridge_net_event_and_full_reply_endpoints() -> None:
     import importlib.util
     import urllib.error
+    import urllib.request
 
     with tempfile.TemporaryDirectory(prefix="test_bridge_isolated_") as tmp:
         prev_dir = os.environ.get("MCP_SUPERASSISTANT_DIR")
@@ -671,7 +670,7 @@ def test_web_subagent_lifecycle_model_policy_and_build_prompt_hygiene() -> None:
             sf = Path(tmp) / "supervisor-mode.json"
             os.environ["WEB_SUPERVISOR_MODE_FILE"] = str(sf)
             os.environ["WEB_SUPERVISOR_CALLER"] = "host"
-            st = mode_state.update_mode_state(mode="direct", director_tab_id=101, worker_tab_id=202, path=sf)
+            mode_state.update_mode_state(mode="direct", director_tab_id=101, worker_tab_id=202, path=sf)
 
             # 1. Switching Build worker triggers buildInstructionsActionRequired hint; long build instructions triggers lengthWarning
             calls: list[tuple[str, Any, Any]] = []
@@ -884,6 +883,173 @@ def test_dispatch_and_rescue_propagate_desired_model_and_submit_diagnostics() ->
             os.environ["WEB_SUPERVISOR_CALLER"] = orig_caller
 
 
+def test_build_quota_triple_check_and_backend_state_propagation() -> None:
+    """ISS-020: Build exhaustion requires ALL 3 signals (429 + backend quota + grey Send); backend state propagates to dispatch/rescue."""
+    # Full 8-row truth table for evaluate_build_quota_triple_check
+    for c1 in (False, True):
+        for c2 in (False, True):
+            for c3 in (False, True):
+                res = sup.quota_policy.evaluate_build_quota_triple_check(
+                    has_http_429=c1,
+                    backend_quota_exhausted=c2,
+                    send_button_grey=c3,
+                    http_status=429 if c1 else 200,
+                )
+                expected_confirmed = c1 and c2 and c3
+                assert res["confirmedExhausted"] is expected_confirmed
+                assert res["shouldForceClick"] is (c3 and not expected_confirmed)
+
+    # Backend Build quota helper distinguishes active current-cycle exhaustion vs expired previous-cycle marker
+    now = datetime.datetime(2026, 12, 30, 12, 30, 0, tzinfo=datetime.timezone.utc)
+    st_clean = {"buildQuotaExhaustedAt": "", "pool": {"slots": {}, "cooldowns": {}}}
+    assert sup._get_backend_build_quota_state(st_clean, tab_id=202, now_utc=now)["exhausted"] is False
+
+    # Active marker inside current 00:10 PT cycle (08:10 UTC on 2026-12-30) -> exhausted=True
+    st_active = {"buildQuotaExhaustedAt": "2026-12-30T09:00:00Z", "pool": {"slots": {}, "cooldowns": {}}}
+    bq_active = sup._get_backend_build_quota_state(st_active, tab_id=202, now_utc=now)
+    assert bq_active["exhausted"] is True and bq_active["cycleExhausted"] is True
+
+    # Stale marker from before today's 00:10 PT reset -> exhausted=False, buildDailyResetReady=True
+    st_stale = {"buildQuotaExhaustedAt": "2026-12-29T18:00:00Z", "pool": {"slots": {}, "cooldowns": {}}}
+    bq_stale = sup._get_backend_build_quota_state(st_stale, tab_id=202, now_utc=now)
+    assert bq_stale["exhausted"] is False and bq_stale["buildDailyResetReady"] is True
+
+    # Active slot daily cooldown -> exhausted=True even without buildQuotaExhaustedAt
+    st_cd = {
+        "buildQuotaExhaustedAt": "",
+        "pool": {
+            "slots": {},
+            "cooldowns": {
+                "slot-worker-tab-202": {
+                    "kind": "daily",
+                    "until": "2026-12-31T08:10:00Z",
+                    "reason": "daily quota",
+                }
+            },
+        },
+    }
+    bq_cd = sup._get_backend_build_quota_state(st_cd, tab_id=202, now_utc=now)
+    assert bq_cd["exhausted"] is True and len(bq_cd["activeCooldowns"]) == 1
+
+    # Multi-slot / multi-account cooldown isolation: cooldown on acctA/tab 101 must not mark acctB/tab 202 or Gemini tab 303 exhausted
+    st_multi = {
+        "buildQuotaExhaustedAt": "",
+        "pool": {
+            "slots": {
+                "slot-aistudio-101": {"tabId": 101, "channelMode": "aistudio_build_app", "accountKey": "acctA"},
+                "slot-aistudio-202": {"tabId": 202, "channelMode": "aistudio_build_app", "accountKey": "acctB"},
+                "slot-gemini-303": {"tabId": 303, "channelMode": "gemini", "accountKey": "acctA"},
+            },
+            "cooldowns": {
+                "slot-aistudio-101": {"kind": "daily", "until": "2026-12-31T08:10:00Z", "reason": "tab 101 daily"},
+                "acct:acctA:aistudio_build": {"kind": "daily", "until": "2026-12-31T08:10:00Z", "reason": "acctA daily"},
+                "slot-worker-tab-303": {"kind": "daily", "until": "2026-12-31T08:10:00Z", "reason": "gemini tab"},
+            },
+        },
+    }
+    assert sup._get_backend_build_quota_state(st_multi, tab_id=101, now_utc=now)["exhausted"] is True
+    assert sup._get_backend_build_quota_state(st_multi, tab_id=202, now_utc=now)["exhausted"] is False
+    assert sup._get_backend_build_quota_state(st_multi, tab_id=303, now_utc=now)["exhausted"] is False
+
+    # Real ChannelPool / _sync_build_quota_marker keys ('account:<acct>', 'tab:<id>') + multi-account buildQuotaExhaustedAt isolation
+    st_real_keys = {
+        "buildQuotaExhaustedAt": "2026-12-30T09:15:00Z",
+        "pool": {
+            "slots": {
+                "slot-aistudio-101": {"tabId": "101", "channelMode": "aistudio_build_app", "accountKey": "AcctA"},
+                "slot-aistudio-202": {"tabId": 202, "channelMode": "aistudio_build_app", "accountKey": "AcctB"},
+                "slot-gemini-303": {"tabId": 303, "channelMode": "gemini", "accountKey": "AcctA"},
+            },
+            "cooldowns": {
+                "account:AcctA": {"kind": "daily", "until": "2026-12-31T08:10:00Z", "reason": "HTTP 429 daily limit"},
+            },
+        },
+    }
+    r101 = sup._get_backend_build_quota_state(st_real_keys, tab_id=101, now_utc=now)
+    r202 = sup._get_backend_build_quota_state(st_real_keys, tab_id=202, now_utc=now)
+    r303 = sup._get_backend_build_quota_state(st_real_keys, tab_id=303, now_utc=now)
+    assert r101["exhausted"] is True and any(c["key"] == "account:AcctA" for c in r101["activeCooldowns"])
+    assert r202["exhausted"] is False and r202["cycleExhausted"] is False
+    assert r303["exhausted"] is False
+
+    # Without buildQuotaExhaustedAt, 'account:AcctA' or 'tab:101' alone still marks tab 101 exhausted while leaving tab 202 clean
+    st_acct_only = dict(st_real_keys, buildQuotaExhaustedAt="")
+    assert sup._get_backend_build_quota_state(st_acct_only, tab_id=101, now_utc=now)["exhausted"] is True
+    assert sup._get_backend_build_quota_state(st_acct_only, tab_id=202, now_utc=now)["exhausted"] is False
+    st_tab_key = {
+        "buildQuotaExhaustedAt": "",
+        "boundTabs": {"directorTabId": 303},
+        "pool": {
+            "slots": {},
+            "cooldowns": {"tab:101": {"kind": "daily", "until": "2026-12-31T08:10:00Z", "reason": "tab 101 daily"}},
+        },
+    }
+    assert sup._get_backend_build_quota_state(st_tab_key, tab_id=101, now_utc=now)["exhausted"] is True
+    assert sup._get_backend_build_quota_state(st_tab_key, tab_id=202, now_utc=now)["exhausted"] is False
+    # Synthesized boundTabs.directorTabId=303 (Gemini) from get_effective_pool must never be marked Build-exhausted
+    st_synth_dir = {
+        "buildQuotaExhaustedAt": "2026-12-30T09:15:00Z",
+        "boundTabs": {"directorTabId": 303, "workerTabId": 101},
+        "pool": {"slots": {}, "cooldowns": {}},
+    }
+    assert sup._get_backend_build_quota_state(st_synth_dir, tab_id=303, now_utc=now)["exhausted"] is False
+    # Gemini-only account:<acct> cooldown must never pollute global buildQuota (tab_id=None) when no Build slot uses that account
+    st_gem_only_acct = {
+        "buildQuotaExhaustedAt": "",
+        "boundTabs": {"directorTabId": 303},
+        "pool": {
+            "slots": {
+                "slot-gemini-303": {"tabId": 303, "channelMode": "gemini", "accountKey": "acctGeminiOnly"},
+            },
+            "cooldowns": {
+                "account:acctGeminiOnly": {"kind": "daily", "until": "2026-12-31T08:10:00Z", "reason": "gemini daily"},
+            },
+        },
+    }
+    assert sup._get_backend_build_quota_state(st_gem_only_acct, tab_id=None, now_utc=now)["exhausted"] is False
+
+    # Verify dispatch and rescue propagate backendBuildQuotaExhausted into extension RPC payload
+    orig_env = os.environ.get("WEB_SUPERVISOR_MODE_FILE")
+    orig_caller = os.environ.get("WEB_SUPERVISOR_CALLER")
+    orig_rpc = sup._rpc
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            mode_file = Path(td) / "mode.json"
+            os.environ["WEB_SUPERVISOR_MODE_FILE"] = str(mode_file)
+            os.environ["WEB_SUPERVISOR_CALLER"] = "host"
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            mode_state.update_mode_state(mode="host", worker_tab_id=202, build_quota_exhausted_at=now_iso, updated_by="test")
+            recorded: list[tuple[str, dict[str, Any]]] = []
+
+            def _mock_rpc(action: str, tab_id: int | None = None, payload: dict[str, Any] | None = None, timeout_sec: float = 20.0) -> dict[str, Any]:
+                recorded.append((action, dict(payload or {})))
+                if action == "inspect":
+                    return {"ok": True, "tabId": tab_id, "channelMode": "aistudio_build_app", "state": "idle", "turnCount": 0}
+                return {"ok": True, "inserted": True, "submitted": True}
+
+            sup._rpc = _mock_rpc  # type: ignore[assignment]
+            sup._handle_tool_call("web_dispatch_task", {"tab_id": 202, "prompt": "Check propagation", "wait_mode": "async"})
+            sup._handle_tool_call("web_intervene", {"action": "rescue", "tab_id": 202})
+            sup._handle_tool_call("web_intervene", {"action": "nudge", "tab_id": 202, "message": "Continue"})
+            disp_calls = [p for a, p in recorded if a == "dispatch"]
+            resc_pl = [p for a, p in recorded if a == "intervene"][0]
+            assert len(disp_calls) == 2
+            assert disp_calls[0]["backendBuildQuotaExhausted"] is True
+            assert disp_calls[1]["backendBuildQuotaExhausted"] is True
+            assert disp_calls[1]["desiredModel"] == "carbon"
+            assert resc_pl["backendBuildQuotaExhausted"] is True
+    finally:
+        sup._rpc = orig_rpc  # type: ignore[assignment]
+        if orig_env is None:
+            os.environ.pop("WEB_SUPERVISOR_MODE_FILE", None)
+        else:
+            os.environ["WEB_SUPERVISOR_MODE_FILE"] = orig_env
+        if orig_caller is None:
+            os.environ.pop("WEB_SUPERVISOR_CALLER", None)
+        else:
+            os.environ["WEB_SUPERVISOR_CALLER"] = orig_caller
+
+
 if __name__ == "__main__":
     tests = [
         test_v1_state_synthesizes_default_pool,
@@ -896,6 +1062,7 @@ if __name__ == "__main__":
         test_stale_bound_tab_rebind_hint_and_reload_extension_verify,
         test_web_subagent_lifecycle_model_policy_and_build_prompt_hygiene,
         test_dispatch_and_rescue_propagate_desired_model_and_submit_diagnostics,
+        test_build_quota_triple_check_and_backend_state_propagation,
     ]
     for fn in tests:
         fn()

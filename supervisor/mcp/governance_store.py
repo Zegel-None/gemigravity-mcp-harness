@@ -560,7 +560,7 @@ def validate_contract(raw: Any) -> dict[str, Any]:
             checks.append(norm_chk)
         if priority == "P0" and not checks:
             raise ValueError(f"P0 item {iid!r} must define at least one executable acceptanceCheck")
-        budget = it.get("budget") if isinstance(it.get("budget"), dict) else {}
+        budget = _raw_budget_563 if isinstance((_raw_budget_563 := it.get("budget")), dict) else {}
         items.append(
             {
                 "id": iid,

@@ -91,11 +91,12 @@ def main() -> int:
     last_rescue: dict[str, Any] = {}
     for attempt in range(1, attempts + 1):
         try:
+            mstate_cur = sup.mode_state.load_mode_state()
             last_rescue = sup._rpc(
                 "intervene",
                 tab_id=tab_id,
-                payload={"interveneAction": "rescue"},
-                timeout_sec=26.0,
+                payload={"interveneAction": "rescue", **sup._build_quota_rpc_fields(mstate_cur, tab_id)},
+                timeout_sec=42.0,
             )
         except Exception as exc:  # noqa: BLE001
             last_rescue = {"ok": False, "error": str(exc)}

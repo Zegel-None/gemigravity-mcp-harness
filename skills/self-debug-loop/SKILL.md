@@ -82,10 +82,12 @@ any fires, **stop the local loop and switch lens**. Details:
 
 ## Output contract
 
-Debug report with: reproduction command; hypothesis ledger summary; invariant
+Debug report with: reproduction command; hypothesis ledger summary
+(`references/hypothesis-ledger.md`); invariant
 table (**invariant | class INV/PRE/LOC/TRACE | checked? | counterexample |
 root cause | fix**); causal chain ("X because Y, Y because Z, my fix changes Z");
-escalation log (which lens fired, why, what it found); unverified items list.
+escalation log (which lens fired, why, what it found; common traps in
+`references/failure-modes.md`); unverified items list.
 Template: `assets/debug-report-template.md`.
 
 ## Meta-check (mandatory final step)

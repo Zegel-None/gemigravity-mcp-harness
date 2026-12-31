@@ -1,4 +1,26 @@
-import type {DedupStats, GroupMetrics} from './evaluator.ts';
+export interface GroupMetrics {
+  turnCount: number;
+  taskCount: number;
+  totalCreu: number;
+  avgCreuPerTask: number;
+  totalCachedInputTokens: number;
+  totalUncachedInputTokens: number;
+  totalOutputTokens: number;
+  cacheHitRatio: number;
+  totalUsagePctDelta: number;
+  usagePctPerTask: number;
+  hotReuseRate: number;
+}
+
+export interface DedupStats {
+  rdTotalCalls: number;
+  rdDeduplicatedCalls: number;
+  rdDedupRate: number;
+  researchTotalCalls: number;
+  researchDeduplicatedCalls: number;
+  researchDedupRate: number;
+  topErrors: string[];
+}
 
 export interface ReportPayload {
   groupA: GroupMetrics;

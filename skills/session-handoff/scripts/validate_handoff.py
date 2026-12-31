@@ -14,7 +14,6 @@ Usage:
     python validate_handoff.py .claude/handoffs/2024-01-15-143022-auth.md
 """
 
-import os
 import re
 import sys
 from pathlib import Path
@@ -241,7 +240,7 @@ def print_report(result: dict):
         return False
 
     print(f"\n{'='*60}")
-    print(f"Handoff Validation Report")
+    print("Handoff Validation Report")
     print(f"{'='*60}")
     print(f"File: {result['filepath']}")
     print(f"\nQuality Score: {result['score']}/100 - {result['rating']}")
@@ -281,7 +280,7 @@ def print_report(result: dict):
 
     # Recommended sections
     if result['missing_recommended']:
-        print(f"\n[INFO] Consider adding these sections:")
+        print("\n[INFO] Consider adding these sections:")
         for section in result['missing_recommended']:
             print(f"       - {section}")
 

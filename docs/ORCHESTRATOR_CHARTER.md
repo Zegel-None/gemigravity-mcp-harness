@@ -24,7 +24,7 @@
   - Worker A 通过 `ctx_execute` 一行命令即可把「≤600 字摘要 + 黑板文件路径」直接投递给 Worker B（回合制错峰，天然不抢 `:3006/sse` 也不抢焦点）；
   - 硬护栏：最大互传跳数上限（如 6 跳）+ Ultra 5h 80% 刹车 + 仅在 `[[MISSION_DONE]]` / `[[ESCALATE_HOST]]` / 达跳数上限时才唤醒 Antigravity 总控验收或拍板。
 - **[G-07] Edge 标签复用、固定 Build App UUID、全局指令防串台与用完即关铁律**：
-  - **严禁测试或日常轮换在 `/apps` 落地页新建 AI Studio Build App**（每日仅 10 次新建额度）；一律复用固定 App UUID（Harness 用 `33a79e35-3c22-4b3b-b4cf-a9a3b9d6c8f4`，测试用 `c4abefe0-2602-42da-b585-024d2df479c9`，RAG 用 `96f9ea4b-bad0-4d6e-a2f2-aea4fb33118c`），换会话只点应用内 `+ New chat`（`new_session`，0 新建配额）；任何复用或新建的 `Untitled App` 必须及时改名为明确项目名，避免看起来像乱建的野 App；
+  - **严禁测试或日常轮换在 `/apps` 落地页新建 AI Studio Build App**（每日仅 10 次新建额度）；一律复用固定 App UUID（Harness 用 `da2b0204-708b-42a9-a8f6-64071a05a803`，测试用 `c4abefe0-2602-42da-b585-024d2df479c9`，RAG 用 `96f9ea4b-bad0-4d6e-a2f2-aea4fb33118c`），换会话只点应用内 `+ New chat`（`new_session`，0 新建配额）；任何复用或新建的 `Untitled App` 必须及时改名为明确项目名，避免看起来像乱建的野 App；
   - **Build 发首轮前必查全局 `Custom instructions`**：因该配置跨标签全局共用，发第 1 条消息前必先只读核验，审慎使用、绝不往全局槽乱塞项目专属规则污染人类自用标签或其他项目；
   - 高频工作标签优先复用，一次性/已退休高上下文/长休眠标签立即 `web_close_worker` 关闭释放内存；
   - 任何时刻浏览器中只保留“当前正在干活的极少数标签 + 人类保护标签”。

@@ -1,0 +1,48 @@
+[project]
+name = "gemigravity-mcp-harness"
+version = "0.5.3"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 140
+extend-exclude = [
+  ".runtime",
+  ".codegraph",
+  ".srclight",
+  "dist",
+  "node_modules",
+  "local-runtime/node_modules",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "PLE", "W6"]
+
+[tool.ty.environment]
+python-version = "3.11"
+extra-paths = [
+  "supervisor/mcp",
+  "supervisor/bridge",
+  "supervisor/hooks",
+  "local-runtime/stealth",
+]
+
+[tool.ty.src]
+exclude = [
+  ".runtime",
+  ".codegraph",
+  ".srclight",
+  "dist",
+  "node_modules",
+  "local-runtime/node_modules",
+]
+
+[[tool.ty.overrides]]
+include = ["supervisor/tests/**"]
+
+[tool.ty.overrides.rules]
+invalid-assignment = "ignore"
+invalid-argument-type = "ignore"
+missing-attribute = "ignore"
+unsupported-operator = "ignore"
+lost-keyword-for-regular-parameter = "ignore"

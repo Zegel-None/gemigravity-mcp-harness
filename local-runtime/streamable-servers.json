@@ -40,10 +40,10 @@
         "ast_search"
       ],
       "env": {
-        "REPO_INTEL_ROOTS": "${STUDIO_ROOT}",
-        "REPO_INTEL_SCAN_DIRS": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
+        "REPO_INTEL_ROOTS": "${STUDIO_ROOT},D:\\Agent-Studio\\Antigravity-Workspace\\Deepseek Bar\\anything-to-prompt",
+        "REPO_INTEL_SCAN_DIRS": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini,D:\\Agent-Studio\\Antigravity-Workspace\\Deepseek Bar",
         "CONTEXT_MODE_DATA_DIR": "${STUDIO_ROOT}/.runtime/data/streamable-3008",
-        "HARNESS_ALLOWED_ROOTS": "${STUDIO_ROOT},D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini",
+        "HARNESS_ALLOWED_ROOTS": "${STUDIO_ROOT},D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini,D:\\Agent-Studio\\Antigravity-Workspace\\Deepseek Bar\\anything-to-prompt",
         "REPO_INTEL_MAP_PATH": "${STUDIO_ROOT}/.runtime/blackboard/REPO_MAP_LIVE.md",
         "HARNESS_SPILL_DIR": "${STUDIO_ROOT}/.runtime/artifacts"
       }

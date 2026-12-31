@@ -433,6 +433,8 @@ if (bgCode) {
       fs.writeFileSync(manifestBackup, rawManifestText, 'utf8');
     }
     const manifest = JSON.parse(rawManifestText);
+    if (!Array.isArray(manifest.permissions)) manifest.permissions = [];
+    if (!manifest.permissions.includes('debugger')) manifest.permissions.push('debugger');
     manifest.host_permissions = [
       '*://*.aistudio.google.com/*',
       '*://aistudio.google.com/*',

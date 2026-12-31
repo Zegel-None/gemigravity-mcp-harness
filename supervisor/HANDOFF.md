@@ -1,16 +1,27 @@
 # Handoff: Gemigravity MCP Harness — Supervisor Control Plane (`supervisor/`)
 
 ## Session Metadata
-- Updated: 2026-12-24 (+08:00)
+- Updated: 2027-01-01 (+09:00)
 - Repository: `Zegel-None/gemigravity-mcp-harness` (`supervisor/` unified monorepo layer)
 - Branch: `main`
-- Status: **v0.5.3+ (Commit 5: 3-Way Skill Mirroring, `gemigravity-dev v1.2.0`, & `:3006` `110s`/`105s` Gateway Timeout Clamp)** verified (`106/106` pytest + JS/Node/Vitest + `../scripts/verify_harness_sync.py --sync-skills` + `adr:verify` + TS `stage-gate` + `agnix`). Consolidates `97774fc`, `19be494`, `3062c30`, `8264e9c` (Commit 4 SSOT calibration & `DBG-02` compaction fix), and **Commit 5**: in-repo mirroring & Windows host sync of `../skills/self-debug-loop/SKILL.md`, `../skills/legacy-tech-debt/SKILL.md`, `../skills/session-handoff/SKILL.md`, and `skills/gemini-web/web-supervisor-director/SKILL.md`; Turn-1 Three-Axis Skill Composition hooks in `../AGENTS.md` & `../skills/gemigravity-dev/SKILL.md` (`v1.2.0`); residual `webcodex` preamble purge in `mcp/supervisor_mcp.py`; and physical timeout split (`gatewayEdge3006TimeoutSec = 110` < `120s` `SSEPlugin` `readTimeout` vs `gatewaySlot1TimeoutSec = 90` < `95s` DHS gRPC EOF) with upstream `resolveGatewayExecCeilingMs` (`105s`/`100s` Py soft on `edge3006-*`; `85s`/`80s` Py soft on `slot1-*`) in `../local-runtime/harness-stdio-shim.mjs`.
+- Status: **v0.5.3+ (Commit 5 + Blind Red-Team Audit & `ISS-024` `:3008` 24h Session Persistence/Re-hydration)** verified (`110/110` pytest + `47/47` VM bridge + `10/10` net-tap + `5/5` streamable-hub + JS/Node/Vitest + `../scripts/verify_harness_sync.py` + `adr:verify` + TS & PY `stage-gate` + `agnix`). Consolidates `97774fc`, `19be494`, `3062c30`, `8264e9c` (Commit 4 SSOT calibration & `DBG-02` compaction fix), **Commit 5** (in-repo mirroring & Windows host sync of `../skills/self-debug-loop/SKILL.md`, `../skills/legacy-tech-debt/SKILL.md`, `../skills/session-handoff/SKILL.md`, and `skills/gemini-web/web-supervisor-director/SKILL.md`; Turn-1 Three-Axis Skill Composition hooks in `../AGENTS.md` & `../skills/gemigravity-dev/SKILL.md` `v1.2.1`; physical `:3006` `110s`/`105s` vs `:17881` `90s`/`85s` timeout split), and **ISS-020..ISS-024 + Blind Red-Team Hardening** (24h default `:3008` `Mcp-Session-Id` TTL + zero-secret `.runtime/streamable-3008-sessions.json` persistence & transparent restart re-hydration; fail-closed Gemini weak-model dispatch/nudge/subagent guards; per-channel `watch_worker` direct-pair telemetry isolation; Shadow-DOM/icon-ligature model-picker sanitization & `model_option_disabled` fast-fail; `urllib` `http`/`https` scheme guards; `0x08` backspace regex fix in `_TOOL_LOSS_SUBJECT_RE`; unconditional `{"decision": "allow"}` fallback on malformed/empty `orchestrator_guard` stdin; root `../pyproject.toml`; and `0` BOM/CRLF across all tracked files).
 
 ## Current State Summary
 
 `supervisor/` is the Python & browser-extension orchestration control plane inside the unified `gemigravity-mcp-harness` monorepo. Driven by `../config/harness-policy.json` SSOT, it lets any local MCP host (**Google Antigravity**, **DeepSeek Harness / DSH**, **Codex**) orchestrate, supervise, or hands-free host logged-in **Google AI Studio Build** and **Google Gemini Web** tabs through an idempotently patched `MCP-SuperAssistant-G` (`v0.3.0`) browser extension and a loopback HTTP/SSE bridge (`127.0.0.1:17755`), working alongside `:3006` (AI Studio Build SSE gateway, `110s` requestTimeout / `105s` shim clamp) and `:3008` (Gemini Streamable HTTP MCP Hub).
 
 ## Codebase Understanding
+
+### Goal & User-Journey Spine (`J1`–`J6`)
+
+| ID | User Action / Entrypoint | Intended Real Outcome | Forbidden Silent Degradation | Real Boundary Verification |
+|---|---|---|---|---|
+| `J1` | Local daemon startup & port health (`local-runtime/harness-services.ps1`, `fix-winnat-ports.ps1`) | Start/monitor `:17755`, `:3006`, `:3008`, `:17881`, `:3000`, `watch-minimize` outside worker trees; refuse self-kill (`exit 2`) | Killing caller's active `:3006`/`:3008` gateway mid-turn or silently failing on WinNAT port exclusions | `harness-services.ps1 self-test` + `fix-winnat-ports.ps1 -CheckOnly` |
+| `J2` | Gemini Web native Streamable HTTP MCP (`local-runtime/streamable-mcp-hub.mjs` on `:3008/mcp/<secret>`) | Expose 11 SSOT-capped tools with 24h `Mcp-Session-Id` TTL + zero-secret `.runtime/streamable-3008-sessions.json` persistence & transparent restart re-hydration | Returning `404` on pooled/restarted sessions (causing 0-tool turns) or `200` on forged/`DELETE`d/expired sessions | `node local-runtime/test-streamable-mcp-hub.mjs` (`5/5`, incl. `ISS-024`) |
+| `J3` | AI Studio Build & Gemini Web dispatch (`mcp/supervisor_mcp.py`, `bridge/server.py`, `supervisor_content.js`, `supervisor_background.js`) | Fail-closed Gemini `Task` mode + strong model (`Carbon`/`Neon`) enforcement; mechanical grey-button force-click (`ISS-020`) unless triple-check confirms Build quota exhaustion | Silently submitting into Gemini `Chat` mode or downgraded `Helium`/`Auto` (`dispatch`, `nudge`, `web_subagent`), or false-locking Build on grey Send button | `node supervisor/tests/test_supervisor_bridge.mjs` (`47/47`) + `pytest` |
+| `J4` | 0-token supervision & in-flight safety (`mcp/watch_worker.py`) | Honour `--frozen-generating-sec`, correlate `:3008`/`:3006` telemetry per channel (`ISS-023`), and 0s emergency-stop on mid-run `Helium` downgrade (`ISS-018`) | Premature `180s` abort during active `:3008` tools, cross-tab telemetry masking frozen peer, or letting downgraded weak model edit code | `py -3.14 -m pytest supervisor/tests/test_watch_worker.py` |
+| `J5` | Pure-orchestrator conversation lock (`hooks/orchestrator_guard.py`) | Block local source writes when `/web-orch` is active while permitting docs/plans/read-only commands | Returning `{}` instead of `{"decision": "allow"}` on `PreToolUse`/`Stop` (including empty/malformed stdin) | `py -3.14 -m pytest supervisor/tests/test_orchestrator_guard.py` |
+| `J6` | Cross-language SSOT, stage gates & skill anti-drift (`config/harness-policy.json`, `stage-gate.mjs`, `verify_harness_sync.py`) | 1:1 threshold/timeout parity across Python/Node/TS/Extension, UTF-8 no-BOM LF, 0 dead exports, 0 dependency cycles | Hardcoded drift, orphan exports, unvalidated `file://` `urllib` schemes, or stale skill mirrors | `verify_harness_sync.py` + `stage-gate --profile py/ts/sec` + `agnix` + `codegraph cycles` |
 
 ### Architecture Overview
 
@@ -103,6 +114,10 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
 
 ### Blockers / Open Questions
 
+- [x] **P0 已修复（`ISS-020`）：AI Studio Build 发送键「假锁定」（`sendButtonAriaDisabled="true"`）机械强点 + 三重限额判定**：落地 `quota_policy.evaluate_build_quota_triple_check`、`supervisor_mcp._get_backend_build_quota_state` 与 `supervisor_content.js` 的 `evaluateBuildQuotaTripleCheck` + `mechanicalForceClickSendButton`——仅当 **(1) HTTP 429**、**(2) 后台 Build 额度记录已耗尽**、**(3) 发送键灰显**三者同时满足才确认限额拒绝点击；前两项未同时成立时，即使按钮灰显也直接机械强点提交（覆盖 `dispatch` 与 `rescue`，已补齐 VM Test C8 与 pytest 回归测试）。
+- [x] **P0 已修复（`ISS-021` / `ISS-022`）：Gemini Web 任务模式实盘 `<side-navigation-v2>` / `<chat-spark-toggle>` 穿透、`#harness-mcp-v6-badge` 防伪造 Fail-Closed 与 `:3008` Streamable HTTP 有状态会话池**：移除误剪枝主聊天区的 `side-navigation-v2`（仅剪枝 `side-navigation-content, bard-sidenav`），排除 `#harness-mcp-v6-badge, [id^="harness-mcp"]` 防止假阳性 `nativeStreamableMcpMounted: true`，支持 `gem-segmented-button` / `gem-segmented-button-selected` 与 Shadow DOM / 单下拉切换器，强制 `geminiMode: "task"` Fail-Closed（`gemini_work_mode_toggle_not_found` / `gemini_task_mode_and_mcp_unready`），对齐 `readUiSelectedModel` 的 `helium`/`基础` 降级识别，并在 `../local-runtime/streamable-mcp-hub.mjs` 落地 `Mcp-Session-Id` 有状态会话池、JSON-only `Accept` 兼容（零 `406`）、全路由 CORS、11 工具 4 布尔 `annotations` 与多层编码日志脱敏（VM Test C9a–C9h `45/45` 全绿）。
+- [x] **P0 已修复（`ISS-023`）：`watch_worker.py` 关联 `:3008` `streamable-*` / `:3006` `edge3006-*` 活跃工具遥测并严格遵守 `--frozen-generating-sec`**：`mcp/supervisor_mcp.py:_read_telemetry_summary` 支持按 `channel_mode` 关联无 `tabId` 的 `streamable-*` / `edge3006-*` shim 遥测记录（准确填充 `lastToolCallAgeSec`），`mcp/watch_worker.py:run_watcher` 移除 `is_placeholder_generating_hung` 的 `180.0s` 硬编码并联动 `frozen_generating_sec` 与 `lastToolCallAgeSec` 彻底消除 `:3008` 长工具链期间的 `generating_hung_placeholder` 误报（`evaluate_direct_pair` 亦按 `w_telem`/`d_telem` 独立判定双端冻结）；同时加固 `hooks/orchestrator_guard.py` 异常输入下的 `PreToolUse`/`Stop` `{"decision": "allow"}` 兜底。
+- [x] **P0 已修复（`ISS-024`）：`:3008` `streamable-mcp-hub.mjs` 24 小时默认会话 TTL + `.runtime/streamable-3008-sessions.json` 零密钥持久化与透明重水合 + 红队盲审加固**：默认 `SESSION_IDLE_TTL_MS` 提升至 `24h`（`HARNESS_MCP_SESSION_TTL_MS` 可覆盖），活跃会话纯元数据（`sid`, `createdAt`, `lastActivityAt`, `protocolVersion`）原子落盘并在重启/首包时透明重水合（`DELETE`/过期/伪造会话仍严格返回 `HTTP 404`）；同步加固 `nudge(inject_instructions="never"|"always")` 与 `web_subagent(spawn)` 弱模型 Fail-Closed 回滚、`select_model` 图标连字清洗与 `model_option_disabled` 快败，以及 `urllib` `http`/`https` 协议校验。
 - [ ] **GitHub CLI inside Antigravity proxy sandbox**: Windows `gh.exe` (Go `crypto/x509`) ignores `SSL_CERT_FILE` for Antigravity's local HTTPS proxy cert; run `gh` create/push commands from a regular host PowerShell terminal instead.
 - [ ] **Upstream UI selector drift**: Google periodically updates Gemini's Angular `.gem-menu` labels (currently Chinese `"上传和工具"` / English `"Upload and tools"`) and AI Studio Build's Settings dialog (`button[aria-label="设置"|"Settings"]`, `#custom-si-textarea`). Keep `geminiToolWarning` diagnostic sampling intact so drift is diagnosable in 1 turn.
 
@@ -136,18 +151,22 @@ MCP-SuperAssistant-G v0.3.0 patched by extension/patch_extension.mjs
 5. **AI Studio Build `Custom instructions` Textarea Trap**: Never scan generic `textarea` across `document` when editing Build custom instructions — always target `textarea#custom-si-textarea` inside `mat-dialog-container`, otherwise edits hit the outer chat composer and `Save changes` stays disabled.
 6. **Windows Port Hijacking**: `ThreadingHTTPServer` on Windows must set `allow_reuse_address = False` and `SO_EXCLUSIVEADDRUSE`; otherwise a duplicate process can silently bind `127.0.0.1:17755` alongside the real bridge.
 7. **Antigravity MCP Schema Cache**: Editing `mcp/supervisor_mcp.py` does not hot-reload tool schemas inside a running Antigravity session — remind the user to restart/toggle `web-supervisor` in Antigravity MCP settings after schema changes.
+8. **Gemini `<side-navigation-v2>` Wrapper & `#harness-mcp-v6-badge` Spoof Trap (`ISS-022`)**: Live Gemini Web wraps `<bard-sidenav-container><bard-sidenav-content><chat-window>` inside `<side-navigation-v2>`. Never add `side-navigation-v2` to sidebar-pruning selectors (only prune `side-navigation-content, bard-sidenav`), and always exclude `#harness-mcp-v6-badge, [id^="harness-mcp"]` from native MCP chip detection.
+9. **Google Gemini Pooled `Mcp-Session-Id` Across Long Idle & Hub Restarts (`ISS-024`)**: Gemini's cloud backend pools `Mcp-Session-Id` across turns for 90+ minutes and does NOT retry `tools/list` in the same turn after receiving HTTP `404`. Keep `:3008` default session TTL at `24h` and preserve `.runtime/streamable-3008-sessions.json` across restarts (restart `streamable-3008` externally from host only when workers are idle so the live daemon picks up disk persistence).
 
 ## Environment State
 
 ### Services & Ports
 - Loopback Supervisor/ATP Bridge: `http://127.0.0.1:17755` (`/supervisor/health`, `/supervisor/state`, `/supervisor/rpc`, `/atp/events`)
+- Gemini Native Streamable HTTP MCP Hub (`streamable-3008`): `http://127.0.0.1:3008` (`/healthz`, `/mcp/<secret>`, 24h stateful `Mcp-Session-Id` pool persisted in `.runtime/streamable-3008-sessions.json` + stateless fallback, JSON-only `Accept` normalization, 11 tools with full 4-boolean annotations)
+- Optional MCP SuperAssistant SSE Proxy (`edge-3006`): `http://127.0.0.1:3006` (`/healthz`, `/sse`)
 - Optional WebCodex Upstream Server: `http://127.0.0.1:7750/mcp`
-- Optional MCP SuperAssistant Proxy: `http://localhost:3006`
 
 ### Key Environment Variables (Names Only)
 - `ATP_BRIDGE_HOST`, `ATP_BRIDGE_PORT`
 - `MCP_SUPERASSISTANT_DIR`
 - `MCP_EXT_DIR`, `MCP_EXT_BACKUP_DIR`
+- `HARNESS_MCP_SESSION_TTL_MS`, `HARNESS_MCP_SESSIONS_FILE`
 - `WEBCODEX_UPSTREAM_URL`, `WEBCODEX_TOKEN_PATH`, `WEBCODEX_PROJECT_REGISTRY_DIR`
 
 ### Quick Verification Commands
@@ -156,11 +175,13 @@ Run these from the repository root before and after any code changes:
 
 ```powershell
 # Run from monorepo root (always use py -3.14 for pytest on this workstation):
-py -3.14 scripts/verify_harness_sync.py --sync-skills
+py -3.14 -B scripts/verify_harness_sync.py
 npm run adr:verify
 py -3.14 -m pytest supervisor/tests -q
 node supervisor/tests/test_extension_net_tap.mjs
 node supervisor/tests/test_supervisor_bridge.mjs --ext-dir "<path-to-patched-mcp-superassistant-g>"
+node local-runtime/test-streamable-mcp-hub.mjs
 npm --prefix local-runtime run test:v05
 node local-runtime/engines/stage-gate.mjs --target . --profile ts
+node local-runtime/engines/stage-gate.mjs --target . --profile py
 ```

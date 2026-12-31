@@ -386,7 +386,7 @@ test('v0.5 Fix1 Gate 2e: Scoped Gemini Native MCP Userscript v6.1 Zero-Trust Sco
   const v6 =
     (importedMod && importedMod.default && importedMod.default.SCRIPT_VERSION ? importedMod.default : null) ||
     globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
   assert.match(userscriptSrc, /workerTicker\.onerror\s*=/, 'Must handle async CSP Worker kill via onerror');
   assert.match(userscriptSrc, /interval_heartbeat/, 'Must keep unconditional setInterval heartbeat');
 
@@ -492,7 +492,7 @@ test('v0.5 Fix2 Gate 2f: Userscript v6.1 absorbs v5.6.3 Shadow DOM penetration, 
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
 
   // --- Mechanism 1: Deep Open Shadow DOM Traversal & Ancestor Piercing ---
   function makeText(val, parent) {
@@ -1180,11 +1180,11 @@ test('Wave1 W1-5 Gate 2j: watch-peer-mission protocol fingerprint guard (I-16), 
 test('v0.5 Gate 2j: Userscript v6.3.3 2-button (no Always-Allow) ctx_execute card with >3.3KB payload, deeply wrapped buttons & denylist-keyword code', async () => {
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   const scriptSrc = fs.readFileSync(userscriptPath, 'utf8');
-  assert.match(scriptSrc, /@version\s+6\.4\.3\b/);
+  assert.match(scriptSrc, /@version\s+6\.4\.4\b/);
 
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
   assert.equal(typeof v6.isPageOrTurnShell, 'function');
   assert.equal(typeof v6.extractCardHeaderForDenylist, 'function');
 
@@ -1340,7 +1340,7 @@ test('v0.5 Gate 2k: Userscript v6.4.0 Universal Structural Locator + Denylist-On
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
 
   function mkEl(tag, opts = {}) {
     return {
@@ -1526,7 +1526,7 @@ test('RedTeam Gate 2m: Userscript v6.4.1 blocks ordinary 2-button dialogs in def
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
 
   function mkEl(tag, opts = {}) {
     return {
@@ -1716,7 +1716,7 @@ test('v0.5 Gate 2n: Userscript v6.4.2 physically blocks editable form modals (<t
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
   assert.equal(typeof v6.containerHasEditableControl, 'function');
 
   function mkEl(tag, opts = {}) {
@@ -1932,7 +1932,7 @@ test('v0.5 Gate 2o: Userscript v6.4.3 approves Gemini Notebook "retrieve relevan
   const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
   await import(pathToFileURL(userscriptPath).href);
   const v6 = globalThis.__geminiMcpAutoAllowV6Core;
-  assert.equal(v6.SCRIPT_VERSION, '6.4.3');
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
   assert.equal(typeof v6.matchTrustedKnowledgeConnector, 'function');
   assert.equal(typeof v6.distillConsentActionTuple, 'function');
 
@@ -2324,4 +2324,64 @@ test('4KB~16KB Spill Dual-Write: shim-spilled 8.5KB output is synchronously inde
     searchText.includes('OMEGA_DUALWRITE_NEEDLE_99421'),
     `Expected ctx_search to hit dual-written 8.5KB spill, got:\n${searchText}`
   );
+});
+
+test('ISS-021 Gate 2p: Userscript v6.4.4 strict allowlists cover file_skeleton/ast_search/peer_send + Tailscale tokens, and BLIND_READ_BLOCKED telemetry records errorPreview', async (t) => {
+  const userscriptPath = path.join(__DIR, 'userscripts', 'gemini-mcp-auto-allow-v6.user.js');
+  const importedMod = await import(pathToFileURL(userscriptPath).href);
+  const v6 =
+    (importedMod && importedMod.default && importedMod.default.SCRIPT_VERSION ? importedMod.default : null) ||
+    globalThis.__geminiMcpAutoAllowV6Core;
+  assert.equal(v6.SCRIPT_VERSION, '6.4.4');
+  for (const toolName of ['file_skeleton', 'ast_search', 'peer_send']) {
+    assert.ok(v6.DEFAULT_ALLOWED_TOOL_NAMES.includes(toolName), `Missing ${toolName} in DEFAULT_ALLOWED_TOOL_NAMES`);
+    const verdict = v6.evaluateConsentCardScope(
+      {
+        cardText: `Allow Gemini to run ${toolName} on omniroute-0de92e02.tailebbb35.ts.net?`,
+        buttonLabel: 'Allow',
+        structuralVerified: true,
+        actionButtonCount: 2,
+        selectedSlot: 'allow_once',
+      },
+      { allowAllNonBlocked: false }
+    );
+    assert.equal(verdict.allow, true, `Expected strict-mode approval for ${toolName}: ${JSON.stringify(verdict)}`);
+  }
+  for (const tok of ['omniroute', 'tailebbb35', 'tailscale']) {
+    assert.ok(v6.DEFAULT_ALLOWED_APP_TOKENS.includes(tok), `Missing ${tok} in DEFAULT_ALLOWED_APP_TOKENS`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-iss021-telemetry-'));
+  const spillDir = path.join(tmpDir, 'spills');
+  const telemetryPath = path.join(tmpDir, 'telemetry.jsonl');
+  const counterFile = path.join(tmpDir, 'counter.json');
+  const fakeChild = path.join(tmpDir, 'fake-child.mjs');
+  fs.mkdirSync(spillDir, { recursive: true });
+  writeFakeDownstreamServer(fakeChild, counterFile);
+  const bigFile = path.join(tmpDir, 'large_module.js');
+  fs.writeFileSync(bigFile, Array.from({ length: 260 }, (_, i) => `export const L_${i} = ${i};`).join('\n'), 'utf8');
+
+  const client = spawnShimClient({
+    childScript: fakeChild,
+    workspaceRoot: tmpDir,
+    spillDir,
+    telemetryPath,
+  });
+  t.after(() => {
+    client.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+
+  for (let i = 1; i <= 4; i++) {
+    await client.callTool('read_lines', { path: bigFile, startLine: i * 10, endLine: i * 10 + 5 });
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  const rows = fs
+    .readFileSync(telemetryPath, 'utf8')
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => JSON.parse(l));
+  const blockedRow = rows.find((r) => r.guardBlocked === 'BLIND_READ_BLOCKED');
+  assert.ok(blockedRow, `Expected BLIND_READ_BLOCKED row in telemetry, got ${JSON.stringify(rows)}`);
+  assert.match(String(blockedRow.errorPreview || ''), /^\[HARNESS_GUARD:BLIND_READ_BLOCKED\]/);
 });

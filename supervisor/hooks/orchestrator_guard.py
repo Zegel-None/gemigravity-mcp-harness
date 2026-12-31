@@ -255,7 +255,7 @@ def _extract_target_path(args: dict[str, Any]) -> str:
 
 
 def _build_anchor_message(state: dict[str, Any], just_toggled: str = "") -> str:
-    workers = state.get("boundWorkers") if isinstance(state.get("boundWorkers"), dict) else {}
+    workers = _raw_workers_258 if isinstance((_raw_workers_258 := state.get("boundWorkers")), dict) else {}
     worker_str = ""
     if workers:
         items = [f"tab_id={tid}({info.get('profile') or info.get('channel') or 'web'})" for tid, info in list(workers.items())[-4:]]
@@ -414,9 +414,9 @@ def _check_gov_write_target(gguard: Any, target: str) -> dict[str, Any]:
 
 
 def _handle_pre_tool_use(payload: dict[str, Any], spath: Path | None) -> dict[str, Any]:
-    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    tool_call = _raw_tool_call_417 if isinstance((_raw_tool_call_417 := payload.get("toolCall")), dict) else {}
     tool_name = str(tool_call.get("name") or "").strip().lower()
-    args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+    args = _raw_args_419 if isinstance((_raw_args_419 := tool_call.get("args")), dict) else {}
 
     # 0ms governance pre-write & git-push guard (applies whenever a mission contract is bound)
     gguard = _load_governance_guard()
@@ -430,7 +430,7 @@ def _handle_pre_tool_use(payload: dict[str, Any], spath: Path | None) -> dict[st
         elif tool_name == "call_mcp_tool":
             sub_tool = str(args.get("ToolName") or "").strip().lower()
             bare_sub = sub_tool.split(".")[-1] if "." in sub_tool else sub_tool
-            sub_args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
+            sub_args = _raw_sub_args_433 if isinstance((_raw_sub_args_433 := args.get("Arguments")), dict) else {}
             if bare_sub in MCP_CODE_WRITE_TOOLS:
                 for target in _extract_mcp_write_targets(sub_args):
                     chk = _check_gov_write_target(gguard, target)
@@ -465,7 +465,7 @@ def _handle_pre_tool_use(payload: dict[str, Any], spath: Path | None) -> dict[st
     if tool_name == "call_mcp_tool":
         sub_tool = str(args.get("ToolName") or "").strip().lower()
         bare_sub = sub_tool.split(".")[-1] if "." in sub_tool else sub_tool
-        sub_args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
+        sub_args = _raw_sub_args_468 if isinstance((_raw_sub_args_468 := args.get("Arguments")), dict) else {}
         if bare_sub in MCP_CODE_WRITE_TOOLS:
             targets = _extract_mcp_write_targets(sub_args)
             if targets and all(_is_allowed_doc_path(t, payload) for t in targets):
@@ -519,9 +519,9 @@ def _handle_post_tool_use(payload: dict[str, Any], spath: Path | None) -> dict[s
     if not state.get("enabled"):
         return {}
 
-    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    tool_call = _raw_tool_call_522 if isinstance((_raw_tool_call_522 := payload.get("toolCall")), dict) else {}
     tool_name = str(tool_call.get("name") or "").strip().lower()
-    args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+    args = _raw_args_524 if isinstance((_raw_args_524 := tool_call.get("args")), dict) else {}
 
     # Support both direct MCP tool names and lazy call_mcp_tool wrapper
     effective_name = tool_name
@@ -539,7 +539,7 @@ def _handle_post_tool_use(payload: dict[str, Any], spath: Path | None) -> dict[s
         if tab_id is not None:
             workers = state.setdefault("boundWorkers", {})
             key = str(tab_id)
-            prev = workers.get(key) if isinstance(workers.get(key), dict) else {}
+            prev = _raw_prev_542 if isinstance((_raw_prev_542 := workers.get(key)), dict) else {}
             prev["profile"] = str(effective_args.get("profile") or prev.get("profile") or "auto")
             prev["lastTool"] = effective_name
             prev["updatedAt"] = time.time()
@@ -573,23 +573,33 @@ def _handle_stop(payload: dict[str, Any], spath: Path | None) -> dict[str, Any]:
     return {"decision": "allow"}
 
 
+def _malformed_stdin_fallback(raw: str) -> dict[str, Any]:
+    if re.search(r'"hookEventName"\s*:\s*"(?:PreInvocation|PostToolUse)"', raw):
+        return {}
+    return {"decision": "allow"}
+
+
 def main() -> None:
+    raw = ""
     try:
         if hasattr(sys.stdin, "buffer") and sys.stdin.buffer is not None:
             raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         else:
             raw = sys.stdin.read()
-        payload = json.loads(raw) if raw.strip() else {}
+        if not raw.strip():
+            _emit({"decision": "allow"})
+            return
+        payload = json.loads(raw)
         if not isinstance(payload, dict):
-            _emit({})
+            _emit(_malformed_stdin_fallback(raw))
             return
     except Exception:
-        _emit({})
+        _emit(_malformed_stdin_fallback(raw))
         return
 
     event = str(payload.get("hookEventName") or "").strip()
     spath = _state_path(payload)
-    default_allow = {"decision": "allow"} if event in ("PreToolUse", "Stop") else {}
+    default_allow = {} if event in ("PreInvocation", "PostToolUse") else {"decision": "allow"}
 
     try:
         if event == "PreInvocation":

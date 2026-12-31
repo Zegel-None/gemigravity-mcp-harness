@@ -172,7 +172,7 @@ def _ingest_tab_snapshot(
     snap: dict[str, Any] = {k: body[k] for k in compact_keys if k in body}
     snap["tabId"] = tab_id
     snap["updatedAt"] = now_ts
-    wd = body.get("watchdog") if isinstance(body.get("watchdog"), dict) else {}
+    wd = _raw_wd_175 if isinstance((_raw_wd_175 := body.get("watchdog")), dict) else {}
     pruned_raw = body.get("prunedPanels") if isinstance(body.get("prunedPanels"), int) else wd.get("prunedPanels")
     pruned_panels = int(pruned_raw) if isinstance(pruned_raw, int) and not isinstance(pruned_raw, bool) and pruned_raw > 0 else 0
     snap["prunedPanels"] = pruned_panels
@@ -681,7 +681,7 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                     "targetTitle": body.get("targetTitle"),
                     "text": text,
                     "autoSubmit": bool(body.get("autoSubmit")),
-                    "images": body.get("images") if isinstance(body.get("images"), list) else [],
+                    "images": (_raw_in_684 if isinstance((_raw_in_684 := body.get("images")), list) else []),
                 }
                 ev = threading.Event()
                 result_box: dict[str, Any] = {}
@@ -735,7 +735,7 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                     self._send_json(400, {"ok": False, "error": "invalid_tab_id"})
                     return
                 now_ts = time.time()
-                sig = body.get("signal") if isinstance(body.get("signal"), dict) else {}
+                sig = _raw_sig_738 if isinstance((_raw_sig_738 := body.get("signal")), dict) else {}
                 full_reply = body.get("fullReplyText")
                 sig_phase = str(sig.get("phase") or "")
                 tab_site = ""
@@ -922,7 +922,8 @@ def _start_atp_bridge_server() -> ThreadingHTTPServer | None:
                     return
 
                 req_id = str(body.get("requestId") or f"sup-{uuid.uuid4().hex[:12]}")
-                inner_payload = dict(body.get("payload")) if isinstance(body.get("payload"), dict) else {}
+                raw_inner_pl = body.get("payload")
+                inner_payload = dict(raw_inner_pl) if isinstance(raw_inner_pl, dict) else {}
                 if action == "dispatch" and isinstance(rpc_tid, int) and not isinstance(rpc_tid, bool) and rpc_tid > 0:
                     if "missionEpoch" not in inner_payload or "turnSeq" not in inner_payload:
                         ms_mod = _load_mode_state_mod()
@@ -1251,7 +1252,7 @@ def _write_telemetry(tool_name: str, arguments: dict[str, Any], rpc_resp: dict[s
                                 pass
                     elif itype == "image" and isinstance(item.get("data"), str):
                         resp_image_count += 1
-                        meta = item.get("_meta") if isinstance(item.get("_meta"), dict) else {}
+                        meta = _raw_meta_1254 if isinstance((_raw_meta_1254 := item.get("_meta")), dict) else {}
                         resp_image_bytes += int(meta.get("byte_size") or (len(item["data"]) * 3 // 4))
 
         tool_meta = _summarize_tool_call(tool_name, arguments)
@@ -1798,7 +1799,7 @@ def _sanitize_stem(stem: str, max_len: int = 28) -> str:
         return "media"
     if len(cleaned) <= max_len:
         return cleaned
-    digest = hashlib.sha1(stem.encode("utf-8", errors="replace")).hexdigest()[:6]
+    digest = hashlib.sha256(stem.encode("utf-8", errors="replace")).hexdigest()[:6]
     keep = max(4, max_len - 7)
     return f"{cleaned[:keep]}_{digest}"
 
@@ -1866,7 +1867,7 @@ class UpstreamClient:
         return hdrs
 
     @staticmethod
-    def _parse_mcp_response(resp: httpx.Response, req_id: Any = None) -> dict[str, Any]:
+    def _parse_mcp_response(resp: Any, req_id: Any = None) -> dict[str, Any]:
         ctype = (resp.headers.get("content-type") or "").lower()
         text = resp.text
         if "text/event-stream" in ctype or text.lstrip().startswith("event:") or text.lstrip().startswith("data:"):
@@ -2194,6 +2195,8 @@ def handle_render_pdf_pages(client: UpstreamClient, arguments: dict[str, Any]) -
 
     page_metas: list[dict[str, Any]] = []
     image_contents: list[dict[str, Any]] = []
+    if pymupdf is None or (fmt == "webp" and Image is None):
+        return _error_result("PDF rendering requires optional dependencies 'pymupdf' and 'Pillow'")
 
     try:
         with pymupdf.open(str(pdf_path)) as doc:
@@ -2222,6 +2225,7 @@ def handle_render_pdf_pages(client: UpstreamClient, arguments: dict[str, Any]) -
                     pix = page.get_pixmap(dpi=dpi, alpha=False)
 
                 if fmt == "webp":
+                    assert Image is not None
                     im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     buf = io.BytesIO()
                     im.save(buf, format="WEBP", quality=90, method=4)
@@ -2297,6 +2301,8 @@ def handle_read_media(client: UpstreamClient, arguments: dict[str, Any]) -> dict
 
     item_metas: list[dict[str, Any]] = []
     image_contents: list[dict[str, Any]] = []
+    if Image is None or ImageOps is None:
+        return _error_result("Media reading requires optional dependency 'Pillow'")
 
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
@@ -2416,7 +2422,7 @@ def handle_read_media(client: UpstreamClient, arguments: dict[str, Any]) -> dict
 
 def _format_local_tool_manifest(bare_name: str) -> str:
     tool_def = LOCAL_TOOLS[bare_name]
-    ann = tool_def.get("annotations") if isinstance(tool_def.get("annotations"), dict) else {}
+    ann = _raw_ann_2419 if isinstance((_raw_ann_2419 := tool_def.get("annotations")), dict) else {}
     return (
         f"{bare_name}\n"
         f"route: {{\"primary\": {{\"mode\": \"direct\", \"tool\": \"{bare_name}\"}}}}\n"
@@ -2527,6 +2533,8 @@ def _outline_python_source(text: str) -> list[str]:
         return joined if len(joined) <= 80 else joined[:77] + "..."
 
     def _first_doc(node: ast.AST) -> str:
+        if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef, ast.ClassDef, ast.Module)):
+            return ""
         doc = ast.get_docstring(node, clean=True) or ""
         first = doc.splitlines()[0].strip() if doc else ""
         if len(first) > 72:
@@ -3224,8 +3232,8 @@ def _maybe_enrich_invalid_args_error(client: UpstreamClient, bare_name: str, rpc
             schema = None
     if not isinstance(schema, dict):
         return
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    req = schema.get("required") if isinstance(schema.get("required"), list) else []
+    props = _raw_props_3227 if isinstance((_raw_props_3227 := schema.get("properties")), dict) else {}
+    req = _raw_req_3228 if isinstance((_raw_req_3228 := schema.get("required")), list) else []
     parts = [f"required={req}", f"top_level={list(props.keys())}"]
     for nested_k in ("items", "queries", "changes"):
         np = ((props.get(nested_k) or {}).get("items") or {}).get("properties")
@@ -3299,7 +3307,7 @@ def _maybe_enrich_unknown_project_error(client: UpstreamClient, rpc_resp: dict[s
 def handle_rpc_request(client: UpstreamClient, req: dict[str, Any]) -> dict[str, Any]:
     req_id = req.get("id")
     method = req.get("method")
-    params = req.get("params") if isinstance(req.get("params"), dict) else {}
+    params = _raw_params_3302 if isinstance((_raw_params_3302 := req.get("params")), dict) else {}
 
     try:
         if method == "initialize":
@@ -3348,7 +3356,7 @@ def handle_rpc_request(client: UpstreamClient, req: dict[str, Any]) -> dict[str,
         if method == "tools/call":
             tool_name = str(params.get("name") or "")
             bare_name = tool_name.split(".")[-1] if "." in tool_name else tool_name
-            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            arguments = _raw_arguments_3351 if isinstance((_raw_arguments_3351 := params.get("arguments")), dict) else {}
             t0 = time.monotonic()
 
             # Smart wait floor + 2-stage continuation: WebCodex Host caps a single observe_jobs wait at ~55s,
@@ -3465,7 +3473,8 @@ def handle_rpc_request(client: UpstreamClient, req: dict[str, Any]) -> dict[str,
                                 _READ_FILES_DEDUP_CACHE.pop(next(iter(_READ_FILES_DEDUP_CACHE)), None)
                             _READ_FILES_DEDUP_CACHE[read_dedup_key] = {"ts": time.monotonic(), "bytes": resp_bytes}
                     if resp_bytes >= _READ_LARGE_TIP_BYTES and not read_has_range:
-                        content = (rpc_resp.get("result") or {}).get("content")
+                        res_obj = rpc_resp.get("result")
+                        content = res_obj.get("content") if isinstance(res_obj, dict) else None
                         if isinstance(content, list):
                             content.append(
                                 {
@@ -3477,10 +3486,11 @@ def handle_rpc_request(client: UpstreamClient, req: dict[str, Any]) -> dict[str,
                                     ),
                                 }
                             )
-                    elif read_has_range and "error" not in rpc_resp and not (isinstance(rpc_resp.get("result"), dict) and rpc_resp["result"].get("isError")):
+                    elif read_has_range and "error" not in rpc_resp and not (isinstance((_res_r := rpc_resp.get("result")), dict) and _res_r.get("isError")):
                         outline_tip = _record_read_pagination_tip(client, arguments)
                         if outline_tip:
-                            content = (rpc_resp.get("result") or {}).get("content")
+                            res_obj2 = rpc_resp.get("result")
+                            content = res_obj2.get("content") if isinstance(res_obj2, dict) else None
                             if isinstance(content, list):
                                 content.append({"type": "text", "text": outline_tip})
                     _maybe_enrich_unknown_project_error(client, rpc_resp)
@@ -3546,7 +3556,7 @@ def handle_rpc_request(client: UpstreamClient, req: dict[str, Any]) -> dict[str,
                                     _out = _parsed.get("output") if isinstance(_parsed.get("output"), dict) else _parsed
                                     if _out.get("execution_state") == "pending" and isinstance(_out.get("continuation"), dict):
                                         _c_args = (_out["continuation"].get("arguments") or {})
-                                        _c_items = _c_args.get("items") if isinstance(_c_args.get("items"), list) else []
+                                        _c_items = _raw__c_items_3549 if isinstance((_raw__c_items_3549 := _c_args.get("items")), list) else []
                                         if _c_items and isinstance(_c_items[0], dict) and _c_items[0].get("job_id"):
                                             obs_args = {"items": [dict(_c_items[0])], "wait_secs": 45, "wake_on": "terminal", "tail_lines": 160}
                                     elif _out.get("promoted_to_job") is True and _out.get("terminal") is False and _out.get("job_id"):
